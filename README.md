@@ -1,50 +1,75 @@
-# AICAD - シンプルな描画アプリケーション
+# AICAD - AI-Native CAD Engine & Viewer
 
-このプロジェクトは、Pythonで実装された描画アプリケーションの試作版です。
-TkinterベースのGUIを使用して、基本的な図形描画機能を提供します。
+Kotlin Compose Desktop で実装された、**AIエージェントとの協調・外部遠隔制御に特化した超軽量・高速CADエンジン＆ビューワ**です。
 
-## 現在実装されている機能
+熊本県の土木・舗装工事における展開図照査、交通規制図作図、道路線形描画などのビジュアルグラウンディングUI基盤として設計されています。
 
-- 基本図形の描画（線、四角形、円）
-- シンプルな描画モード切替
-- 色と線の太さの変更
+> **🤖 AI Agents Onboarding**:
+> 外部AI（Claude Code, Gemini CLI, OpenAI Codex等）が本リポジトリで作業または連携する場合は、**[`AGENTS.md`](./AGENTS.md)** を参照してください。Control Plane（CP 9876）による完全自動制御プロトコルが定義されています。
 
-## 必要条件
+---
 
-- Python 3.8以上
-- tkinter（Python標準ライブラリ）
+## 主な特徴
 
-## インストール方法
+1. **超高速・軽量デスクトップ描画**:
+   - Kotlin Compose Desktop / Swing ダイレクト描画により、重い汎用CADと異なり**わずか数秒で起動**。
+   - 1,000エンティティ以上の複雑な土木図面・ハッチング・寸法線を瞬時にレンダリング。
+2. **AI協調のための Control Plane (CP 9876)**:
+   - バックドアに TCP ソケットサーバーを常駐。
+   - 外部スクリプトやAIエージェントから、再起動なしで図面切替（`open`）、視点調整（`fit`/`view`）、要素検査（`inspector`）、青マーカー指差し（`pick`）、画面スクショ（`capture`）をミリ秒で実行。
+3. **日本語CAD文字コード自動判別**:
+   - DXF/SFC のテキストを「厳密 UTF-8 デコード $\rightarrow$ 失敗時に MS932(CP932) フォールバック」で自動判定し、現場図面の文字化けを完全防止。
+4. **マルチエージェント作図・編集機構**:
+   - 1エージェント = 1レイヤの所有権管理（`AgentLayers`）。
+   - コーンや看板などの保安施設部品（`Parts`）を座標指定で配置・代表点編集・DRC（デザインルールチェック）。
 
-1. リポジトリをクローン:
-```bash
-git clone https://github.com/YuujiKamura/AICAD.git
-cd AICAD
+---
+
+## クイックスタート
+
+### 1. 必要要件
+- **JDK 21**: `C:\Program Files\Java\jdk-21`（`$env:JAVA_HOME` に設定）
+- **PowerShell 7 (`pwsh`)**
+
+### 2. 起動方法
+
+```powershell
+# 対話型デスクトップへ持続プロセスとして起動 (WMI隔離脱出)
+.\launch-aicad.cmd
+
+# または DXF を指定して起動
+.\launch-aicad.cmd "C:\path\to\drawing.dxf"
 ```
 
-2. 仮想環境を作成し、有効化:
-```bash
-python -m venv .venv
-source .venv/bin/activate  # Linux/Mac
-.venv\Scripts\activate     # Windows
+### 3. AI / 外部スクリプトからの遠隔操作 (CP 9876)
+
+```powershell
+# 図面の切替（再起動不要）
+.\cad-cp.cmd "open C:/path/to/drawing.dxf"
+
+# 全景フィット
+.\cad-cp.cmd "fit"
+
+# 要素プロファイリング（テキスト数、文字高など）
+.\cad-cp.cmd "inspector"
+
+# 特定要素を青マーカーでハイライト（指差し）
+.\cad-cp.cmd "pick 0"
+
+# スクリーンショット撮影
+.\cad-cp.cmd "capture C:/path/to/screenshot.png"
 ```
 
-## 使用方法
+---
 
-アプリケーションを起動:
-```bash
-python app.py
-```
+## リポジトリ構成
 
-## 開発状況
+- **`desktop/`**: Compose Desktop アプリケーション本体、UI描画、CPソケットサーバー
+- **`common/`**: DXF / SFC / CSV パーサー、寸法・ラベル計算、エージェント編集モデル
+- **`legacy_v1_python/`**: 2025年2月当初の Tkinter ベース試作版（歴史的資産として保存）
 
-このプロジェクトは現在開発初期段階です。以下の機能を順次実装予定です：
-
-- スナップ機能
-- 寸法線表示
-- アンドゥ/リドゥ機能
-- PDFエディタ機能
+---
 
 ## ライセンス
 
-このプロジェクトはMITライセンスの下で公開されています。 
+MIT License

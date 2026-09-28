@@ -1,0 +1,72 @@
+import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+
+plugins {
+    id("org.jetbrains.kotlin.jvm")
+    id("org.jetbrains.compose")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+dependencies {
+    implementation(project(":common"))
+    implementation(compose.desktop.currentOs)
+    implementation(compose.ui)
+    implementation("org.apache.poi:poi-ooxml:5.4.1")
+
+    // LWJGL (OpenGL viewer)
+    val lwjglVersion = "3.3.4"
+    val lwjglNatives = "natives-windows"
+    implementation("org.lwjgl:lwjgl:$lwjglVersion")
+    implementation("org.lwjgl:lwjgl-opengl:$lwjglVersion")
+    implementation("org.lwjgl:lwjgl-glfw:$lwjglVersion")
+    implementation("org.lwjgl:lwjgl-stb:$lwjglVersion")
+    runtimeOnly("org.lwjgl:lwjgl:$lwjglVersion:$lwjglNatives")
+    runtimeOnly("org.lwjgl:lwjgl-opengl:$lwjglVersion:$lwjglNatives")
+    runtimeOnly("org.lwjgl:lwjgl-glfw:$lwjglVersion:$lwjglNatives")
+    runtimeOnly("org.lwjgl:lwjgl-stb:$lwjglVersion:$lwjglNatives")
+
+    // JavaFX
+    val javafxVersion = "21.0.2"
+    val javafxPlatform = "win"
+    implementation("org.openjfx:javafx-base:$javafxVersion:$javafxPlatform")
+    implementation("org.openjfx:javafx-graphics:$javafxVersion:$javafxPlatform")
+    implementation("org.openjfx:javafx-controls:$javafxVersion:$javafxPlatform")
+    implementation("org.openjfx:javafx-swing:$javafxVersion:$javafxPlatform")
+
+    // テスト依存関係
+    testImplementation("junit:junit:4.13.2")
+    testImplementation(kotlin("test"))
+}
+
+compose.desktop {
+    application {
+        mainClass = "MainKt"
+        jvmArgs += listOf("-Dcompose.swing.render.on.graphics=true")
+        nativeDistributions {
+            targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
+            packageName = "AICAD"
+            packageVersion = "1.0.0"
+        }
+    }
+}
+
+// 開発ループ高速化: viewer の runtime classpath をファイルに落とす
+tasks.register("dumpRuntimeClasspath") {
+    group = "application"
+    description = "AICAD 起動用の classpath を build/viewer-classpath.txt に書き出す"
+    val out = layout.buildDirectory.file("viewer-classpath.txt")
+    val cp = sourceSets["main"].runtimeClasspath
+    inputs.files(cp)
+    outputs.file(out)
+    doLast {
+        val sep = File.pathSeparator
+        val joined = cp.joinToString(sep) { it.absolutePath.replace(File.separatorChar, '/') }
+        out.get().asFile.writeText("-cp " + "\"" + joined + "\"" + System.lineSeparator())
+    }
+}
+
+tasks.test {
+    useJUnit()
+    testLogging {
+        events("passed", "skipped", "failed")
+    }
+}
