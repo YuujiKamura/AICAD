@@ -14,7 +14,7 @@
 #   pwsh -File desktop/scripts/cad-cp.ps1 "pan 100 -50"
 #   pwsh -File desktop/scripts/cad-cp.ps1 "view 0.05 100 800"
 #   pwsh -File desktop/scripts/cad-cp.ps1 "state"
-#   pwsh -File desktop/scripts/cad-cp.ps1 "open C:/Users/yuuji/StudioProjects/trianglelist/app/build/test-output/test-scale-large.dxf"
+#   pwsh -File desktop/scripts/cad-cp.ps1 "open C:/path/to/sample.dxf"
 
 param(
     [Parameter(Mandatory=$true, Position=0, ValueFromRemainingArguments=$true)][string[]]$Args,
