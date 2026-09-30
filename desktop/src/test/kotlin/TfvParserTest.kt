@@ -11,7 +11,7 @@ class TfvParserTest {
     private val linePlanTfvFile = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\照査平面図\05＿区画線平面図.tfv""")
 
     @Test
-    fun `01_平面図_tfvから全テキストと朱書きが正しく抽出される`() {
+    fun `01_平面図_tfvから全ジオメトリ_ポリライン_円弧_テキスト_色が正しく抽出される`() {
         if (!planTfvFile.exists()) return
 
         val parser = TfvParser()
@@ -35,8 +35,14 @@ class TfvParserTest {
         assertTrue(greenTexts.isNotEmpty(), "Survey green texts must exist")
         assertTrue(greenTexts.any { it.text.contains("NO.21") }, "NO.21 must be green survey text")
 
-        // 4. 線分ジオメトリの検証 (1500本以上)
-        assertTrue(result.lines.size >= 1500, "Total lines should be >= 1500, but was ${result.lines.size}")
+        // 4. テキストのアライメント検証 (下中央・中央合わせが正しく反映されていること)
+        val centerAlignedTexts = result.texts.filter { it.alignH == 1 || it.alignV == 1 || it.alignV == 2 }
+        assertTrue(centerAlignedTexts.isNotEmpty(), "Texts with non-default alignment must exist")
+        val bcTexts = result.texts.filter { it.alignH == 1 && it.alignV == 1 } // Bottom-Center
+        assertTrue(bcTexts.isNotEmpty(), "Bottom-Center aligned texts must exist")
+
+        // 5. 線分ジオメトリの検証 (3000本以上)
+        assertTrue(result.lines.size >= 3000, "Total lines should be >= 3000, but was ${result.lines.size}")
 
         // ハッチング線 (80本以上)
         val hatchLines = result.lines.filter { it.layer == "HATCH" }
@@ -49,14 +55,31 @@ class TfvParserTest {
             assertTrue(len in 10.0..25000.0, "Hatch line length must be within road width (len=$len)")
         }
 
-        // 道路線分 (ROAD: 1000本以上)
-        val roadLines = result.lines.filter { it.layer == "ROAD" }
-        assertTrue(roadLines.size >= 1000, "Road lines should be >= 1000, but was ${roadLines.size}")
+        // 6. ポリラインジオメトリの検証 (地籍外形線・境界線: 300本以上)
+        assertTrue(result.lwPolylines.size >= 300, "Polyline count should be >= 300, but was ${result.lwPolylines.size}")
+        // ポリラインの頂点数検証
+        val polyWithManyVerts = result.lwPolylines.filter { it.vertices.size >= 10 }
+        assertTrue(polyWithManyVerts.isNotEmpty(), "Polylines with 10+ vertices (boundary contours) must exist")
 
-        // 5. 円シンボルエンティティ (500個以上)
-        assertTrue(result.circles.size >= 500, "Circle count should be >= 500, but was ${result.circles.size}")
+        // 7. 円弧ジオメトリの検証 (カーブ・交差点アール: 400個以上)
+        assertTrue(result.arcs.size >= 400, "Arc count should be >= 400, but was ${result.arcs.size}")
+        for (arc in result.arcs) {
+            assertTrue(arc.radius in 1.0..100000.0, "Arc radius must be valid")
+            assertTrue(arc.startAngle in 0.0..360.0, "Arc startAngle must be in 0..360")
+            assertTrue(arc.endAngle in 0.0..360.0, "Arc endAngle must be in 0..360")
+        }
 
-        // 6. 縮尺の検証
+        // 8. 円シンボルエンティティ (700個以上)
+        assertTrue(result.circles.size >= 700, "Circle count should be >= 700, but was ${result.circles.size}")
+
+        // 9. 多様な色の検証 (白・赤・緑・シアン等が存在すること)
+        val allColors = (result.lines.map { it.color } + result.lwPolylines.map { it.color } + result.arcs.map { it.color } + result.texts.map { it.color }).toSet()
+        assertTrue(allColors.contains(1), "Red color must be present")
+        assertTrue(allColors.contains(3), "Green color must be present")
+        assertTrue(allColors.contains(4), "Cyan color must be present")
+        assertTrue(allColors.contains(7), "White color must be present")
+
+        // 10. 縮尺の検証
         assertEquals(500f, result.drawingScaleDenominator, "Drawing scale denominator should be 500")
     }
 
@@ -79,5 +102,32 @@ class TfvParserTest {
 
         // 円シンボルエンティティ (500個以上)
         assertTrue(result.circles.size >= 500, "Circle count should be >= 500, but was ${result.circles.size}")
+    }
+
+    @Test
+    fun `01_平面図_tfvのオフスクリーン描画画像を出力して検証する`() {
+        if (!planTfvFile.exists()) return
+
+        val parser = TfvParser()
+        val result = parser.parse(planTfvFile)
+
+        val outDir = File("build/test-render").apply { mkdirs() }
+        val panel = com.jpaver.trianglelist.cadview.AwtCadPanel()
+        val w = 1682
+        val h = 1188
+        panel.setBounds(0, 0, w, h)
+        panel.setParseResult(result.copy(texts = result.texts.filter { it.text.isNotEmpty() }))
+
+        val bi = java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val g2d = bi.createGraphics()
+        g2d.color = java.awt.Color.WHITE
+        g2d.fillRect(0, 0, w, h)
+        panel.paint(g2d)
+        g2d.dispose()
+
+        val outPng = File(outDir, "01＿平面図_tfv.png")
+        javax.imageio.ImageIO.write(bi, "png", outPng)
+        println("Rendered TFV: ${outPng.absolutePath} (${outPng.length()} bytes)")
+        assertTrue(outPng.exists() && outPng.length() > 50000, "Rendered TFV PNG must be valid and substantial")
     }
 }

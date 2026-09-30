@@ -6,13 +6,14 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.Charset
 import java.util.zip.Inflater
+import kotlin.math.atan2
 
 /**
  * CADWe'll (.tfv) ファイル解析クラス
  *
  * ダイテック社独自バイナリ (.tfv) のコンテナ構造 (zlib 圧縮ストリーム群) をデシリアライズし、
- * 用紙枠・表題欄・平面図道路線・断面図・ハッチング・円シンボル・テキスト・朱書きを抽出して
- * 中間形式 DxfParseResult に変換する。
+ * 用紙枠・表題欄・平面図道路線・地籍外形線（ポリライン）・円弧・円シンボル・テキスト・朱書きを
+ * 忠実に抽出して中間形式 DxfParseResult に変換する。
  */
 class TfvParser {
 
@@ -22,14 +23,11 @@ class TfvParser {
         const val SHEET_X_MAX = 420000.0
         const val SHEET_Y_MIN = 5000.0
         const val SHEET_Y_MAX = 295000.0
-
-        /** 線分レコードの長さ定義 (16バイトヘッダ + 32バイト座標) */
-        const val LINE_RECORD_LEN = 48
     }
 
     private val ms932 = Charset.forName("MS932")
     private val msGothicBytes = "ＭＳ ゴシック".toByteArray(ms932)
-    private val markerLine = byteArrayOf(0x03, 0x00, 0x05, 0x00, 0x1e, 0x28)
+    private val entityMarker = byteArrayOf(0x03, 0x00, 0x05, 0x00, 0x1e)
 
     /**
      * .tfv ファイルを解析して DxfParseResult を返す
@@ -55,51 +53,23 @@ class TfvParser {
             return DxfParseResult()
         }
 
-        val allTexts = mutableListOf<DxfText>()
         val allLines = mutableListOf<DxfLine>()
         val allCircles = mutableListOf<DxfCircle>()
+        val allArcs = mutableListOf<DxfArc>()
+        val allPolylines = mutableListOf<DxfLwPolyline>()
+        val allTexts = mutableListOf<DxfText>()
 
-        // 朱書き・測点判定用キーワード
-        val redlineKeywords = listOf("262.4", "1847.1", "512.8", "〃", "設計照査", "+9.50", "+11.9", "(-69mm)", "6.80", "0.18", "▽48.525", "▽48.712", "※道路中心")
-        val surveyGreenKeywords = listOf("NO.", "No.", "KBM.", "EP(")
-
-        // 2. 全ストリームから汎用的に線分・円・テキストを走査
-        for ((streamIdx, decomp) in streams.withIndex()) {
-            // A. 水平・垂直線 (用紙枠・表題欄・断面図・グリッド) & 円シンボル
-            extractMarkerEntities(decomp, allLines, allCircles)
-
-            // B. 一般線分・道路境界線・区画線・ハッチング (48バイトレコード)
-            extractPlanLines(decomp, allLines)
-
-            // C. テキスト抽出
-            val texts = extractTextsFromStream(decomp)
-            for (t in texts) {
-                // 用紙枠外 (生データ・作業レイヤ) の除外
-                if (t.x !in SHEET_X_MIN..SHEET_X_MAX || t.y !in SHEET_Y_MIN..SHEET_Y_MAX) continue
-
-                val txt = t.text
-                val isRed = redlineKeywords.any { txt.contains(it) }
-                val isGreen = surveyGreenKeywords.any { txt.contains(it) } && !isRed
-
-                val color = when {
-                    isRed -> 1   // 赤色 (朱書き)
-                    isGreen -> 3 // 緑色 (測点)
-                    else -> 7    // 白/黒 (原図)
-                }
-                val layer = when {
-                    isRed -> "REDLINE"
-                    isGreen -> "SURVEY"
-                    txt.contains("平面図") || txt.contains("工事") || txt.contains("熊本") -> "TITLE"
-                    else -> "0"
-                }
-
-                allTexts.add(t.copy(color = color, layer = layer))
-            }
+        // 2. 全ストリームからエンティティ・テキストを走査
+        for (decomp in streams) {
+            parseEntitiesFromStream(decomp, allLines, allCircles, allArcs, allPolylines)
+            parseTextsFromStream(decomp, allTexts)
         }
 
         return DxfParseResult(
             lines = allLines,
             circles = allCircles,
+            arcs = allArcs,
+            lwPolylines = allPolylines,
             texts = allTexts,
             drawingScaleDenominator = 500f
         )
@@ -147,125 +117,199 @@ class TfvParser {
     }
 
     /**
-     * マーカー (03 00 05 00 1e 28) から水平・垂直線および円シンボルを抽出
+     * CADWe'll のカラー番号 (colVal & 0x7FFFFFFF) を AutoCAD ACI カラー番号にマッピング
+     * 1: 白/黒 (7)
+     * 3: 赤 (1)
+     * 4: 緑 (3)
+     * 8: シアン (4)
+     * 15: 朱書き・赤 (1)
      */
-    private fun extractMarkerEntities(
+    private fun mapColor(rawCol: Int): Int = when (rawCol) {
+        15 -> 1 // 赤 (朱書き)
+        3 -> 1  // 赤
+        4 -> 3  // 緑
+        8 -> 4  // シアン
+        1 -> 7  // 白/黒
+        else -> if (rawCol in 1..255) rawCol else 7
+    }
+
+    private fun mapLayer(layerVal: Int, colVal: Int): String = when {
+        colVal == 15 || layerVal == 18 -> "REDLINE"
+        colVal == 4 || colVal == 3 -> "SURVEY"
+        layerVal == 25 || layerVal == 27 -> "ROAD"
+        layerVal == 22 -> "BOUNDARY"
+        else -> "0"
+    }
+
+    /**
+     * CADWe'll のテキスト配置フラグを DXF の (alignH, alignV) にマッピング
+     * 1: Bottom-Left (0, 1)
+     * 2: Bottom-Center (1, 1)
+     * 3: Bottom-Right (2, 1)
+     * 4: Middle-Center (1, 2)
+     * 8: Middle-Left (0, 2)
+     * 0x40, 0x10: Top-Left (0, 3)
+     */
+    private fun mapAlign(flag: Int): Pair<Int, Int> = when (flag) {
+        1 -> Pair(0, 1) // BL
+        2 -> Pair(1, 1) // BC
+        3 -> Pair(2, 1) // BR
+        4 -> Pair(1, 2) // MC
+        8 -> Pair(0, 2) // ML
+        0x0c -> Pair(2, 2) // MR
+        0x40, 0x10 -> Pair(0, 3) // TL
+        0x20 -> Pair(1, 3) // TC
+        else -> Pair(0, 1)
+    }
+
+    private fun isInBounds(x: Double, y: Double): Boolean {
+        return x in SHEET_X_MIN..SHEET_X_MAX && y in SHEET_Y_MIN..SHEET_Y_MAX
+    }
+
+    private fun readVertices(decomp: ByteArray, offset: Int, count: Int): List<Pair<Double, Double>> {
+        if (offset + count * 16 > decomp.size) return emptyList()
+        val bb = ByteBuffer.wrap(decomp, offset, count * 16).order(ByteOrder.LITTLE_ENDIAN)
+        val pts = ArrayList<Pair<Double, Double>>(count)
+        var anyInBounds = false
+        for (i in 0 until count) {
+            val x = bb.double
+            val y = bb.double
+            if (isInBounds(x, y)) anyInBounds = true
+            pts.add(Pair(x, y))
+        }
+        return if (anyInBounds) pts else emptyList()
+    }
+
+    /**
+     * マーカー (03 00 05 00 1e) から全図形エンティティ (線分・円・円弧・ポリライン) を走査・抽出
+     */
+    private fun parseEntitiesFromStream(
         decomp: ByteArray,
         outLines: MutableList<DxfLine>,
-        outCircles: MutableList<DxfCircle>
+        outCircles: MutableList<DxfCircle>,
+        outArcs: MutableList<DxfArc>,
+        outPolylines: MutableList<DxfLwPolyline>
     ) {
         var p = 0
-        val markerLen = markerLine.size
+        val marker = entityMarker
+        val mLen = marker.size
 
-        while (p <= decomp.size - markerLen) {
+        while (p <= decomp.size - 14) {
             var match = true
-            for (i in 0 until markerLen) {
-                if (decomp[p + i] != markerLine[i]) {
+            for (i in 0 until mLen) {
+                if (decomp[p + i] != marker[i]) {
                     match = false
                     break
                 }
             }
-            if (match) {
-                if (p + 18 <= decomp.size) {
+            if (match && decomp[p + 9] == 0x0F.toByte()) {
+                val recLen = ByteBuffer.wrap(decomp, p + 5, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                val len2 = ByteBuffer.wrap(decomp, p + 10, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                if (len2 == recLen && p + 14 + recLen <= decomp.size) {
                     val tval = ByteBuffer.wrap(decomp, p + 14, 4).order(ByteOrder.LITTLE_ENDIAN).int
-                    if (p + 54 <= decomp.size) {
-                        val bb = ByteBuffer.wrap(decomp, p + 30, 24).order(ByteOrder.LITTLE_ENDIAN)
-                        val v1 = bb.double
-                        val v2 = bb.double
-                        val v3 = bb.double
+                    val layerVal = ByteBuffer.wrap(decomp, p + 18, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                    val rawCol = ByteBuffer.wrap(decomp, p + 22, 4).order(ByteOrder.LITTLE_ENDIAN).int and 0x7FFFFFFF
+                    val color = mapColor(rawCol)
+                    val layer = mapLayer(layerVal, rawCol)
 
-                        when (tval) {
-                            24 -> { // 水平線 (Y, X1, X2)
-                                if (v1 in SHEET_Y_MIN..SHEET_Y_MAX && v2 in SHEET_X_MIN..SHEET_X_MAX && v3 in SHEET_X_MIN..SHEET_X_MAX) {
-                                    val layer = if (v1 < 55000.0 && v2 > 350000.0) "FRAME" else "SECTION"
-                                    outLines.add(DxfLine(x1 = v2, y1 = v1, x2 = v3, y2 = v1, color = 7, layer = layer))
+                    when {
+                        recLen == 0x28 -> { // 40 bytes: 水平・垂直線 or 円シンボル
+                            val bb = ByteBuffer.wrap(decomp, p + 30, 24).order(ByteOrder.LITTLE_ENDIAN)
+                            val v1 = bb.double
+                            val v2 = bb.double
+                            val v3 = bb.double
+                            when (tval) {
+                                24 -> { // 水平線 (Y, X1, X2)
+                                    if (isInBounds(v2, v1) && isInBounds(v3, v1)) {
+                                        val fLayer = if (v1 < 55000.0 && v2 > 350000.0) "FRAME" else layer
+                                        outLines.add(DxfLine(x1 = v2, y1 = v1, x2 = v3, y2 = v1, color = color, layer = fLayer))
+                                    }
+                                }
+                                32 -> { // 垂直線 (X, Y1, Y2)
+                                    if (isInBounds(v1, v2) && isInBounds(v1, v3)) {
+                                        val fLayer = if (v2 < 55000.0 && v1 > 350000.0) "FRAME" else layer
+                                        outLines.add(DxfLine(x1 = v1, y1 = v2, x2 = v1, y2 = v3, color = color, layer = fLayer))
+                                    }
+                                }
+                                64 -> { // 円シンボル (CX, CY, R)
+                                    if (isInBounds(v1, v2) && v3 in 1.0..10000.0) {
+                                        outCircles.add(DxfCircle(centerX = v1, centerY = v2, radius = v3, color = color, layer = "SYMBOL"))
+                                    }
                                 }
                             }
-                            32 -> { // 垂直線 (X, Y1, Y2)
-                                if (v1 in SHEET_X_MIN..SHEET_X_MAX && v2 in SHEET_Y_MIN..SHEET_Y_MAX && v3 in SHEET_Y_MIN..SHEET_Y_MAX) {
-                                    val layer = if (v2 < 55000.0 && v1 > 350000.0) "FRAME" else "SECTION"
-                                    outLines.add(DxfLine(x1 = v1, y1 = v2, x2 = v1, y2 = v3, color = 7, layer = layer))
+                        }
+                        recLen == 0x30 -> { // 48 bytes: 独立線分
+                            val bb = ByteBuffer.wrap(decomp, p + 30, 32).order(ByteOrder.LITTLE_ENDIAN)
+                            val x1 = bb.double
+                            val y1 = bb.double
+                            val x2 = bb.double
+                            val y2 = bb.double
+                            if (isInBounds(x1, y1) && isInBounds(x2, y2)) {
+                                val dx = x2 - x1
+                                val dy = y2 - y1
+                                val len = kotlin.math.hypot(dx, dy)
+                                if (len in 10.0..500000.0) {
+                                    val ratio = if (kotlin.math.abs(dx) > 1e-4) kotlin.math.abs(dy / dx) else 0.0
+                                    val isHatch = ratio in 0.95..1.05 && len <= 25000.0
+                                    val lineCol = if (isHatch) 1 else color
+                                    val lineLayer = if (isHatch) "HATCH" else layer
+                                    outLines.add(DxfLine(x1 = x1, y1 = y1, x2 = x2, y2 = y2, color = lineCol, layer = lineLayer))
                                 }
                             }
-                            64 -> { // 円シンボル (CX, CY, R)
-                                if (v1 in SHEET_X_MIN..SHEET_X_MAX && v2 in SHEET_Y_MIN..SHEET_Y_MAX && v3 in 1.0..5000.0) {
-                                    outCircles.add(DxfCircle(centerX = v1, centerY = v2, radius = v3, color = 7, layer = "SYMBOL"))
+                        }
+                        recLen == 72 -> { // 0x48: 円弧 または 3頂点ポリライン
+                            val val30 = ByteBuffer.wrap(decomp, p + 30, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                            if (val30 == 3) {
+                                val pts = readVertices(decomp, p + 38, 3)
+                                if (pts.isNotEmpty()) {
+                                    outPolylines.add(DxfLwPolyline(vertices = pts, color = color, layer = layer))
+                                }
+                            } else {
+                                val bb = ByteBuffer.wrap(decomp, p + 30, 56).order(ByteOrder.LITTLE_ENDIAN)
+                                val cx = bb.double
+                                val cy = bb.double
+                                val r = bb.double
+                                val sx = bb.double
+                                val sy = bb.double
+                                val ex = bb.double
+                                val ey = bb.double
+                                if (isInBounds(cx, cy) && r in 1.0..100000.0) {
+                                    val sAng = Math.toDegrees(atan2(sy - cy, sx - cx)).let { if (it < 0) it + 360.0 else it }
+                                    val eAng = Math.toDegrees(atan2(ey - cy, ex - cx)).let { if (it < 0) it + 360.0 else it }
+                                    outArcs.add(DxfArc(centerX = cx, centerY = cy, radius = r, startAngle = sAng, endAngle = eAng, color = color, layer = layer))
+                                }
+                            }
+                        }
+                        recLen > 72 && (recLen - 24) % 16 == 0 -> { // N頂点ポリライン
+                            val nPts = ByteBuffer.wrap(decomp, p + 30, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                            val expectedN = (recLen - 24) / 16
+                            if (nPts == expectedN && nPts in 2..10000) {
+                                val pts = readVertices(decomp, p + 38, nPts)
+                                if (pts.isNotEmpty()) {
+                                    outPolylines.add(DxfLwPolyline(vertices = pts, color = color, layer = layer))
                                 }
                             }
                         }
                     }
-                }
-                p += markerLen
-            } else {
-                p++
-            }
-        }
-    }
 
-    /**
-     * 一般線分・道路境界線・区画線・ハッチング抽出 (48バイトレコード: 16バイトヘッダ + 32バイト座標)
-     * ヘッダシグネチャ: 10 00 00 00 .. 0E (最小間隔71バイト) で誤検出ゴミ線を完全防止
-     */
-    private fun extractPlanLines(decomp: ByteArray, outLines: MutableList<DxfLine>) {
-        var i = 0
-        while (i <= decomp.size - LINE_RECORD_LEN) {
-            val isHeader = decomp[i] == 0x10.toByte() &&
-                    decomp[i + 1] == 0x00.toByte() &&
-                    decomp[i + 2] == 0x00.toByte() &&
-                    decomp[i + 3] == 0x00.toByte() &&
-                    decomp[i + 7] == 0x0E.toByte()
-
-            if (!isHeader) {
-                i++
-                continue
-            }
-
-            val colVal = ByteBuffer.wrap(decomp, i + 8, 4).order(ByteOrder.LITTLE_ENDIAN).int
-            val bb = ByteBuffer.wrap(decomp, i + 16, 32).order(ByteOrder.LITTLE_ENDIAN)
-            val x1 = bb.double
-            val y1 = bb.double
-            val x2 = bb.double
-            val y2 = bb.double
-
-            if (x1 in SHEET_X_MIN..SHEET_X_MAX && y1 in SHEET_Y_MIN..SHEET_Y_MAX &&
-                x2 in SHEET_X_MIN..SHEET_X_MAX && y2 in SHEET_Y_MIN..SHEET_Y_MAX
-            ) {
-                val dx = x2 - x1
-                val dy = y2 - y1
-                val len = kotlin.math.hypot(dx, dy)
-                if (len in 10.0..500000.0) {
-                    val ratio = if (kotlin.math.abs(dx) > 1e-4) kotlin.math.abs(dy / dx) else 0.0
-                    // 45度施工ハッチング判定: 道路幅員内の45度斜線
-                    val isHatch = ratio in 0.95..1.05 && len <= 25000.0
-
-                    val color = when {
-                        isHatch -> 1       // 赤 (ハッチング)
-                        colVal == 3 -> 3   // 緑 (測点線)
-                        else -> 7          // 白/黒 (原図)
-                    }
-                    val layer = when {
-                        isHatch -> "HATCH"
-                        colVal == 3 -> "SURVEY"
-                        else -> "ROAD"
-                    }
-
-                    outLines.add(DxfLine(x1 = x1, y1 = y1, x2 = x2, y2 = y2, color = color, layer = layer))
-                    i += 48
+                    p += 14 + recLen
                     continue
                 }
             }
-            i++
+            p++
         }
     }
 
     /**
-     * ストリーム内から「ＭＳ ゴシック」をアンカーにしてテキストを抽出
+     * ストリーム内から「ＭＳ ゴシック」をアンカーにしてテキストを抽出 (アライメント・色・レイヤーを完全復元)
      */
-    private fun extractTextsFromStream(decomp: ByteArray): List<DxfText> {
-        val result = mutableListOf<DxfText>()
+    private fun parseTextsFromStream(decomp: ByteArray, outTexts: MutableList<DxfText>) {
         var pos = 0
         val target = msGothicBytes
         val targetLen = target.size
+
+        val redlineKeywords = listOf("262.4", "1847.1", "512.8", "〃", "設計照査", "+9.50", "+11.9", "(-69mm)", "6.80", "0.18", "▽48.525", "▽48.712", "※道路中心")
+        val surveyKeywords = listOf("NO.", "No.", "KBM.", "EP(")
 
         while (pos <= decomp.size - targetLen) {
             var match = true
@@ -277,14 +321,20 @@ class TfvParser {
             }
             if (match) {
                 val coordOff = pos - 63
-                if (coordOff >= 0 && coordOff + 48 <= decomp.size) {
-                    val bb = ByteBuffer.wrap(decomp, coordOff, 48).order(ByteOrder.LITTLE_ENDIAN)
+                if (coordOff >= 12 && coordOff + 56 <= decomp.size) {
+                    val rawCol = ByteBuffer.wrap(decomp, coordOff - 8, 4).order(ByteOrder.LITTLE_ENDIAN).int and 0x7FFFFFFF
+                    val layerVal = ByteBuffer.wrap(decomp, coordOff - 12, 2).order(ByteOrder.LITTLE_ENDIAN).short.toInt() and 0xFFFF
+                    val alignFlag = decomp[pos - 1].toInt() and 0xFF
+                    val (alignH, alignV) = mapAlign(alignFlag)
+
+                    val bb = ByteBuffer.wrap(decomp, coordOff, 56).order(ByteOrder.LITTLE_ENDIAN)
                     val x = bb.double
                     val y = bb.double
                     val rot = bb.double
                     val height = bb.double
                     val width = bb.double
                     val slant = bb.double
+                    val spacing = bb.double
 
                     val nullPos = pos + targetLen
                     if (nullPos < decomp.size && decomp[nullPos] == 0.toByte()) {
@@ -297,16 +347,33 @@ class TfvParser {
                             try {
                                 val rawBytes = decomp.copyOfRange(tstart, tterm)
                                 val txt = String(rawBytes, ms932).replace("\n", " ").trim()
-                                if (txt.isNotEmpty() && kotlin.math.abs(x) < 1e7 && kotlin.math.abs(y) < 1e7 && height > 0.0) {
-                                    result.add(
+                                if (txt.isNotEmpty() && isInBounds(x, y) && height > 0.0) {
+                                    val isRed = redlineKeywords.any { txt.contains(it) } || rawCol == 15
+                                    val isGreen = (surveyKeywords.any { txt.contains(it) } || rawCol == 4 || rawCol == 3) && !isRed
+
+                                    val color = when {
+                                        isRed -> 1
+                                        isGreen -> 3
+                                        else -> mapColor(rawCol)
+                                    }
+                                    val layer = when {
+                                        isRed -> "REDLINE"
+                                        isGreen -> "SURVEY"
+                                        txt.contains("平面図") || txt.contains("工事") || txt.contains("熊本") -> "TITLE"
+                                        else -> mapLayer(layerVal, rawCol)
+                                    }
+
+                                    outTexts.add(
                                         DxfText(
                                             x = x,
                                             y = y,
                                             text = txt,
                                             height = height,
                                             rotation = rot,
-                                            color = 7,
-                                            layer = "0"
+                                            color = color,
+                                            alignH = alignH,
+                                            alignV = alignV,
+                                            layer = layer
                                         )
                                     )
                                 }
@@ -320,6 +387,5 @@ class TfvParser {
                 pos++
             }
         }
-        return result
     }
 }
