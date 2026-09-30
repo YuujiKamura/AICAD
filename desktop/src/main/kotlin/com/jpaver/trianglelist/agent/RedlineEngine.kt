@@ -48,9 +48,10 @@ object RedlineEngine {
         parseResult: DxfParseResult,
         target: String,
         newText: String,
-        layer: String = "REDLINE"
+        layer: String = "REDLINE",
+        filter: (DxfText) -> Boolean = { true }
     ): RedlineResult {
-        val candidate = parseResult.texts.firstOrNull { it.text.contains(target) }
+        val candidate = parseResult.texts.filter(filter).firstOrNull { it.text.contains(target) }
             ?: return RedlineResult(false, "target '$target' not found in drawing texts")
 
         val fullText = candidate.text
@@ -100,7 +101,8 @@ object RedlineEngine {
         )
 
         AgentLayers.add(layer, listOf(redText))
-        return RedlineResult(true, "added redline '$newText' above '$target' at (%.2f, %.2f)".format(redX, redY), listOf(redText))
+        val posStr = "(${String.format(java.util.Locale.US, "%.2f", redX)}, ${String.format(java.util.Locale.US, "%.2f", redY)})"
+        return RedlineResult(true, "added redline '$newText' above '$target' at $posStr", listOf(redText))
     }
 
     /**
@@ -109,9 +111,10 @@ object RedlineEngine {
     fun ditto(
         parseResult: DxfParseResult,
         target: String,
-        layer: String = "REDLINE"
+        layer: String = "REDLINE",
+        filter: (DxfText) -> Boolean = { true }
     ): RedlineResult {
-        val candidate = parseResult.texts.firstOrNull { it.text.contains(target) }
+        val candidate = parseResult.texts.filter(filter).firstOrNull { it.text.contains(target) }
             ?: return RedlineResult(false, "target '$target' not found in drawing texts")
 
         val fullText = candidate.text
@@ -166,7 +169,8 @@ object RedlineEngine {
         )
 
         AgentLayers.add(layer, listOf(redText))
-        return RedlineResult(true, "added ditto '〃' above '$target' at (%.2f, %.2f)".format(redX, redY), listOf(redText))
+        val posStr = "(${String.format(java.util.Locale.US, "%.2f", redX)}, ${String.format(java.util.Locale.US, "%.2f", redY)})"
+        return RedlineResult(true, "added ditto '〃' above '$target' at $posStr", listOf(redText))
     }
 
     /**
@@ -201,7 +205,8 @@ object RedlineEngine {
         )
 
         AgentLayers.add(layer, listOf(redText))
-        return RedlineResult(true, "added stamp '$stamp' next to '$title' at (%.2f, %.2f)".format(redX, redY), listOf(redText))
+        val posStr = "(${String.format(java.util.Locale.US, "%.2f", redX)}, ${String.format(java.util.Locale.US, "%.2f", redY)})"
+        return RedlineResult(true, "added stamp '$stamp' next to '$title' at $posStr", listOf(redText))
     }
 
     /**
@@ -222,11 +227,15 @@ object RedlineEngine {
 
     /**
      * 元のSFCファイルに、REDLINEレイヤのテキストを追記して新ファイルへ書き出す。
+     * 部分図（sfig）内に書き込む場合は scaleMultiplier (例: 100.0) を指定し、
+     * 該当 sfig_locate_feature の直前等に挿入できる。
      */
     fun exportSfc(
         sourceSfcFile: File,
         outputFile: File,
-        layer: String = "REDLINE"
+        layer: String = "REDLINE",
+        scaleMultiplier: Double = 1.0,
+        insertBeforeRegex: Regex? = null
     ): Boolean {
         if (!sourceSfcFile.exists()) return false
         val sfcText = sourceSfcFile.readText(java.nio.charset.Charset.forName("MS932"))
@@ -243,23 +252,26 @@ object RedlineEngine {
 
         var nextId = maxId + 10
 
+        val insertedBlock = java.lang.StringBuilder()
+        redTexts.forEach { t ->
+            val line = formatSfcText(nextId, t, scaleMultiplier)
+            insertedBlock.append("/*SXF\n").append(line).append("\nSXF*/\n")
+            nextId += 10
+        }
+
         val sb = java.lang.StringBuilder()
-        val endsecIdx = sfcText.lastIndexOf("ENDSEC;")
-        if (endsecIdx < 0) {
-            sb.append(sfcText)
-            redTexts.forEach { t ->
-                val line = formatSfcText(nextId, t)
-                sb.append("\n/*SXF\n").append(line).append("\nSXF*/\n")
-                nextId += 10
-            }
+        val insertIdx = if (insertBeforeRegex != null) {
+            insertBeforeRegex.find(sfcText)?.range?.first ?: sfcText.lastIndexOf("ENDSEC;")
         } else {
-            sb.append(sfcText.substring(0, endsecIdx))
-            redTexts.forEach { t ->
-                val line = formatSfcText(nextId, t)
-                sb.append("/*SXF\n").append(line).append("\nSXF*/\n")
-                nextId += 10
-            }
-            sb.append(sfcText.substring(endsecIdx))
+            sfcText.lastIndexOf("ENDSEC;")
+        }
+
+        if (insertIdx < 0) {
+            sb.append(sfcText).append("\n").append(insertedBlock)
+        } else {
+            sb.append(sfcText.substring(0, insertIdx))
+            sb.append(insertedBlock)
+            sb.append(sfcText.substring(insertIdx))
         }
 
         outputFile.parentFile?.mkdirs()
@@ -267,14 +279,15 @@ object RedlineEngine {
         return true
     }
 
-    private fun formatSfcText(id: Int, t: DxfText): String {
+    private fun formatSfcText(id: Int, t: DxfText, scale: Double = 1.0): String {
         // text_string_feature('layer','color','font','text','x','y','height','width','slant','angle','spacing','align','dir')
         val sfcColor = "2" // Red in SFC
         val font = "2"
-        val width = "%.6f".format(stringWidthWeight(t.text) * t.height)
-        val x = "%.6f".format(t.x)
-        val y = "%.6f".format(t.y)
-        val h = "%.6f".format(t.height)
+        val scaledH = t.height * scale
+        val width = "%.6f".format(stringWidthWeight(t.text) * scaledH)
+        val x = "%.6f".format(t.x * scale)
+        val y = "%.6f".format(t.y * scale)
+        val h = "%.6f".format(scaledH)
         val angle = "%.14f".format(t.rotation)
         val align = "1"
         return "#$id = text_string_feature('8','$sfcColor','$font',\\\'${t.text}\\\','$x','$y','$h','$width','100.000000','$angle','0.00000000000000','$align','1')"
