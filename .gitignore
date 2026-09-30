@@ -1,5 +1,6 @@
 # Gradle / Kotlin / JVM
 .gradle/
+.kotlin/
 build/
 out/
 *.class
@@ -32,3 +33,4 @@ desktop.ini
 Thumbs.db
 # Screenshots
 *.png
+*.py

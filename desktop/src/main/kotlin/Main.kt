@@ -25,6 +25,7 @@ import com.jpaver.trianglelist.agent.parseArgs
 import com.jpaver.trianglelist.agent.exportDxf
 import com.jpaver.trianglelist.dxf.DxfParser
 import com.jpaver.trianglelist.dxf.SfcParser
+import com.jpaver.trianglelist.dxf.TfvParser
 import com.jpaver.trianglelist.dxf.CrosswalkGenerator
 import com.jpaver.trianglelist.dxf.DxfText
 import com.jpaver.trianglelist.dxf.MarkingCommand
@@ -47,7 +48,7 @@ fun main(args: Array<String>) = application {
     val dimTextPaperMm = args.firstOrNull { it.startsWith("--textmm=") }?.substringAfter("=")?.toFloatOrNull()
     // --escape: 番号サークルの自動退避を掛けて書き出す (CSV から起こす時のみ)
     val escapeNumbers = args.contains("--escape")
-    val dxfFilePath = args.firstOrNull { !it.startsWith("-") && (it.endsWith(".dxf", ignoreCase = true) || it.endsWith(".sfc", ignoreCase = true)) }
+    val dxfFilePath = args.firstOrNull { !it.startsWith("-") && (it.endsWith(".dxf", ignoreCase = true) || it.endsWith(".sfc", ignoreCase = true) || it.endsWith(".tfv", ignoreCase = true)) }
         ?: args.firstOrNull { !it.startsWith("-") && it.endsWith(".csv", ignoreCase = true) }
             ?.let { csvToDxfForViewer(it, dimTextPaperMm, escapeNumbers) }
 
@@ -109,6 +110,7 @@ private fun csvToDxfForViewer(
     System.err.println("CSV 変換に失敗: $csvPath (${e.message})")
     null
 }
+
 
 @Composable
 private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFilePath: String? = null, initialDebugMode: Boolean = false, useAwtViewer: Boolean = false, awtWindow: java.awt.Window? = null) {
@@ -202,10 +204,13 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
 
     fun loadCadFile(file: File): DxfParseResult? {
         return try {
-            val content = readCadText(file)
-            val result = if (file.extension.equals("sfc", ignoreCase = true)) {
+            val result = if (file.extension.equals("tfv", ignoreCase = true)) {
+                TfvParser().parse(file)
+            } else if (file.extension.equals("sfc", ignoreCase = true)) {
+                val content = readCadText(file)
                 SfcParser().parse(content)
             } else {
+                val content = readCadText(file)
                 DxfParser().parse(content)
             }
 
