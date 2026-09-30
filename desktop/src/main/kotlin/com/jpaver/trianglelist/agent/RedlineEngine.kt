@@ -69,24 +69,33 @@ object RedlineEngine {
         val textWidth = totalWeight * h
         val prefixWidth = prefixWeight * h
 
-        val leftX = when (candidate.alignH) {
-            1 -> candidate.x - textWidth / 2.0 * cosT
-            2 -> candidate.x - textWidth * cosT
-            else -> candidate.x
-        }
-        val leftY = when (candidate.alignH) {
-            1 -> candidate.y - textWidth / 2.0 * sinT
-            2 -> candidate.y - textWidth * sinT
-            else -> candidate.y
-        }
+        val useCandidateAlign = (fullText == target && candidate.alignH != 0)
+        val finalAlignH = if (useCandidateAlign) candidate.alignH else 0
 
-        val targetBaseX = leftX + prefixWidth * cosT
-        val targetBaseY = leftY + prefixWidth * sinT
+        val redX: Double
+        val redY: Double
 
-        // 直上オフセット: 法線 n = (-sinT, cosT) 方向に 1.0895 * h
-        val vOffset = 1.0895 * h
-        val redX = targetBaseX - vOffset * sinT
-        val redY = targetBaseY + vOffset * cosT
+        if (useCandidateAlign) {
+            val vOffset = 1.0895 * h
+            redX = candidate.x - vOffset * sinT
+            redY = candidate.y + vOffset * cosT
+        } else {
+            val leftX = when (candidate.alignH) {
+                1 -> candidate.x - textWidth / 2.0 * cosT
+                2 -> candidate.x - textWidth * cosT
+                else -> candidate.x
+            }
+            val leftY = when (candidate.alignH) {
+                1 -> candidate.y - textWidth / 2.0 * sinT
+                2 -> candidate.y - textWidth * sinT
+                else -> candidate.y
+            }
+            val targetBaseX = leftX + prefixWidth * cosT
+            val targetBaseY = leftY + prefixWidth * sinT
+            val vOffset = 1.0895 * h
+            redX = targetBaseX - vOffset * sinT
+            redY = targetBaseY + vOffset * cosT
+        }
 
         val redText = DxfText(
             x = redX,
@@ -95,8 +104,8 @@ object RedlineEngine {
             height = h,
             rotation = candidate.rotation,
             color = 1, // AutoCAD Red (1)
-            layer = layer,
-            alignH = 0, // LEFT
+            layer = if (candidate.layer.isNotEmpty() && candidate.layer != "0") candidate.layer else layer,
+            alignH = finalAlignH,
             alignV = candidate.alignV
         )
 
@@ -122,39 +131,50 @@ object RedlineEngine {
         val prefix = fullText.substring(0, targetIdx)
 
         val h = candidate.height
-        val totalWeight = stringWidthWeight(fullText)
-        val prefixWeight = stringWidthWeight(prefix)
-        val targetWeight = stringWidthWeight(target)
-        val dittoWeight = stringWidthWeight("〃")
-
         val rad = Math.toRadians(candidate.rotation)
         val cosT = cos(rad)
         val sinT = sin(rad)
-
-        val textWidth = totalWeight * h
-        val prefixWidth = prefixWeight * h
-        val targetWidth = targetWeight * h
-        val dittoWidth = dittoWeight * h
-
-        val leftX = when (candidate.alignH) {
-            1 -> candidate.x - textWidth / 2.0 * cosT
-            2 -> candidate.x - textWidth * cosT
-            else -> candidate.x
-        }
-        val leftY = when (candidate.alignH) {
-            1 -> candidate.y - textWidth / 2.0 * sinT
-            2 -> candidate.y - textWidth * sinT
-            else -> candidate.y
-        }
-
-        // 中央揃え位置
-        val centerOffset = prefixWidth + (targetWidth - dittoWidth) / 2.0
-        val targetBaseX = leftX + centerOffset * cosT
-        val targetBaseY = leftY + centerOffset * sinT
-
         val vOffset = 1.0895 * h
-        val redX = targetBaseX - vOffset * sinT
-        val redY = targetBaseY + vOffset * cosT
+
+        val useCandidateAlign = (fullText == target && candidate.alignH == 1)
+        val redX: Double
+        val redY: Double
+        val finalAlignH: Int
+
+        if (useCandidateAlign) {
+            redX = candidate.x - vOffset * sinT
+            redY = candidate.y + vOffset * cosT
+            finalAlignH = 1
+        } else {
+            val totalWeight = stringWidthWeight(fullText)
+            val prefixWeight = stringWidthWeight(prefix)
+            val targetWeight = stringWidthWeight(target)
+            val dittoWeight = stringWidthWeight("〃")
+
+            val textWidth = totalWeight * h
+            val prefixWidth = prefixWeight * h
+            val targetWidth = targetWeight * h
+            val dittoWidth = dittoWeight * h
+
+            val leftX = when (candidate.alignH) {
+                1 -> candidate.x - textWidth / 2.0 * cosT
+                2 -> candidate.x - textWidth * cosT
+                else -> candidate.x
+            }
+            val leftY = when (candidate.alignH) {
+                1 -> candidate.y - textWidth / 2.0 * sinT
+                2 -> candidate.y - textWidth * sinT
+                else -> candidate.y
+            }
+
+            val centerOffset = prefixWidth + (targetWidth - dittoWidth) / 2.0
+            val targetBaseX = leftX + centerOffset * cosT
+            val targetBaseY = leftY + centerOffset * sinT
+
+            redX = targetBaseX - vOffset * sinT
+            redY = targetBaseY + vOffset * cosT
+            finalAlignH = 0
+        }
 
         val redText = DxfText(
             x = redX,
@@ -163,8 +183,8 @@ object RedlineEngine {
             height = h,
             rotation = candidate.rotation,
             color = 1,
-            layer = layer,
-            alignH = 0,
+            layer = if (candidate.layer.isNotEmpty() && candidate.layer != "0") candidate.layer else layer,
+            alignH = finalAlignH,
             alignV = candidate.alignV
         )
 
@@ -257,7 +277,7 @@ object RedlineEngine {
 
         val insertedBlock = java.lang.StringBuilder()
         redTexts.forEach { t ->
-            val line = formatSfcText(nextId, t, scaleMultiplier, layerId = "2")
+            val line = formatSfcText(nextId, t, scaleMultiplier, defaultLayerId = "2")
             insertedBlock.append("/*SXF").append(newline)
                 .append(line).append(newline)
                 .append("SXF*/").append(newline)
@@ -285,7 +305,7 @@ object RedlineEngine {
         return true
     }
 
-    private fun formatSfcText(id: Int, t: DxfText, scale: Double = 1.0, layerId: String = "2"): String {
+    private fun formatSfcText(id: Int, t: DxfText, scale: Double = 1.0, defaultLayerId: String = "2"): String {
         // text_string_feature('layer','color','font','text','x','y','height','width','slant','angle','spacing','align','dir')
         val sfcColor = "2" // Red in SFC
         val font = "1"
@@ -295,7 +315,13 @@ object RedlineEngine {
         val y = "%.6f".format(t.y * scale)
         val h = "%.6f".format(scaledH)
         val angle = "%.14f".format(t.rotation)
-        val align = "1"
-        return "#$id = text_string_feature('$layerId','$sfcColor','$font',\\\'${t.text}\\\','$x','$y','$h','$width','100.000000','$angle','0.00000000000000','$align','1')"
+        val slant = "0.000000" // 直立書体 (原本黒書きと完全同一)
+        val align = when (t.alignH) {
+            1 -> "2" // 下中央
+            2 -> "3" // 下右
+            else -> "1" // 下左
+        }
+        val layerId = if (t.layer.isNotEmpty() && t.layer != "REDLINE") t.layer else defaultLayerId
+        return "#$id = text_string_feature('$layerId','$sfcColor','$font',\\\'${t.text}\\\','$x','$y','$h','$width','$slant','$angle','0.00000000000000','$align','1')"
     }
 }
