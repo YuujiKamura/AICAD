@@ -444,6 +444,9 @@ class AwtCadPanel : JPanel() {
             if (maxX > minX && maxY > minY) {
                 return listOf(minX, maxX, minY, maxY)
             }
+            if (header.limMax.first > header.limMin.first && header.limMax.second > header.limMin.second) {
+                return listOf(header.limMin.first, header.limMax.first, header.limMin.second, header.limMax.second)
+            }
         }
 
         // エンティティから計算
@@ -473,7 +476,32 @@ class AwtCadPanel : JPanel() {
         }
 
         if (xs.isEmpty() || ys.isEmpty()) return null
+
+        if (xs.size >= 50 && (xs.max() - xs.min() > 1_000_000.0 || ys.max() - ys.min() > 1_000_000.0)) {
+            val sortedX = xs.sorted()
+            val sortedY = ys.sorted()
+            val p5X = sortedX[(sortedX.size * 0.05).toInt()]
+            val p95X = sortedX[(sortedX.size * 0.95).toInt()]
+            val p5Y = sortedY[(sortedY.size * 0.05).toInt()]
+            val p95Y = sortedY[(sortedY.size * 0.95).toInt()]
+            val marginX = (p95X - p5X) * 0.2
+            val marginY = (p95Y - p5Y) * 0.2
+            val filteredX = xs.filter { it in (p5X - marginX)..(p95X + marginX) }
+            val filteredY = ys.filter { it in (p5Y - marginY)..(p95Y + marginY) }
+            if (filteredX.isNotEmpty() && filteredY.isNotEmpty()) {
+                return listOf(filteredX.min(), filteredX.max(), filteredY.min(), filteredY.max())
+            }
+        }
+
         return listOf(xs.min(), xs.max(), ys.min(), ys.max())
+    }
+
+    fun setView(scale: Double, offsetX: Double, offsetY: Double) {
+        this.scale = scale
+        this.offsetX = offsetX
+        this.offsetY = offsetY
+        this.isInitialized = true
+        repaint()
     }
 
     private fun drawGrid(g2d: Graphics2D) {

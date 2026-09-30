@@ -62,12 +62,27 @@ class DrawingBoundsCalculator {
         return if (allPoints.isEmpty()) {
             listOf(0f, 100f, 0f, 100f) // デフォルト境界
         } else {
-            listOf(
-                allPoints.minOf { it.x },
-                allPoints.maxOf { it.x },
-                allPoints.minOf { it.y },
-                allPoints.maxOf { it.y }
-            )
+            val xs = allPoints.map { it.x }
+            val ys = allPoints.map { it.y }
+            if (xs.size >= 50 && (xs.max() - xs.min() > 1_000_000f || ys.max() - ys.min() > 1_000_000f)) {
+                val sortedX = xs.sorted()
+                val sortedY = ys.sorted()
+                val p5X = sortedX[(sortedX.size * 0.05).toInt()]
+                val p95X = sortedX[(sortedX.size * 0.95).toInt()]
+                val p5Y = sortedY[(sortedY.size * 0.05).toInt()]
+                val p95Y = sortedY[(sortedY.size * 0.95).toInt()]
+                val marginX = (p95X - p5X) * 0.2f
+                val marginY = (p95Y - p5Y) * 0.2f
+                val filteredX = xs.filter { it in (p5X - marginX)..(p95X + marginX) }
+                val filteredY = ys.filter { it in (p5Y - marginY)..(p95Y + marginY) }
+                if (filteredX.isNotEmpty() && filteredY.isNotEmpty()) {
+                    listOf(filteredX.min(), filteredX.max(), filteredY.min(), filteredY.max())
+                } else {
+                    listOf(xs.min(), xs.max(), ys.min(), ys.max())
+                }
+            } else {
+                listOf(xs.min(), xs.max(), ys.min(), ys.max())
+            }
         }
     }
     
@@ -86,6 +101,14 @@ class DrawingBoundsCalculator {
                 header.extMax.first.toFloat(), 
                 header.extMin.second.toFloat(),
                 header.extMax.second.toFloat()
+            )
+        } else if (header.limMax.first > header.limMin.first &&
+                   header.limMax.second > header.limMin.second) {
+            listOf(
+                header.limMin.first.toFloat(),
+                header.limMax.first.toFloat(), 
+                header.limMin.second.toFloat(),
+                header.limMax.second.toFloat()
             )
         } else {
             null

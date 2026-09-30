@@ -19,6 +19,7 @@ import com.jpaver.trianglelist.cadview.ViewStateManager
 import com.jpaver.trianglelist.dxf.DxfParseResult
 import com.jpaver.trianglelist.agent.AgentLayers
 import com.jpaver.trianglelist.agent.AgentEdit
+import com.jpaver.trianglelist.agent.RedlineEngine
 import com.jpaver.trianglelist.agent.Parts
 import com.jpaver.trianglelist.agent.parseArgs
 import com.jpaver.trianglelist.agent.exportDxf
@@ -470,6 +471,101 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                             agentRev++
                                 out.write(("ok clear " + (if (lay.isEmpty()) "*" else lay) + "\n").toByteArray(Charsets.UTF_8))
                             }
+                            // ===== 赤書き（朱書き）エンジン (RedlineEngine) =====
+                            line.startsWith("redline ") -> {
+                                val sub = line.removePrefix("redline ").trim()
+                                val r = parseResult
+                                if (r == null) {
+                                    out.write("error: no active drawing\n".toByteArray(Charsets.UTF_8))
+                                } else when {
+                                    sub.startsWith("replace ") -> {
+                                        val args = parseArgs(sub.removePrefix("replace ").trim())
+                                        val target = args["target"] ?: ""
+                                        val text = args["text"] ?: ""
+                                        val layer = args["layer"] ?: "REDLINE"
+                                        if (target.isEmpty() || text.isEmpty()) {
+                                            out.write("error: usage: redline replace target=<str> text=<str> [layer=REDLINE]\n".toByteArray(Charsets.UTF_8))
+                                        } else {
+                                            val res = RedlineEngine.replace(r, target, text, layer)
+                                            if (res.success) {
+                                                parseResult = AgentLayers.merge(baseParseResult)
+                                                agentRev++
+                                                out.write(("ok ${res.message}\n").toByteArray(Charsets.UTF_8))
+                                            } else {
+                                                out.write(("error: ${res.message}\n").toByteArray(Charsets.UTF_8))
+                                            }
+                                        }
+                                    }
+                                    sub.startsWith("ditto ") -> {
+                                        val args = parseArgs(sub.removePrefix("ditto ").trim())
+                                        val target = args["target"] ?: ""
+                                        val layer = args["layer"] ?: "REDLINE"
+                                        if (target.isEmpty()) {
+                                            out.write("error: usage: redline ditto target=<str> [layer=REDLINE]\n".toByteArray(Charsets.UTF_8))
+                                        } else {
+                                            val res = RedlineEngine.ditto(r, target, layer)
+                                            if (res.success) {
+                                                parseResult = AgentLayers.merge(baseParseResult)
+                                                agentRev++
+                                                out.write(("ok ${res.message}\n").toByteArray(Charsets.UTF_8))
+                                            } else {
+                                                out.write(("error: ${res.message}\n").toByteArray(Charsets.UTF_8))
+                                            }
+                                        }
+                                    }
+                                    sub.startsWith("shousa") -> {
+                                        val restArgs = sub.removePrefix("shousa").trim()
+                                        val args = parseArgs(restArgs)
+                                        val title = args["title"] ?: "平面図"
+                                        val stamp = args["stamp"] ?: "（設計照査）"
+                                        val layer = args["layer"] ?: "REDLINE"
+                                        val res = RedlineEngine.shousa(r, title, stamp, layer)
+                                        if (res.success) {
+                                            parseResult = AgentLayers.merge(baseParseResult)
+                                            agentRev++
+                                            out.write(("ok ${res.message}\n").toByteArray(Charsets.UTF_8))
+                                        } else {
+                                            out.write(("error: ${res.message}\n").toByteArray(Charsets.UTF_8))
+                                        }
+                                    }
+                                    sub == "list" || sub.startsWith("list ") -> {
+                                        val layer = sub.removePrefix("list").trim().ifEmpty { "REDLINE" }
+                                        val list = RedlineEngine.list(layer)
+                                        if (list.isEmpty()) {
+                                            out.write("(none)\n".toByteArray(Charsets.UTF_8))
+                                        } else {
+                                            val sb = list.joinToString("\n") { t ->
+                                                "text=\"${t.text}\" x=%.2f y=%.2f h=%.2f rot=%.1f layer=${t.layer}".format(t.x, t.y, t.height, t.rotation)
+                                            }
+                                            out.write("$sb\n".toByteArray(Charsets.UTF_8))
+                                        }
+                                    }
+                                    sub == "clear" || sub.startsWith("clear ") -> {
+                                        val layer = sub.removePrefix("clear").trim().ifEmpty { "REDLINE" }
+                                        RedlineEngine.clear(layer)
+                                        parseResult = AgentLayers.merge(baseParseResult)
+                                        agentRev++
+                                        out.write("ok cleared redline layer '$layer'\n".toByteArray(Charsets.UTF_8))
+                                    }
+                                    sub.startsWith("export ") -> {
+                                        val outPath = sub.removePrefix("export ").trim()
+                                        val src = currentFile
+                                        if (src == null || !src.exists()) {
+                                            out.write("error: current drawing file not found\n".toByteArray(Charsets.UTF_8))
+                                        } else {
+                                            val ok = RedlineEngine.exportSfc(src, File(outPath))
+                                            if (ok) {
+                                                out.write("ok exported to $outPath\n".toByteArray(Charsets.UTF_8))
+                                            } else {
+                                                out.write("error: export failed\n".toByteArray(Charsets.UTF_8))
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        out.write("error: unknown redline subcommand (replace|ditto|shousa|list|clear|export)\n".toByteArray(Charsets.UTF_8))
+                                    }
+                                }
+                            }
                             // ===== 編集操作 (CP 経由) 2026-08-30 =====
                             // 画面のマウス操作と同じことを CP から行う。
                             // エージェントが「自分が置いた図形を後から直す」経路になる。
@@ -746,6 +842,12 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                         val panel = com.jpaver.trianglelist.cadview.AwtCadPanel()
                                         panel.setBounds(0, 0, w, h)
                                         panel.setParseResult(rFiltered)
+                                        val customScale = args.getOrNull(3)?.toDoubleOrNull()
+                                        val customOx = args.getOrNull(4)?.toDoubleOrNull()
+                                        val customOy = args.getOrNull(5)?.toDoubleOrNull()
+                                        if (customScale != null && customOx != null && customOy != null) {
+                                            panel.setView(customScale, customOx, customOy)
+                                        }
                                         val img = java.awt.image.BufferedImage(w, h, java.awt.image.BufferedImage.TYPE_INT_RGB)
                                         val g = img.createGraphics()
                                         try { panel.paint(g) } finally { g.dispose() }

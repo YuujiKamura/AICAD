@@ -135,8 +135,13 @@ class TextRenderer {
             fontSize = with(drawScope) { fontSizePxFor(capHeightPx).toSp() }
         )
 
-        // テキストのサイズを測定
-        val textLayoutResult = textMeasurer.measure(text.text, textStyle)
+        // テキストのサイズを測定（CADテキストは勝手に自動改行させない）
+        val textLayoutResult = textMeasurer.measure(
+            text = text.text,
+            style = textStyle,
+            softWrap = false,
+            maxLines = 1
+        )
         val textWidth = textLayoutResult.size.width.toFloat()
         val textHeight = textLayoutResult.size.height.toFloat() // 実際の描画高さを使用
 
@@ -200,7 +205,12 @@ class TextRenderer {
             fontSize = with(density) { fontSizePxFor(capHeightPx).toSp() } // drawText と同じ補正
         )
 
-        val textLayoutResult = textMeasurer.measure(text.text, textStyle)
+        val textLayoutResult = textMeasurer.measure(
+            text = text.text,
+            style = textStyle,
+            softWrap = false,
+            maxLines = 1
+        )
         val textWidth = textLayoutResult.size.width.toFloat()
         val textHeight = textLayoutResult.size.height.toFloat() // 実際の描画高さを使用
 

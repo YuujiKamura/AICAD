@@ -18,26 +18,162 @@ class SfcParser {
         // コマンドは #番号 = コマンド名(引数リスト) の形式
         val commandRegex = Regex("""#\d+\s*=\s*(\w+)\((.*)\)""")
 
+        val hiddenLayers = mutableSetOf<String>()
+        var layerSeq = 1
+        val locates = mutableMapOf<String, SfigLocate>()
+        var sheetWidth: Double? = null
+        var sheetHeight: Double? = null
+
+        // Pass 1: レイヤ表示フラグ、ビューポート配置 (sfig_locate)、図面シート (drawing_sheet) の事前収集
+        sfcText.lines().forEach { line ->
+            val trimmed = line.trim()
+            val match = commandRegex.find(trimmed) ?: return@forEach
+            val featureName = match.groupValues[1]
+            val args = parseArgs(match.groupValues[2])
+            if (args.isEmpty()) return@forEach
+
+            when (featureName) {
+                "layer_feature" -> {
+                    val name = args[0]
+                    val vis = if (args.size > 1) args[1] else "1"
+                    if (vis == "0") {
+                        hiddenLayers.add(layerSeq.toString())
+                        hiddenLayers.add(name)
+                    }
+                    layerSeq++
+                }
+                "sfig_locate_feature" -> {
+                    // parent, name, x, y, rot, sx, sy
+                    if (args.size >= 7) {
+                        locates[args[1]] = SfigLocate(
+                            parent = args[0],
+                            x = args[2].toDoubleOrNull() ?: 0.0,
+                            y = args[3].toDoubleOrNull() ?: 0.0,
+                            rot = args[4].toDoubleOrNull() ?: 0.0,
+                            sx = args[5].toDoubleOrNull() ?: 1.0,
+                            sy = args[6].toDoubleOrNull() ?: 1.0
+                        )
+                    }
+                }
+                "drawing_sheet_feature" -> {
+                    // name, flag1, flag2, width, height
+                    if (args.size >= 5) {
+                        sheetWidth = args[3].toDoubleOrNull()
+                        sheetHeight = args[4].toDoubleOrNull()
+                    }
+                }
+                "text_string_feature" -> {
+                    if (args.size >= 4) {
+                        extractDrawingScale(args[3])?.let {
+                            if (drawingScaleDenominator == null) drawingScaleDenominator = it
+                        }
+                    }
+                }
+            }
+        }
+
+        var currentSfig = "ROOT"
+
+        fun transformPoint(px: Double, py: Double): Pair<Double, Double> {
+            val sw = sheetWidth
+            val sh = sheetHeight
+            if (sw != null && sh != null) {
+                if (px in -10.0..(sw + 30.0) && py in -10.0..(sh + 30.0)) {
+                    return Pair(px, py)
+                }
+            }
+            val loc = locates[currentSfig]
+            if (loc != null && (loc.x != 0.0 || loc.y != 0.0 || loc.rot != 0.0)) {
+                val rad = Math.toRadians(loc.rot)
+                val cosT = kotlin.math.cos(rad)
+                val sinT = kotlin.math.sin(rad)
+                val lx = px * loc.sx
+                val ly = py * loc.sy
+                val tx = lx * cosT - ly * sinT + loc.x
+                val ty = lx * sinT + ly * cosT + loc.y
+                return Pair(tx, ty)
+            }
+            if (px < 0.0 && py < -100000.0) {
+                val vpLoc = locates["ビューポート1"] ?: locates.values.firstOrNull { it.x != 0.0 && it.y != 0.0 }
+                if (vpLoc != null) {
+                    val tx = px * vpLoc.sx + vpLoc.x
+                    val ty = py * vpLoc.sy + vpLoc.y
+                    return Pair(tx, ty)
+                }
+            }
+            val scale = if (drawingScaleDenominator != null && drawingScaleDenominator!! > 0f) {
+                1.0 / drawingScaleDenominator!!.toDouble()
+            } else {
+                0.002
+            }
+            if (px > 1000.0 || py > 1000.0 || px < -1000.0 || py < -1000.0) {
+                return Pair(px * scale, py * scale)
+            }
+            return Pair(px, py)
+        }
+
+        fun transformDim(dim: Double, px: Double, py: Double): Double {
+            val sw = sheetWidth
+            val sh = sheetHeight
+            if (sw != null && sh != null) {
+                if (px in -10.0..(sw + 30.0) && py in -10.0..(sh + 30.0)) {
+                    return dim
+                }
+            }
+            val loc = locates[currentSfig]
+            if (loc != null && (loc.x != 0.0 || loc.y != 0.0)) {
+                return dim * loc.sy
+            }
+            if (px < 0.0 && py < -100000.0) {
+                val vpLoc = locates["ビューポート1"] ?: locates.values.firstOrNull { it.x != 0.0 && it.y != 0.0 }
+                if (vpLoc != null) return dim * vpLoc.sy
+            }
+            val scale = if (drawingScaleDenominator != null && drawingScaleDenominator!! > 0f) {
+                1.0 / drawingScaleDenominator!!.toDouble()
+            } else {
+                0.002
+            }
+            if (px > 1000.0 || py > 1000.0 || px < -1000.0 || py < -1000.0) {
+                return dim * scale
+            }
+            return dim
+        }
+
+        val sw = sheetWidth
+        val sh = sheetHeight
+        fun isPointInSheet(px: Double, py: Double): Boolean {
+            if (sw == null || sh == null) return true
+            return px in -50.0..(sw + 50.0) && py in -50.0..(sh + 50.0)
+        }
+
+        // Pass 2: エンティティの解析と座標変換
         sfcText.lines().forEach { line ->
             val trimmed = line.trim()
             val match = commandRegex.find(trimmed) ?: return@forEach
             val featureName = match.groupValues[1]
             val argsStr = match.groupValues[2]
 
-            // 引数を分割（シングルクォートで囲まれた値や、単なる数値などを抽出する）
             val args = parseArgs(argsStr)
             if (args.isEmpty()) return@forEach
 
             when (featureName) {
+                "sfig_org_feature" -> {
+                    if (args.isNotEmpty()) currentSfig = args[0]
+                }
                 "line_feature" -> {
                     // 'layer','color','linetype','linewidth','x1','y1','x2','y2'
                     if (args.size >= 8) {
                         val layer = args[0]
+                        if (layer in hiddenLayers) return@forEach
                         val sfcColor = args[1].toIntOrNull() ?: 1
-                        val x1 = args[4].toDoubleOrNull() ?: 0.0
-                        val y1 = args[5].toDoubleOrNull() ?: 0.0
-                        val x2 = args[6].toDoubleOrNull() ?: 0.0
-                        val y2 = args[7].toDoubleOrNull() ?: 0.0
+                        val rawX1 = args[4].toDoubleOrNull() ?: 0.0
+                        val rawY1 = args[5].toDoubleOrNull() ?: 0.0
+                        val rawX2 = args[6].toDoubleOrNull() ?: 0.0
+                        val rawY2 = args[7].toDoubleOrNull() ?: 0.0
+                        val (x1, y1) = transformPoint(rawX1, rawY1)
+                        val (x2, y2) = transformPoint(rawX2, rawY2)
+                        val len = kotlin.math.hypot(x2 - x1, y2 - y1)
+                        if (sw != null && (!isPointInSheet(x1, y1) || !isPointInSheet(x2, y2) || len > 1050.0)) return@forEach
                         lines.add(DxfLine(x1, y1, x2, y2, color = sfcColorToAci(sfcColor), layer = layer))
                     }
                 }
@@ -45,41 +181,83 @@ class SfcParser {
                     // 'layer','color','linetype','linewidth','x','y','r'
                     if (args.size >= 7) {
                         val layer = args[0]
+                        if (layer in hiddenLayers) return@forEach
                         val sfcColor = args[1].toIntOrNull() ?: 1
-                        val cx = args[4].toDoubleOrNull() ?: 0.0
-                        val cy = args[5].toDoubleOrNull() ?: 0.0
-                        val r = args[6].toDoubleOrNull() ?: 0.0
+                        val rawCx = args[4].toDoubleOrNull() ?: 0.0
+                        val rawCy = args[5].toDoubleOrNull() ?: 0.0
+                        val rawR = args[6].toDoubleOrNull() ?: 0.0
+                        val (cx, cy) = transformPoint(rawCx, rawCy)
+                        val r = transformDim(rawR, rawCx, rawCy)
+                        if (sw != null && (!isPointInSheet(cx, cy) || r > 500.0)) return@forEach
                         circles.add(DxfCircle(cx, cy, r, color = sfcColorToAci(sfcColor), layer = layer))
+                    }
+                }
+                "polyline_feature" -> {
+                    // 'layer','color','linetype','linewidth','count','(x1,x2,...)','(y1,y2,...)'
+                    if (args.size >= 7) {
+                        val layer = args[0]
+                        if (layer in hiddenLayers) return@forEach
+                        val sfcColor = args[1].toIntOrNull() ?: 1
+                        val xsStr = args[5].trim().removePrefix("(").removeSuffix(")")
+                        val ysStr = args[6].trim().removePrefix("(").removeSuffix(")")
+                        val xs = xsStr.split(",").mapNotNull { it.trim().toDoubleOrNull() }
+                        val ys = ysStr.split(",").mapNotNull { it.trim().toDoubleOrNull() }
+                        val count = minOf(xs.size, ys.size)
+                        if (count > 0) {
+                            val vertices = (0 until count).map {
+                                transformPoint(xs[it], ys[it])
+                            }
+                            if (sw != null && vertices.any { !isPointInSheet(it.first, it.second) }) return@forEach
+                            val isClosed = count > 2 &&
+                                kotlin.math.abs(vertices.first().first - vertices.last().first) < 1e-3 &&
+                                kotlin.math.abs(vertices.first().second - vertices.last().second) < 1e-3
+                            lwPolylines.add(DxfLwPolyline(
+                                vertices = vertices,
+                                isClosed = isClosed,
+                                color = sfcColorToAci(sfcColor),
+                                layer = layer
+                            ))
+                        }
                     }
                 }
                 "text_string_feature" -> {
                     // 'layer','color','font','text','x','y','height','width','slant','angle','spacing','align','dir'
                     if (args.size >= 13) {
                         val layer = args[0]
+                        if (layer in hiddenLayers) return@forEach
                         val sfcColor = args[1].toIntOrNull() ?: 1
                         val text = args[3]
-                        val x = args[4].toDoubleOrNull() ?: 0.0
-                        val y = args[5].toDoubleOrNull() ?: 0.0
-                        val height = args[6].toDoubleOrNull() ?: 1.0
+                        val rawX = args[4].toDoubleOrNull() ?: 0.0
+                        val rawY = args[5].toDoubleOrNull() ?: 0.0
+                        val rawHeight = args[6].toDoubleOrNull() ?: 1.0
+                        val rawWidth = args[7].toDoubleOrNull() ?: 1.0
                         val rotation = args[9].toDoubleOrNull() ?: 0.0
                         val alignTenkey = args[11].toIntOrNull() ?: 2
+                        val dir = args[12].toIntOrNull() ?: 1
                         
+                        val (x, y) = transformPoint(rawX, rawY)
+                        val fixedRawHeight = if (dir == 2 && rawHeight > 500.0 && text.isNotEmpty()) {
+                            rawHeight / text.length
+                        } else if (rawHeight > 1000.0 && rawWidth in 100.0..500.0) {
+                            rawWidth
+                        } else {
+                            rawHeight
+                        }
+                        val height = transformDim(fixedRawHeight, rawX, rawY)
                         val (alignH, alignV) = tenkeyToAlign(alignTenkey)
 
+                        if (sw != null && (!isPointInSheet(x, y) || height > 25.0)) return@forEach
                         texts.add(DxfText(
                             x = x, y = y, text = text, height = height, rotation = rotation,
                             color = sfcColorToAci(sfcColor), alignH = alignH, alignV = alignV, layer = layer
                         ))
-
-                        extractDrawingScale(text)?.let {
-                            drawingScaleDenominator = it
-                        }
                     }
                 }
                 "face_fill_feature" -> {
                     // 'layer','color','filltype','hatchtype','hatchangle','hatchspacing','points_count',x1,y1,x2,y2,...
                     if (args.size >= 7) {
                         val layer = args[0]
+                        if (layer in hiddenLayers) return@forEach
                         val sfcColor = args[1].toIntOrNull() ?: 6
                         val pointsCount = args[6].toIntOrNull() ?: 0
                         val vertices = mutableListOf<Pair<Double, Double>>()
@@ -87,9 +265,11 @@ class SfcParser {
                             for (i in 0 until pointsCount) {
                                 val vx = args[7 + i * 2].toDoubleOrNull() ?: 0.0
                                 val vy = args[7 + i * 2 + 1].toDoubleOrNull() ?: 0.0
-                                vertices.add(Pair(vx, vy))
+                                vertices.add(transformPoint(vx, vy))
                             }
                         }
+
+                        if (sw != null && vertices.none { isPointInSheet(it.first, it.second) }) return@forEach
 
                         val trueColor = sfcColorToTrueColor(sfcColor)
 
@@ -114,6 +294,13 @@ class SfcParser {
             }
         }
 
+        val header = if (sheetWidth != null && sheetHeight != null) {
+            DxfHeader(
+                limMin = Pair(0.0, 0.0),
+                limMax = Pair(sheetWidth!!, sheetHeight!!)
+            )
+        } else null
+
         return DxfParseResult(
             lines = lines,
             circles = circles,
@@ -121,19 +308,55 @@ class SfcParser {
             lwPolylines = lwPolylines,
             texts = texts,
             hatches = hatches,
+            header = header,
             drawingScaleDenominator = drawingScaleDenominator
         )
     }
 
+    private data class SfigLocate(
+        val parent: String,
+        val x: Double,
+        val y: Double,
+        val rot: Double,
+        val sx: Double,
+        val sy: Double
+    )
+
     private fun parseArgs(argsStr: String): List<String> {
-        val list = mutableListOf<String>()
-        val regex = Regex("""'(.*?)'|([^,'\s]+)""")
-        regex.findAll(argsStr).forEach {
-            val quoted = it.groups[1]?.value
-            val unquoted = it.groups[2]?.value
-            list.add(quoted ?: unquoted ?: "")
+        val tokens = mutableListOf<String>()
+        val current = StringBuilder()
+        var inQuote = false
+        var i = 0
+        while (i < argsStr.length) {
+            val c = argsStr[i]
+            if (c == '\\' && i + 1 < argsStr.length && argsStr[i + 1] == '\'') {
+                inQuote = !inQuote
+                i += 2
+                continue
+            } else if (c == '\'') {
+                inQuote = !inQuote
+                i++
+                continue
+            } else if (c == ',' && !inQuote) {
+                tokens.add(current.toString().trim())
+                current.clear()
+                i++
+                continue
+            }
+            current.append(c)
+            i++
         }
-        return list
+        tokens.add(current.toString().trim())
+
+        return tokens.map { token ->
+            var t = token
+            if (t.startsWith("\\'") && t.endsWith("\\'") && t.length >= 4) {
+                t = t.substring(2, t.length - 2)
+            } else if (t.startsWith("'") && t.endsWith("'") && t.length >= 2) {
+                t = t.substring(1, t.length - 1)
+            }
+            t
+        }
     }
 
     private fun sfcColorToAci(sfcColor: Int): Int {
