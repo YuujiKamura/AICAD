@@ -56,11 +56,13 @@ object RedlineEngine {
 
         val fullText = candidate.text
         val targetIdx = fullText.indexOf(target)
-        val prefix = fullText.substring(0, targetIdx)
+        val rawPrefix = fullText.substring(0, targetIdx)
+        // newText がすでに prefix で始まっている場合は、prefix 幅を二重カウントしない
+        val effectivePrefix = if (newText.startsWith(rawPrefix)) "" else rawPrefix
 
         val h = candidate.height
         val totalWeight = stringWidthWeight(fullText)
-        val prefixWeight = stringWidthWeight(prefix)
+        val prefixWeight = stringWidthWeight(effectivePrefix)
 
         val rad = Math.toRadians(candidate.rotation)
         val cosT = cos(rad)
@@ -69,13 +71,13 @@ object RedlineEngine {
         val textWidth = totalWeight * h
         val prefixWidth = prefixWeight * h
 
-        val useCandidateAlign = (fullText == target && candidate.alignH != 0)
+        val useCandidateAlign = (candidate.alignH != 0 && (fullText == target || newText.startsWith(rawPrefix)))
         val finalAlignH = if (useCandidateAlign) candidate.alignH else 0
 
         val redX: Double
         val redY: Double
 
-        if (useCandidateAlign) {
+        if (useCandidateAlign && candidate.alignH == 1) {
             val vOffset = 1.0895 * h
             redX = candidate.x - vOffset * sinT
             redY = candidate.y + vOffset * cosT
@@ -303,6 +305,91 @@ object RedlineEngine {
         outputFile.parentFile?.mkdirs()
         outputFile.writeText(sb.toString(), java.nio.charset.Charset.forName("MS932"))
         return true
+    }
+
+    /**
+     * 横断図の設計照査朱書き仕様定義
+     */
+    data class CrossSectionSpec(
+        val stationName: String,
+        val xRange: ClosedFloatingPointRange<Double>,
+        val yRange: ClosedFloatingPointRange<Double>,
+        val totalWidthOriginal: String,
+        val totalWidthSurvey: String,
+        val leftEdgeOriginal: String,
+        val leftLaneOriginal: String,
+        val rightLaneOriginal: String,
+        val rightExtraOriginal: String? = null,
+        val rightEdgeOriginal: String,
+        val rightEdgeAbsorbed: String,
+        val leftElevOriginal: String? = null,
+        val leftElevSurvey: String? = null,
+        val rightElevOriginal: String? = null,
+        val rightElevSurvey: String? = null,
+        val slopeOriginal: String? = null,
+        val slopeSurvey: String? = null,
+        val lengthOriginal: String = "L=10.0"
+    )
+
+    /**
+     * 1つの横断図測点に対して、設計照査朱書き（全幅・車線〃・端部吸収・標高・勾配・延長）を一括適用する。
+     */
+    fun applyCrossSection(
+        parseResult: DxfParseResult,
+        spec: CrossSectionSpec,
+        layer: String = "REDLINE"
+    ): List<RedlineResult> {
+        val results = mutableListOf<RedlineResult>()
+        val f: (DxfText) -> Boolean = { it.x in spec.xRange && it.y in spec.yRange }
+        val centerX = (spec.xRange.start + spec.xRange.endInclusive) / 2.0
+        val fLeft: (DxfText) -> Boolean = { f(it) && it.x < centerX }
+        val fRight: (DxfText) -> Boolean = { f(it) && it.x >= centerX }
+
+        // 1. 全幅員
+        if (spec.totalWidthOriginal == spec.totalWidthSurvey) {
+            results.add(ditto(parseResult, spec.totalWidthOriginal, layer, filter = f))
+        } else {
+            results.add(replace(parseResult, spec.totalWidthOriginal, spec.totalWidthSurvey, layer, filter = f))
+        }
+
+        // 2. 左側幅員（端部・車線は〃で維持）
+        results.add(ditto(parseResult, spec.leftEdgeOriginal, layer, filter = f))
+        results.add(ditto(parseResult, spec.leftLaneOriginal, layer, filter = fLeft))
+
+        // 3. 右側車線幅員（〃で維持）
+        results.add(ditto(parseResult, spec.rightLaneOriginal, layer, filter = fRight))
+
+        // 4. 右側拡幅部（存在する場合）
+        if (spec.rightExtraOriginal != null) {
+            results.add(ditto(parseResult, spec.rightExtraOriginal, layer, filter = f))
+        }
+
+        // 5. 右側端部（全幅差分を吸収した値に置換、または一致なら〃）
+        if (spec.rightEdgeOriginal == spec.rightEdgeAbsorbed) {
+            results.add(ditto(parseResult, spec.rightEdgeOriginal, layer, filter = f))
+        } else {
+            results.add(replace(parseResult, spec.rightEdgeOriginal, spec.rightEdgeAbsorbed, layer, filter = f))
+        }
+
+        // 6. 左側標高
+        if (spec.leftElevOriginal != null && spec.leftElevSurvey != null) {
+            results.add(replace(parseResult, spec.leftElevOriginal, spec.leftElevSurvey, layer, filter = fLeft))
+        }
+
+        // 7. 右側標高
+        if (spec.rightElevOriginal != null && spec.rightElevSurvey != null) {
+            results.add(replace(parseResult, spec.rightElevOriginal, spec.rightElevSurvey, layer, filter = fRight))
+        }
+
+        // 8. 横断勾配
+        if (spec.slopeOriginal != null && spec.slopeSurvey != null) {
+            results.add(replace(parseResult, spec.slopeOriginal, spec.slopeSurvey, layer, filter = f))
+        }
+
+        // 9. 施工延長
+        results.add(ditto(parseResult, spec.lengthOriginal, layer, filter = f))
+
+        return results
     }
 
     private fun formatSfcText(id: Int, t: DxfText, scale: Double = 1.0, defaultLayerId: String = "2"): String {
