@@ -105,7 +105,7 @@ class No24CrossSectionRedlineTest {
             sourceSfcFile = sourceFile,
             outputFile = outputSfcFile,
             scaleMultiplier = 100.0,
-            insertBeforeRegex = Regex("""#\d+\s*=\s*sfig_locate_feature\('0',\\\'基準座標系""")
+            insertBeforeRegex = Regex("""/\*SXF\r?\n#9660\s*=\s*sfig_org_feature""")
         )
         assertTrue(exportOk, "SFCエクスポートが成功すること")
         assertTrue(outputSfcFile.exists() && outputSfcFile.length() > 1000, "出力SFCが存在すること")

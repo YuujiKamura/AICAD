@@ -252,22 +252,28 @@ object RedlineEngine {
 
         var nextId = maxId + 10
 
+        val isCrLf = sfcText.contains("\r\n")
+        val newline = if (isCrLf) "\r\n" else "\n"
+
         val insertedBlock = java.lang.StringBuilder()
         redTexts.forEach { t ->
-            val line = formatSfcText(nextId, t, scaleMultiplier)
-            insertedBlock.append("/*SXF\n").append(line).append("\nSXF*/\n")
+            val line = formatSfcText(nextId, t, scaleMultiplier, layerId = "2")
+            insertedBlock.append("/*SXF").append(newline)
+                .append(line).append(newline)
+                .append("SXF*/").append(newline)
             nextId += 10
         }
 
         val sb = java.lang.StringBuilder()
         val insertIdx = if (insertBeforeRegex != null) {
-            insertBeforeRegex.find(sfcText)?.range?.first ?: sfcText.lastIndexOf("ENDSEC;")
+            val m = insertBeforeRegex.find(sfcText)
+            m?.range?.first ?: sfcText.lastIndexOf("ENDSEC;")
         } else {
             sfcText.lastIndexOf("ENDSEC;")
         }
 
         if (insertIdx < 0) {
-            sb.append(sfcText).append("\n").append(insertedBlock)
+            sb.append(sfcText).append(newline).append(insertedBlock)
         } else {
             sb.append(sfcText.substring(0, insertIdx))
             sb.append(insertedBlock)
@@ -279,10 +285,10 @@ object RedlineEngine {
         return true
     }
 
-    private fun formatSfcText(id: Int, t: DxfText, scale: Double = 1.0): String {
+    private fun formatSfcText(id: Int, t: DxfText, scale: Double = 1.0, layerId: String = "2"): String {
         // text_string_feature('layer','color','font','text','x','y','height','width','slant','angle','spacing','align','dir')
         val sfcColor = "2" // Red in SFC
-        val font = "2"
+        val font = "1"
         val scaledH = t.height * scale
         val width = "%.6f".format(stringWidthWeight(t.text) * scaledH)
         val x = "%.6f".format(t.x * scale)
@@ -290,6 +296,6 @@ object RedlineEngine {
         val h = "%.6f".format(scaledH)
         val angle = "%.14f".format(t.rotation)
         val align = "1"
-        return "#$id = text_string_feature('8','$sfcColor','$font',\\\'${t.text}\\\','$x','$y','$h','$width','100.000000','$angle','0.00000000000000','$align','1')"
+        return "#$id = text_string_feature('$layerId','$sfcColor','$font',\\\'${t.text}\\\','$x','$y','$h','$width','100.000000','$angle','0.00000000000000','$align','1')"
     }
 }
