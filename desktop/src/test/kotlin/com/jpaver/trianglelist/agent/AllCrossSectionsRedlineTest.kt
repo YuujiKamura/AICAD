@@ -188,15 +188,15 @@ class AllCrossSectionsRedlineTest {
         // 全体図面 PNG レンダリング
         renderAndSaveFull(baseParsed, redTexts1, File(outputDir, "02＿横断図（1）_全体朱書き.png"))
 
-        // メインタイトル周辺フォーカス画像
-        val titleImg1 = renderFocusedRegion(
+        // 標題欄（タイトル枠）周辺フォーカス画像
+        val titleBlockImg1 = renderFocusedRegion(
             parsed = baseParsed.copy(texts = baseParsed.texts + redTexts1),
-            minX = 360.0, maxX = 560.0,
-            minY = 530.0, maxY = 570.0,
-            title = "【横断図(1) メインタイトル照査スタンプ】",
-            imgW = 1200, imgH = 400
+            minX = 690.0, maxX = 835.0,
+            minY = 10.0, maxY = 120.0,
+            title = "【横断図(1) 標題欄（タイトル枠）照査スタンプ】",
+            imgW = 1200, imgH = 800
         )
-        ImageIO.write(titleImg1, "png", File(outputDir, "02_フォーカス_メインタイトル_設計照査.png"))
+        ImageIO.write(titleBlockImg1, "png", File(outputDir, "02_フォーカス_標題欄_設計照査.png"))
 
         // 各測点の拡大フォーカス PNG レンダリング
         val sections1 = listOf(
@@ -379,15 +379,15 @@ class AllCrossSectionsRedlineTest {
         // 全体図面 PNG レンダリング
         renderAndSaveFull(baseParsed, redTexts2, File(outputDir, "03＿横断図（2）_全体朱書き.png"))
 
-        // メインタイトル周辺フォーカス画像
-        val titleImg2 = renderFocusedRegion(
+        // 標題欄（タイトル枠）周辺フォーカス画像
+        val titleBlockImg2 = renderFocusedRegion(
             parsed = baseParsed.copy(texts = baseParsed.texts + redTexts2),
-            minX = 360.0, maxX = 560.0,
-            minY = 530.0, maxY = 570.0,
-            title = "【横断図(2) メインタイトル照査スタンプ】",
-            imgW = 1200, imgH = 400
+            minX = 690.0, maxX = 835.0,
+            minY = 10.0, maxY = 120.0,
+            title = "【横断図(2) 標題欄（タイトル枠）照査スタンプ】",
+            imgW = 1200, imgH = 800
         )
-        ImageIO.write(titleImg2, "png", File(outputDir, "03_フォーカス_メインタイトル_設計照査.png"))
+        ImageIO.write(titleBlockImg2, "png", File(outputDir, "03_フォーカス_標題欄_設計照査.png"))
 
         // 各測点の拡大フォーカス PNG レンダリング
         val sections2 = listOf(
