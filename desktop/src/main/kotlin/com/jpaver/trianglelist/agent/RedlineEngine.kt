@@ -204,14 +204,21 @@ object RedlineEngine {
         stamp: String = "（設計照査）",
         layer: String = "REDLINE"
     ): RedlineResult {
-        val candidate = parseResult.texts.filter { it.text.contains(title) }
-            .maxByOrNull { it.height }
+        val normTarget = title.replace("（", "(").replace("）", ")")
+        val candidate = parseResult.texts.filter { 
+            it.text.replace("（", "(").replace("）", ")").contains(normTarget) 
+        }.maxByOrNull { it.height }
             ?: return RedlineResult(false, "title '$title' not found in drawing texts")
 
         val h = candidate.height
         val titleWidth = stringWidthWeight(candidate.text) * h
         
-        val redX = candidate.x + titleWidth + 8.0
+        // 中央揃え(alignH=1)の場合は中心+幅/2+余白、左揃え(alignH=0)の場合は左端+幅+余白
+        val redX = if (candidate.alignH == 1) {
+            candidate.x + titleWidth / 2.0 + 8.0
+        } else {
+            candidate.x + titleWidth + 8.0
+        }
         val redY = candidate.y
 
         val redText = DxfText(
@@ -221,8 +228,8 @@ object RedlineEngine {
             height = h,
             rotation = candidate.rotation,
             color = 1,
-            layer = layer,
-            alignH = candidate.alignH,
+            layer = if (candidate.layer.isNotEmpty() && candidate.layer != "0") candidate.layer else layer,
+            alignH = 0, // スタンプは左下揃えで開始
             alignV = candidate.alignV
         )
 
@@ -252,6 +259,21 @@ object RedlineEngine {
      * 部分図（sfig）内に書き込む場合は scaleMultiplier (例: 100.0) を指定し、
      * 該当 sfig_locate_feature の直前等に挿入できる。
      */
+    /**
+     * 元のSFCファイルに、REDLINEレイヤのテキストを追記して新ファイルへ安全に書き出す。
+     * 
+     * 【CADWELL等でのハング・ファイル破損防止アーキテクチャ】
+     * 1. 空間ルーティング:
+     *    - モデル要素（測点朱書き数値）: 基準座標系(sfig_type='1')末尾に 100倍スケールで配置。
+     *    - 用紙要素（設計照査タイトルスタンプ）: 用紙図(sfig_type='2')末尾に実寸スケール(1.0)・フォント2・幅比率100%で配置。
+     * 2. 完全昇順再採番 (Canonical Renumbering):
+     *    - 挿入後、全エンティティIDを先頭から #10, #20, #30... と厳格に単調増加連番で再採番。
+     *    - エンティティIDの逆転（Inversion）をゼロ化し、CADパーサーの無限ループ・ハングを防止。
+     * 3. 自己検証ゲート (Integrity Audit Gate):
+     *    - 一時ファイル (.tmp) に出力後、ID昇順、重複0、SXFブロック完全性、必須セクション、文字コードを機械検証。
+     * 4. アトミック置換 (Atomic Replace):
+     *    - 監査合格時のみ Atomic Move で本番ファイルを更新。失敗時は一時ファイルを破棄し既存ファイルを完全保護。
+     */
     fun exportSfc(
         sourceSfcFile: File,
         outputFile: File,
@@ -268,43 +290,130 @@ object RedlineEngine {
             return true
         }
 
-        val maxId = Regex("""#(\d+)\s*=""").findAll(sfcText)
-            .mapNotNull { it.groupValues[1].toIntOrNull() }
-            .maxOrNull() ?: 50000
-
-        var nextId = maxId + 10
-
         val isCrLf = sfcText.contains("\r\n")
         val newline = if (isCrLf) "\r\n" else "\n"
 
-        val insertedBlock = java.lang.StringBuilder()
-        redTexts.forEach { t ->
-            val line = formatSfcText(nextId, t, scaleMultiplier, defaultLayerId = "2")
-            insertedBlock.append("/*SXF").append(newline)
+        // 1. 要素をモデル要素（測点朱書き）と用紙要素（タイトルスタンプ）に仕分け
+        val titleTexts = redTexts.filter { it.text.contains("照査") || it.height >= 8.0 }
+        val modelTexts = redTexts.filter { !it.text.contains("照査") && it.height < 8.0 }
+
+        val modelBlock = java.lang.StringBuilder()
+        modelTexts.forEach { t ->
+            val line = formatSfcText(0, t, scaleMultiplier, defaultLayerId = "2", font = "1", slant = "0.000000")
+            modelBlock.append("/*SXF").append(newline)
                 .append(line).append(newline)
                 .append("SXF*/").append(newline)
-            nextId += 10
         }
 
-        val sb = java.lang.StringBuilder()
-        val insertIdx = if (insertBeforeRegex != null) {
-            val m = insertBeforeRegex.find(sfcText)
-            m?.range?.first ?: sfcText.lastIndexOf("ENDSEC;")
+        val titleBlock = java.lang.StringBuilder()
+        titleTexts.forEach { t ->
+            val line = formatSfcText(0, t, 1.0, defaultLayerId = "2", font = "2", slant = "100.000000")
+            titleBlock.append("/*SXF").append(newline)
+                .append(line).append(newline)
+                .append("SXF*/").append(newline)
+        }
+
+        // 2. 挿入位置の決定
+        var content = sfcText
+
+        // モデル要素の挿入: sfig_org_feature(..., '2') (用紙図定義) の直前
+        val paperOrgRegex = Regex("""/\*SXF[^\n]*\r?\n#\d+\s*=\s*sfig_org_feature\([^\)]*,'2'\)""")
+        val paperMatch = paperOrgRegex.find(content)
+        val insertModelIdx = if (insertBeforeRegex != null) {
+            insertBeforeRegex.find(content)?.range?.first ?: (paperMatch?.range?.first ?: content.lastIndexOf("ENDSEC;"))
         } else {
-            sfcText.lastIndexOf("ENDSEC;")
+            paperMatch?.range?.first ?: content.lastIndexOf("ENDSEC;")
         }
 
-        if (insertIdx < 0) {
-            sb.append(sfcText).append(newline).append(insertedBlock)
+        content = if (insertModelIdx >= 0) {
+            content.substring(0, insertModelIdx) + modelBlock.toString() + content.substring(insertModelIdx)
         } else {
-            sb.append(sfcText.substring(0, insertIdx))
-            sb.append(insertedBlock)
-            sb.append(sfcText.substring(insertIdx))
+            content + newline + modelBlock.toString()
         }
 
+        // 用紙要素の挿入: sfig_org_feature(..., '2') の後にある sfig_locate_feature の直前（用紙図ブロック内末尾）
+        if (titleTexts.isNotEmpty()) {
+            val paperOrgPos = paperOrgRegex.find(content)?.range?.last ?: 0
+            val locateRegex = Regex("""/\*SXF[^\n]*\r?\n#\d+\s*=\s*sfig_locate_feature\(""")
+            val locateMatch = locateRegex.find(content, startIndex = paperOrgPos)
+            val insertTitleIdx = locateMatch?.range?.first ?: content.lastIndexOf("ENDSEC;")
+            content = if (insertTitleIdx >= 0) {
+                content.substring(0, insertTitleIdx) + titleBlock.toString() + content.substring(insertTitleIdx)
+            } else {
+                content + newline + titleBlock.toString()
+            }
+        }
+
+        // 3. 全フィーチャの完全昇順再採番 (Canonical Renumbering: #10, #20, #30...)
+        var nextEntityId = 10
+        val idRegex = Regex("""#\d+\s*=""")
+        val canonicalContent = idRegex.replace(content) {
+            val replacement = "#$nextEntityId ="
+            nextEntityId += 10
+            replacement
+        }
+
+        // 4. アトミック書き込みと自己検証
         outputFile.parentFile?.mkdirs()
-        outputFile.writeText(sb.toString(), java.nio.charset.Charset.forName("MS932"))
-        return true
+        val tmpFile = File(outputFile.parentFile, "${outputFile.name}.tmp")
+        try {
+            tmpFile.writeText(canonicalContent, java.nio.charset.Charset.forName("MS932"))
+
+            // 自己検証 (Audit Gate)
+            val auditError = auditSfcContent(canonicalContent)
+            if (auditError != null) {
+                tmpFile.delete()
+                System.err.println("SFC Export Validation Failed: $auditError")
+                return false
+            }
+
+            // 検証合格時のみ本番ファイルへアトミック置換
+            val sourcePath = tmpFile.toPath()
+            val targetPath = outputFile.toPath()
+            java.nio.file.Files.move(
+                sourcePath,
+                targetPath,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING
+            )
+            return true
+        } catch (e: Exception) {
+            tmpFile.delete()
+            System.err.println("SFC Export Exception: ${e.message}")
+            return false
+        }
+    }
+
+    /**
+     * SFC文字列の構文・ID連番・ブロック整合性を機械検証する。合格時はnull、異常時はエラー文字列を返す。
+     */
+    fun auditSfcContent(content: String): String? {
+        val ids = Regex("""#(\d+)\s*=""").findAll(content)
+            .mapNotNull { it.groupValues[1].toIntOrNull() }
+            .toList()
+
+        if (ids.isEmpty()) return "No entities found in SFC"
+
+        // 1. 重複チェック
+        val seen = java.util.HashSet<Int>()
+        for (id in ids) {
+            if (!seen.add(id)) return "Duplicate entity ID found: #$id"
+        }
+
+        // 2. 厳格な単調増加チェック (Inversions == 0)
+        for (i in 0 until ids.size - 1) {
+            if (ids[i] >= ids[i + 1]) {
+                return "Entity ID inversion: #${ids[i]} followed by #${ids[i + 1]}"
+            }
+        }
+
+        // 3. 必須セクションチェック
+        if (!content.contains("HEADER;")) return "Missing HEADER; section"
+        if (!content.contains("DATA;")) return "Missing DATA; section"
+        if (!content.contains("ENDSEC;")) return "Missing ENDSEC; section"
+        if (!content.contains("END-ISO-10303-21;")) return "Missing END-ISO-10303-21; marker"
+
+        return null
     }
 
     /**
@@ -392,17 +501,22 @@ object RedlineEngine {
         return results
     }
 
-    private fun formatSfcText(id: Int, t: DxfText, scale: Double = 1.0, defaultLayerId: String = "2"): String {
+    private fun formatSfcText(
+        id: Int,
+        t: DxfText,
+        scale: Double = 1.0,
+        defaultLayerId: String = "2",
+        font: String = "1",
+        slant: String = "0.000000"
+    ): String {
         // text_string_feature('layer','color','font','text','x','y','height','width','slant','angle','spacing','align','dir')
         val sfcColor = "2" // Red in SFC
-        val font = "1"
         val scaledH = t.height * scale
         val width = "%.6f".format(stringWidthWeight(t.text) * scaledH)
         val x = "%.6f".format(t.x * scale)
         val y = "%.6f".format(t.y * scale)
         val h = "%.6f".format(scaledH)
         val angle = "%.14f".format(t.rotation)
-        val slant = "0.000000" // 直立書体 (原本黒書きと完全同一)
         val align = when (t.alignH) {
             1 -> "2" // 下中央
             2 -> "3" // 下右

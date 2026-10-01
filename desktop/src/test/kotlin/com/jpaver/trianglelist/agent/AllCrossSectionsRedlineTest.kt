@@ -146,16 +146,21 @@ class AllCrossSectionsRedlineTest {
         println("横断図(1) 朱書き配置件数: ${redTexts1.size}件")
         assertTrue(redTexts1.size >= 50, "横断図(1)に50件以上の朱書きが配置されること")
 
-        // SFCエクスポート
+        // SFCエクスポート (モデル/用紙空間自動仕分け + 完全昇順再採番 + 自己検証ゲート)
         val outputSfc1 = File(outputDir, "02＿横断図（1）_設計照査朱書き.SFC")
         val exportOk1 = RedlineEngine.exportSfc(
             sourceSfcFile = sfcFile,
             outputFile = outputSfc1,
-            scaleMultiplier = 100.0,
-            insertBeforeRegex = Regex("""/\*SXF\r?\n#9660\s*=\s*sfig_org_feature""")
+            scaleMultiplier = 100.0
         )
         assertTrue(exportOk1, "横断図(1)のSFCエクスポート成功")
-        println("Exported: ${outputSfc1.absolutePath} (${outputSfc1.length()} bytes)")
+        val auditErr1 = RedlineEngine.auditSfcContent(outputSfc1.readText(Charset.forName("MS932")))
+        assertTrue(auditErr1 == null, "横断図(1)のSFC自己検証に合格すること: $auditErr1")
+        println("Exported & Audited OK: ${outputSfc1.absolutePath} (${outputSfc1.length()} bytes)")
+
+        // SfcParser での読み込み検証 (CADパーサー互換性)
+        val reloaded1 = SfcParser().parse(outputSfc1.readText(Charset.forName("MS932")))
+        assertTrue(reloaded1.texts.any { it.text.contains("照査") }, "再パースで照査スタンプが存在すること")
 
         // Google Drive への配備
         val deploySfc1 = File(deployDir, "02＿横断図（1）_設計照査朱書き.SFC")
@@ -164,6 +169,16 @@ class AllCrossSectionsRedlineTest {
 
         // 全体図面 PNG レンダリング
         renderAndSaveFull(baseParsed, redTexts1, File(outputDir, "02＿横断図（1）_全体朱書き.png"))
+
+        // メインタイトル周辺フォーカス画像
+        val titleImg1 = renderFocusedRegion(
+            parsed = baseParsed.copy(texts = baseParsed.texts + redTexts1),
+            minX = 370.0, maxX = 530.0,
+            minY = 530.0, maxY = 570.0,
+            title = "【横断図(1) メインタイトル照査スタンプ】",
+            imgW = 1200, imgH = 400
+        )
+        ImageIO.write(titleImg1, "png", File(outputDir, "02_フォーカス_メインタイトル_設計照査.png"))
 
         // 各測点の拡大フォーカス PNG レンダリング
         val sections1 = listOf(
@@ -322,16 +337,21 @@ class AllCrossSectionsRedlineTest {
         println("横断図(2) 朱書き配置件数: ${redTexts2.size}件")
         assertTrue(redTexts2.size >= 55, "横断図(2)に55件以上の朱書きが配置されること")
 
-        // SFCエクスポート
+        // SFCエクスポート (モデル/用紙空間自動仕分け + 完全昇順再採番 + 自己検証ゲート)
         val outputSfc2 = File(outputDir, "03＿横断図（2）_設計照査朱書き.SFC")
         val exportOk2 = RedlineEngine.exportSfc(
             sourceSfcFile = sfcFile,
             outputFile = outputSfc2,
-            scaleMultiplier = 100.0,
-            insertBeforeRegex = Regex("""/\*SXF\r?\n#12550\s*=\s*sfig_org_feature""")
+            scaleMultiplier = 100.0
         )
         assertTrue(exportOk2, "横断図(2)のSFCエクスポート成功")
-        println("Exported: ${outputSfc2.absolutePath} (${outputSfc2.length()} bytes)")
+        val auditErr2 = RedlineEngine.auditSfcContent(outputSfc2.readText(Charset.forName("MS932")))
+        assertTrue(auditErr2 == null, "横断図(2)のSFC自己検証に合格すること: $auditErr2")
+        println("Exported & Audited OK: ${outputSfc2.absolutePath} (${outputSfc2.length()} bytes)")
+
+        // SfcParser での読み込み検証 (CADパーサー互換性)
+        val reloaded2 = SfcParser().parse(outputSfc2.readText(Charset.forName("MS932")))
+        assertTrue(reloaded2.texts.any { it.text.contains("照査") }, "再パースで照査スタンプが存在すること")
 
         // Google Drive への配備
         val deploySfc2 = File(deployDir, "03＿横断図（2）_設計照査朱書き.SFC")
@@ -340,6 +360,16 @@ class AllCrossSectionsRedlineTest {
 
         // 全体図面 PNG レンダリング
         renderAndSaveFull(baseParsed, redTexts2, File(outputDir, "03＿横断図（2）_全体朱書き.png"))
+
+        // メインタイトル周辺フォーカス画像
+        val titleImg2 = renderFocusedRegion(
+            parsed = baseParsed.copy(texts = baseParsed.texts + redTexts2),
+            minX = 370.0, maxX = 530.0,
+            minY = 530.0, maxY = 570.0,
+            title = "【横断図(2) メインタイトル照査スタンプ】",
+            imgW = 1200, imgH = 400
+        )
+        ImageIO.write(titleImg2, "png", File(outputDir, "03_フォーカス_メインタイトル_設計照査.png"))
 
         // 各測点の拡大フォーカス PNG レンダリング
         val sections2 = listOf(
