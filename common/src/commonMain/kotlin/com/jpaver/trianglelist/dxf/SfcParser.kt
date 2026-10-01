@@ -258,6 +258,32 @@ class SfcParser {
                         ))
                     }
                 }
+                "linear_dim_feature" -> {
+                    // 寸法線フィーチャから寸法テキストを抽出
+                    // args[0]=layer, args[1]=color, args[34]=text, args[35]=x, args[36]=y, args[37]=h, args[40]=rot, args[42]=align
+                    if (args.size >= 43) {
+                        val layer = args[0]
+                        if (layer in hiddenLayers) return@forEach
+                        val sfcColor = args[1].toIntOrNull() ?: 1
+                        val text = args[34]
+                        val rawX = args[35].toDoubleOrNull() ?: 0.0
+                        val rawY = args[36].toDoubleOrNull() ?: 0.0
+                        val rawHeight = args[37].toDoubleOrNull() ?: 1.0
+                        val rotation = args[40].toDoubleOrNull() ?: 0.0
+                        val alignTenkey = args[42].toIntOrNull() ?: 2
+
+                        val (x, y) = transformPoint(rawX, rawY)
+                        val height = transformDim(rawHeight, rawX, rawY)
+                        val (alignH, alignV) = tenkeyToAlign(alignTenkey)
+
+                        if (sw == null || (isPointInSheet(x, y) && height <= 25.0)) {
+                            texts.add(DxfText(
+                                x = x, y = y, text = text, height = height, rotation = rotation,
+                                color = sfcColorToAci(sfcColor), alignH = alignH, alignV = alignV, layer = layer
+                            ))
+                        }
+                    }
+                }
                 "face_fill_feature" -> {
                     // 'layer','color','filltype','hatchtype','hatchangle','hatchspacing','points_count',x1,y1,x2,y2,...
                     if (args.size >= 7) {
