@@ -5,7 +5,12 @@ package com.jpaver.trianglelist.dxf
  * SfcWriter の出力に対応した読み込み機能を提供し、DxfParseResult に変換する
  */
 class SfcParser {
-    fun parse(sfcText: String): DxfParseResult {
+    fun parse(sfcText: String, strict: Boolean = false): DxfParseResult {
+        val validationErrors = validate(sfcText)
+        if (strict && validationErrors.isNotEmpty()) {
+            throw IllegalArgumentException("SFC Integrity Validation Failed:\n" + validationErrors.joinToString("\n"))
+        }
+
         val lines = mutableListOf<DxfLine>()
         val circles = mutableListOf<DxfCircle>()
         val arcs = mutableListOf<DxfArc>()
@@ -309,7 +314,8 @@ class SfcParser {
             texts = texts,
             hatches = hatches,
             header = header,
-            drawingScaleDenominator = drawingScaleDenominator
+            drawingScaleDenominator = drawingScaleDenominator,
+            validationErrors = validationErrors
         )
     }
 
@@ -404,5 +410,73 @@ class SfcParser {
         val denom = m.groupValues[1].toFloatOrNull()
         if (denom != null && denom > 0f) return denom
         return null
+    }
+
+    /**
+     * SFC文字列の構造・構文・ハンドル健全性を機械検査する。重大破損があればエラーメッセージ一覧を返す。
+     */
+    fun validate(content: String): List<String> {
+        val errors = mutableListOf<String>()
+
+        // 1. 必須セクションマーカーの検査
+        val requiredSections = listOf("ISO-10303-21;", "HEADER;", "ENDSEC;", "DATA;", "ENDSEC;", "END-ISO-10303-21;")
+        for (sec in requiredSections) {
+            if (!content.contains(sec)) {
+                errors.add("Missing required section marker: '$sec'")
+            }
+        }
+
+        // 2. SXFコメントブロックの整合性 (/*SXF and SXF*/)
+        val sxfOpens = Regex("""/\*SXF[3]?""").findAll(content).count()
+        val sxfCloses = Regex("""SXF[3]?\*/""").findAll(content).count()
+        if (sxfOpens != sxfCloses) {
+            errors.add("SXF comment block count mismatch: open=$sxfOpens, close=$sxfCloses")
+        }
+
+        // 3. エンティティID（ハンドル）の抽出と重複検査
+        val lines = content.lines()
+        val idMatches = mutableListOf<Triple<Int, Int, String>>() // (id, lineNumber, lineText)
+        for ((idx, line) in lines.withIndex()) {
+            val m = Regex("""^\s*#(\d+)\s*=""").find(line)
+            if (m != null) {
+                val eid = m.groupValues[1].toIntOrNull()
+                if (eid != null) {
+                    idMatches.add(Triple(eid, idx + 1, line))
+                }
+            }
+        }
+
+        if (idMatches.isEmpty()) {
+            errors.add("No entity definitions (#ID =) found in SFC content")
+        } else {
+            val seen = HashSet<Int>()
+            val duplicates = mutableSetOf<Int>()
+            for ((eid, _, _) in idMatches) {
+                if (!seen.add(eid)) {
+                    duplicates.add(eid)
+                }
+            }
+            if (duplicates.isNotEmpty()) {
+                errors.add("Duplicate entity IDs (handles) found: $duplicates")
+            }
+        }
+
+        // 4. 図面属性ヘッダー破壊の防止検査 (CADWELLハングの最重要防御)
+        for (i in idMatches.indices) {
+            val (_, _, line) = idMatches[i]
+            if (line.contains("drawing_attribute_feature")) {
+                if (i + 1 < idMatches.size) {
+                    val (nextEid, nextLineNo, nextLine) = idMatches[i + 1]
+                    if (nextLine.contains("text_string_feature")) {
+                        errors.add(
+                            "CRITICAL CORRUPTION at line $nextLineNo (#$nextEid): text_string_feature immediately follows drawing_attribute_feature! " +
+                            "(Attribute header block destroyed by misplaced text)"
+                        )
+                    }
+                }
+            }
+        }
+
+        return errors
     }
 }

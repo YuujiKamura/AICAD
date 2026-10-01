@@ -34,6 +34,24 @@ class AllCrossSectionsRedlineTest {
 
         // 2. 横断図（2）の全数朱書き (NO.28 〜 EP)
         processCrossSection2()
+
+        // 3. 参考: 照査平面図のメインタイトルのレンダリング
+        renderPlanTitle()
+    }
+
+    private fun renderPlanTitle() {
+        val planFile = File(deployDir, "01＿平面図.SFC")
+        if (!planFile.exists()) return
+        val parsed = SfcParser().parse(planFile.readText(Charset.forName("MS932")))
+        val img = renderFocusedRegion(
+            parsed = parsed,
+            minX = 350.0, maxX = 550.0,
+            minY = 525.0, maxY = 565.0,
+            title = "【参考：01_平面図 照査タイトル実物】",
+            imgW = 1200, imgH = 400
+        )
+        ImageIO.write(img, "png", File(outputDir, "01_参考_平面図タイトル実物.png"))
+        println("Rendered 01_参考_平面図タイトル実物.png")
     }
 
     private fun processCrossSection1() {
@@ -173,7 +191,7 @@ class AllCrossSectionsRedlineTest {
         // メインタイトル周辺フォーカス画像
         val titleImg1 = renderFocusedRegion(
             parsed = baseParsed.copy(texts = baseParsed.texts + redTexts1),
-            minX = 370.0, maxX = 530.0,
+            minX = 360.0, maxX = 560.0,
             minY = 530.0, maxY = 570.0,
             title = "【横断図(1) メインタイトル照査スタンプ】",
             imgW = 1200, imgH = 400
@@ -364,7 +382,7 @@ class AllCrossSectionsRedlineTest {
         // メインタイトル周辺フォーカス画像
         val titleImg2 = renderFocusedRegion(
             parsed = baseParsed.copy(texts = baseParsed.texts + redTexts2),
-            minX = 370.0, maxX = 530.0,
+            minX = 360.0, maxX = 560.0,
             minY = 530.0, maxY = 570.0,
             title = "【横断図(2) メインタイトル照査スタンプ】",
             imgW = 1200, imgH = 400

@@ -17,7 +17,8 @@ data class DxfParseResult(
      * `1/${st.toInt()} (A3)` 形式 of TEXT を埋め込むので、それを正規表現で抽出する。
      * 取得できなければ null。
      */
-    val drawingScaleDenominator: Float? = null
+    val drawingScaleDenominator: Float? = null,
+    val validationErrors: List<String> = emptyList()
 )
 
 /**
