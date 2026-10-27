@@ -23,6 +23,8 @@ class TfvParser {
         const val SHEET_X_MAX = 2_000_000.0
         const val SHEET_Y_MIN = -1_000_000.0
         const val SHEET_Y_MAX = 2_000_000.0
+        /** CADWe'll の文字送り: 全角1字 = 文字高 × 1.0607 (CADWe'll 画面実測、2026-10-27) */
+        const val CADWELL_ADVANCE = 1.0607
     }
 
     private val ms932 = Charset.forName("MS932")
@@ -81,7 +83,8 @@ class TfvParser {
             arcs = allArcs,
             lwPolylines = allPolylines,
             texts = uniqueTexts,
-            drawingScaleDenominator = 500f
+            drawingScaleDenominator = 500f,
+            monospaceAdvance = CADWELL_ADVANCE
         )
     }
 
@@ -129,14 +132,14 @@ class TfvParser {
     /**
      * CADWe'll のカラー番号 (colVal & 0x7FFFFFFF) を AutoCAD ACI カラー番号にマッピング
      * 1: 白/黒 (7)
-     * 3: 薄灰/補助線 (8) - ハッチング・細線
+     * 3: 赤 (1) - 朱書き・舗装施工範囲ハッチ (CADWe'll 印刷PDFで赤を確認)
      * 4: 緑 (3) - 測量・測点
      * 8: シアン (4) - 寸法・境界
      * 15: 朱書き・赤 (1)
      */
     private fun mapColor(rawCol: Int): Int = when (rawCol) {
         15 -> 1 // 赤 (朱書き Redline)
-        3 -> 8  // 薄灰 (ACI 8)
+        3 -> 1  // 赤 (朱書き)
         4 -> 3  // 緑 (ACI 3)
         8 -> 4  // シアン (ACI 4)
         1 -> 7  // 白/黒 (ACI 7)
@@ -144,11 +147,11 @@ class TfvParser {
     }
 
     private fun mapLayer(layerVal: Int, colVal: Int): String = when {
-        colVal == 15 || layerVal == 18 -> "REDLINE"
+        colVal == 15 || colVal == 3 || layerVal == 18 -> "REDLINE"
         colVal == 4 -> "SURVEY"
         layerVal == 25 || layerVal == 27 -> "ROAD"
         layerVal == 22 -> "BOUNDARY"
-        layerVal == 21 -> "HATCH"
+        layerVal == 21 && colVal == 3 -> "HATCH"
         layerVal == 19 -> "STRUCTURE"
         layerVal == 26 -> "SUBROAD"
         else -> "0"
@@ -274,8 +277,8 @@ class TfvParser {
                                 if (len in 10.0..500000.0) {
                                     val ratio = if (kotlin.math.abs(dx) > 1e-4) kotlin.math.abs(dy / dx) else 0.0
                                     val isHatch = ratio in 0.95..1.05 && len <= 25000.0
-                                    val lineCol = if (isHatch) 8 else color // ハッチングは薄灰(8)
-                                    val lineLayer = if (isHatch) "HATCH" else layer
+                                    val lineCol = color
+                                    val lineLayer = if (isHatch && color == 1) "HATCH" else layer
                                     outLines.add(DxfLine(x1 = x1, y1 = y1, x2 = x2, y2 = y2, color = lineCol, layer = lineLayer))
                                 }
                             }
@@ -325,7 +328,7 @@ class TfvParser {
                                     val (txt, alignFlag) = txtInfo
                                     val (alignH, alignV) = mapAlign(alignFlag)
                                     val isRed = txt.contains("262.4") || txt.contains("1847.1") || txt.contains("512.8") ||
-                                                txt.contains("設計照査") || rawCol == 15
+                                                txt.contains("設計照査") || rawCol == 15 || rawCol == 3
                                     val isGreen = (txt.startsWith("NO.") || txt.startsWith("No.") || txt.startsWith("KBM.") ||
                                                   txt.startsWith("EP") || rawCol == 4) && !isRed
                                     val txtCol = when {
@@ -398,7 +401,8 @@ class TfvParser {
                 }
                 if (tEnd > tStart) {
                     val raw = decomp.copyOfRange(tStart, tEnd)
-                    val txt = String(raw, ms932).replace("\n", " ").trim()
+                    // 末尾空白も CADWe'll の中央揃え幅に含まれるので削らない (改行のみ除去)
+                    val txt = String(raw, ms932).removeSuffix("\n").replace("\n", " ")
                     val alignFlag = decomp[fontPos - 1].toInt() and 0xFF
                     return Pair(txt, alignFlag)
                 }
@@ -453,10 +457,10 @@ class TfvParser {
                         if (tterm < decomp.size && tterm > tstart) {
                             try {
                                 val rawBytes = decomp.copyOfRange(tstart, tterm)
-                                val txt = String(rawBytes, ms932).replace("\n", " ").trim()
-                                if (txt.isNotEmpty() && isInBounds(x, y) && height > 0.0) {
-                                    val isRed = redlineKeywords.any { txt.contains(it) } || rawCol == 15
-                                    val isGreen = (surveyKeywords.any { txt.contains(it) } || rawCol == 4 || rawCol == 3) && !isRed
+                                val txt = String(rawBytes, ms932).removeSuffix("\n").replace("\n", " ")
+                                if (txt.isNotBlank() && isInBounds(x, y) && height > 0.0) {
+                                    val isRed = redlineKeywords.any { txt.contains(it) } || rawCol == 15 || rawCol == 3
+                                    val isGreen = (surveyKeywords.any { txt.contains(it) } || rawCol == 4) && !isRed
 
                                     val color = when {
                                         isRed -> 1

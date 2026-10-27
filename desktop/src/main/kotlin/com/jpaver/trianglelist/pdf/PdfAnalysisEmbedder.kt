@@ -120,7 +120,7 @@ class PdfAnalysisEmbedder {
             // 重要キーワードの判定
             val standardKeywords = listOf(
                 "平面図", "設計照査", "S=1:500", "S=1:100", "S=1:10",
-                "262.4", "260.6", "1847.1", "1847.4", "512.8", "509.3",
+                "262.4", "260.6", "1847.4", "512.9", "509.3",
                 "2.20%", "6.84", "0.22", "3.24", "3.26",
                 "標準断面図", "舗装構成図", "NO.25", "KBM.1", "KBM.3",
                 "改質", "アスファルト", "乳剤", "切削", "オーバーレイ"
@@ -207,103 +207,67 @@ class PdfAnalysisEmbedder {
 
             val words = mutableListOf<PdfWordMeta>()
 
-            // 向きごとに分割 (dir = 0, 90, 180, 270)
+            // 向きごとに分割 (dir = 0, 90, 180, 270)。xDirAdj/yDirAdj は文字の向きに合わせて
+            // 回転補正済みの座標なので、回転文字も「その向きの紙」の上では横書きとして並ぶ。
+            // 90/270 の紙は幅と高さが入れ替わる (A3縦に横図面を回転印刷した図面など)。
             val byDir = rawChars.groupBy { (it.dir.toInt() % 360 + 360) % 360 }
-
             for ((dir, chars) in byDir) {
                 val isRotated = dir == 90 || dir == 270
-                if (!isRotated) {
-                    // 水平文字: Y 近接で行グループ化、X 昇順でソート
-                    val rows = mutableListOf<MutableList<CharItem>>()
-                    for (c in chars.sortedBy { it.y }) {
-                        val row = rows.find { r -> kotlin.math.abs(r.first().y - c.y) < 3.0 }
-                        if (row != null) row.add(c) else rows.add(mutableListOf(c))
-                    }
-                    for (row in rows) {
-                        row.sortBy { it.x }
-                        var curWord = StringBuilder()
-                        var minX = Double.MAX_VALUE
-                        var minY = Double.MAX_VALUE
-                        var maxX = Double.MIN_VALUE
-                        var maxY = Double.MIN_VALUE
-                        var prevX2 = -1.0
+                val pw = if (isRotated) pageHeight else pageWidth
+                val ph = if (isRotated) pageWidth else pageHeight
+                // Y 近接で行グループ化、X 昇順でソート
+                val rows = mutableListOf<MutableList<CharItem>>()
+                for (c in chars.sortedBy { it.y }) {
+                    val row = rows.find { r -> kotlin.math.abs(r.first().y - c.y) < 3.0 }
+                    if (row != null) row.add(c) else rows.add(mutableListOf(c))
+                }
+                for (row in rows) {
+                    row.sortBy { it.x }
+                    var curWord = StringBuilder()
+                    var minX = Double.MAX_VALUE
+                    var minY = Double.MAX_VALUE
+                    var maxX = Double.MIN_VALUE
+                    var maxY = Double.MIN_VALUE
+                    var prevX2 = -1.0
 
-                        for (c in row) {
-                            val gap = if (prevX2 >= 0) c.x - prevX2 else 0.0
-                            val maxGap = kotlin.math.max(c.w, 4.0)
-                            if (prevX2 >= 0 && gap > maxGap) {
-                                if (curWord.isNotEmpty()) {
-                                    words.add(makeWord(curWord.toString(), minX, minY, maxX, maxY))
-                                    curWord.clear()
-                                    minX = Double.MAX_VALUE
-                                    minY = Double.MAX_VALUE
-                                    maxX = Double.MIN_VALUE
-                                    maxY = Double.MIN_VALUE
-                                }
+                    for (c in row) {
+                        val gap = if (prevX2 >= 0) c.x - prevX2 else 0.0
+                        val maxGap = kotlin.math.max(c.w, 4.0)
+                        if (prevX2 >= 0 && gap > maxGap) {
+                            if (curWord.isNotEmpty()) {
+                                words.add(makeWord(curWord.toString(), minX, minY, maxX, maxY, pw, ph))
+                                curWord.clear()
+                                minX = Double.MAX_VALUE
+                                minY = Double.MAX_VALUE
+                                maxX = Double.MIN_VALUE
+                                maxY = Double.MIN_VALUE
                             }
-                            curWord.append(c.ch)
-                            minX = kotlin.math.min(minX, c.x)
-                            minY = kotlin.math.min(minY, c.y)
-                            maxX = kotlin.math.max(maxX, c.x + c.w)
-                            maxY = kotlin.math.max(maxY, c.y + c.h)
-                            prevX2 = c.x + c.w
                         }
-                        if (curWord.isNotEmpty()) {
-                            words.add(makeWord(curWord.toString(), minX, minY, maxX, maxY))
-                        }
+                        curWord.append(c.ch)
+                        minX = kotlin.math.min(minX, c.x)
+                        minY = kotlin.math.min(minY, c.y)
+                        maxX = kotlin.math.max(maxX, c.x + c.w)
+                        maxY = kotlin.math.max(maxY, c.y + c.h)
+                        prevX2 = c.x + c.w
                     }
-                } else {
-                    // 垂直・回転文字: X 近接で列グループ化、Y 昇順でソート
-                    val cols = mutableListOf<MutableList<CharItem>>()
-                    for (c in chars.sortedBy { it.x }) {
-                        val col = cols.find { cl -> kotlin.math.abs(cl.first().x - c.x) < 3.0 }
-                        if (col != null) col.add(c) else cols.add(mutableListOf(c))
-                    }
-                    for (col in cols) {
-                        col.sortBy { it.y }
-                        var curWord = StringBuilder()
-                        var minX = Double.MAX_VALUE
-                        var minY = Double.MAX_VALUE
-                        var maxX = Double.MIN_VALUE
-                        var maxY = Double.MIN_VALUE
-                        var prevY2 = -1.0
-
-                        for (c in col) {
-                            val gap = if (prevY2 >= 0) c.y - prevY2 else 0.0
-                            val maxGap = kotlin.math.max(c.h, 4.0)
-                            if (prevY2 >= 0 && gap > maxGap) {
-                                if (curWord.isNotEmpty()) {
-                                    words.add(makeWord(curWord.toString(), minX, minY, maxX, maxY))
-                                    curWord.clear()
-                                    minX = Double.MAX_VALUE
-                                    minY = Double.MAX_VALUE
-                                    maxX = Double.MIN_VALUE
-                                    maxY = Double.MIN_VALUE
-                                }
-                            }
-                            curWord.append(c.ch)
-                            minX = kotlin.math.min(minX, c.x)
-                            minY = kotlin.math.min(minY, c.y)
-                            maxX = kotlin.math.max(maxX, c.x + c.w)
-                            maxY = kotlin.math.max(maxY, c.y + c.h)
-                            prevY2 = c.y + c.h
-                        }
-                        if (curWord.isNotEmpty()) {
-                            words.add(makeWord(curWord.toString(), minX, minY, maxX, maxY))
-                        }
+                    if (curWord.isNotEmpty()) {
+                        words.add(makeWord(curWord.toString(), minX, minY, maxX, maxY, pw, ph))
                     }
                 }
             }
             return words
         }
 
-        private fun makeWord(text: String, minX: Double, minY: Double, maxX: Double, maxY: Double): PdfWordMeta {
+        private fun makeWord(
+            text: String, minX: Double, minY: Double, maxX: Double, maxY: Double,
+            pw: Double = pageWidth, ph: Double = pageHeight
+        ): PdfWordMeta {
             val cx = (minX + maxX) / 2.0
             val cy = (minY + maxY) / 2.0
             return PdfWordMeta(
                 text = text.trim(),
-                normX = cx / pageWidth,
-                normY = cy / pageHeight,
+                normX = cx / pw,
+                normY = cy / ph,
                 bboxPt = listOf(minX, minY, maxX, maxY)
             )
         }

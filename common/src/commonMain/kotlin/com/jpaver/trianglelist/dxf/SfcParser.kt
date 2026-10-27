@@ -79,7 +79,23 @@ class SfcParser {
 
         var currentSfig = "ROOT"
 
+        // 部分図 (sfig) の配置が恒等でなければ、用紙内外の推測より先に必ずその配置で変換する。
+        // 拡大縮小だけの配置 (原点・回転 0、例: trianglelist 出力の 'ﾍﾞｰｽ' 0.01 倍、
+        // 照査図の '基準座標系:1/100') を飛ばすと、用紙内に見える点だけ未変換で残り図が崩れる。
+        fun activeLocate(): SfigLocate? = locates[currentSfig]?.takeIf {
+            it.x != 0.0 || it.y != 0.0 || it.rot != 0.0 || it.sx != 1.0 || it.sy != 1.0
+        }
+
         fun transformPoint(px: Double, py: Double): Pair<Double, Double> {
+            activeLocate()?.let { loc ->
+                val rad = Math.toRadians(loc.rot)
+                val lx = px * loc.sx
+                val ly = py * loc.sy
+                return Pair(
+                    lx * kotlin.math.cos(rad) - ly * kotlin.math.sin(rad) + loc.x,
+                    lx * kotlin.math.sin(rad) + ly * kotlin.math.cos(rad) + loc.y
+                )
+            }
             val sw = sheetWidth
             val sh = sheetHeight
             if (sw != null && sh != null) {
@@ -118,6 +134,7 @@ class SfcParser {
         }
 
         fun transformDim(dim: Double, px: Double, py: Double): Double {
+            activeLocate()?.let { return dim * it.sy }
             val sw = sheetWidth
             val sh = sheetHeight
             if (sw != null && sh != null) {
@@ -151,8 +168,24 @@ class SfcParser {
             return px in -50.0..(sw + 50.0) && py in -50.0..(sh + 50.0)
         }
 
+        // SXF の複合図形は「要素群 → sfig_org_feature(名前)」の順で、sfig_org が直前の要素群を
+        // 閉じる。各行の所属部分図 = その行より後ろで最初に現れる sfig_org の名前 (無ければ ROOT)。
+        val allLines = sfcText.lines()
+        val ownerOf = arrayOfNulls<String>(allLines.size)
+        run {
+            var next = "ROOT"
+            for (i in allLines.indices.reversed()) {
+                val m = commandRegex.find(allLines[i].trim())
+                if (m != null && m.groupValues[1] == "sfig_org_feature") {
+                    parseArgs(m.groupValues[2]).firstOrNull()?.let { next = it }
+                }
+                ownerOf[i] = next
+            }
+        }
+
         // Pass 2: エンティティの解析と座標変換
-        sfcText.lines().forEach { line ->
+        allLines.forEachIndexed forEach@{ lineIndex, line ->
+            currentSfig = ownerOf[lineIndex] ?: "ROOT"
             val trimmed = line.trim()
             val match = commandRegex.find(trimmed) ?: return@forEach
             val featureName = match.groupValues[1]
@@ -162,9 +195,6 @@ class SfcParser {
             if (args.isEmpty()) return@forEach
 
             when (featureName) {
-                "sfig_org_feature" -> {
-                    if (args.isNotEmpty()) currentSfig = args[0]
-                }
                 "line_feature" -> {
                     // 'layer','color','linetype','linewidth','x1','y1','x2','y2'
                     if (args.size >= 8) {

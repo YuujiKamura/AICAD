@@ -412,7 +412,7 @@ class AwtCadPanel : JPanel() {
         drawCircles(g2d, data.circles)
         drawArcs(g2d, data.arcs)
         drawPolylines(g2d, data.lwPolylines)
-        drawTexts(g2d, data.texts)
+        drawTexts(g2d, data.texts, data.monospaceAdvance)
     }
 
     private fun fitToView(data: DxfParseResult) {
@@ -607,7 +607,7 @@ class AwtCadPanel : JPanel() {
         }
     }
 
-    private fun drawTexts(g2d: Graphics2D, texts: List<DxfText>) {
+    private fun drawTexts(g2d: Graphics2D, texts: List<DxfText>, monospaceAdvance: Double? = null) {
         texts.forEach { text ->
             g2d.color = aciToAwtColor(text.color)
 
@@ -625,7 +625,9 @@ class AwtCadPanel : JPanel() {
             g2d.font = font
             val frc = g2d.fontRenderContext
             val textLayout = TextLayout(text.text, font, frc)
-            val textWidth = textLayout.advance.toDouble()
+            // 等幅 CAD 文字 (CADWe'll 等): 全角 = 文字高 × monospaceAdvance、半角 = その半分で送る
+            val cells = monospaceAdvance?.let { k -> text.text.map { c -> fontSize * k * cadCharWeight(c) } }
+            val textWidth = cells?.sum() ?: textLayout.advance.toDouble()
             val ascent = textLayout.ascent.toDouble()
             val descent = textLayout.descent.toDouble()
             val textHeight = ascent + descent
@@ -652,18 +654,37 @@ class AwtCadPanel : JPanel() {
                 else -> text.y
             }
 
+            val draw = {
+                if (cells == null) {
+                    textLayout.draw(g2d, alignedX.toFloat(), baselineY.toFloat())
+                } else {
+                    var cx = alignedX
+                    text.text.forEachIndexed { i, c ->
+                        if (!c.isWhitespace()) {
+                            TextLayout(c.toString(), font, frc).draw(g2d, cx.toFloat(), baselineY.toFloat())
+                        }
+                        cx += cells[i]
+                    }
+                }
+            }
             if (text.rotation != 0.0) {
                 val savedTransform = g2d.transform
                 g2d.rotate(
                     Math.toRadians(-text.rotation),
                     text.x, text.y
                 )
-                textLayout.draw(g2d, alignedX.toFloat(), baselineY.toFloat())
+                draw()
                 g2d.transform = savedTransform
             } else {
-                textLayout.draw(g2d, alignedX.toFloat(), baselineY.toFloat())
+                draw()
             }
         }
+    }
+
+    /** 等幅 CAD 文字の送り比 (全角 = 1.0、ASCII・半角カナ = 0.5) */
+    private fun cadCharWeight(c: Char): Double {
+        val code = c.code
+        return if (code in 0x20..0x7E || code in 0xFF61..0xFF9F) 0.5 else 1.0
     }
 
     private fun drawHatches(g2d: Graphics2D, hatches: List<DxfHatch>) {

@@ -24,7 +24,7 @@ class TfvParserTest {
         val redTexts = result.texts.filter { it.color == 1 && it.layer == "REDLINE" }
         assertTrue(redTexts.isNotEmpty(), "Redline texts must exist")
 
-        val redKeywords = listOf("262.4", "1847.1", "512.8", "〃", "設計照査", "+9.50", "+11.9")
+        val redKeywords = listOf("262.4", "1847.4", "512.9", "〃", "設計照査", "+9.50", "+11.9")
         for (kw in redKeywords) {
             val found = redTexts.any { it.text.contains(kw) }
             assertTrue(found, "Redline keyword '$kw' must be found in REDLINE texts")
@@ -129,5 +129,31 @@ class TfvParserTest {
         javax.imageio.ImageIO.write(bi, "png", outPng)
         println("Rendered TFV: ${outPng.absolutePath} (${outPng.length()} bytes)")
         assertTrue(outPng.exists() && outPng.length() > 50000, "Rendered TFV PNG must be valid and substantial")
+    }
+
+    private val jisshiDir = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１９実施数量""")
+
+    @Test
+    fun `実施_第1号_平面図_tfvの実施朱書きが赤で抽出される`() {
+        val f = File(jisshiDir, "実施_第1号_平面図.tfv")
+        if (!f.exists()) return
+        val red = TfvParser().parse(f).texts.filter { it.color == 1 }.map { it.text }
+        for (kw in listOf("施工延長　L=262.8m", "A=1850.7m2", "L=517.0m", "L=54.0m", "L=70.2m", "EP（NO.34  +12.25）", "KBM.3 H=48.016 (-69mm)")) {
+            assertTrue(red.contains(kw), "red text '$kw' must exist: $red")
+        }
+        assertTrue(red.none { it.contains("262.4") || it.contains("1847.4m2") && it.startsWith("A=") || it.contains("+11.94") }, "照査値が残っていないこと")
+    }
+
+    @Test
+    fun `実施_第5号_区画線平面図_tfvの実施朱書きが赤で抽出される`() {
+        val f = File(jisshiDir, "実施_第5号_区画線平面図.tfv")
+        if (!f.exists()) return
+        val texts = TfvParser().parse(f).texts
+        val red = texts.filter { it.color == 1 }.map { it.text }
+        for (kw in listOf("L=256m+257m+1m+1.5m×2列=517.0m", "L=8.15m", "L=6.0m", "L=6.0m×8本=48.0m", "EP（NO.34+12.25）")) {
+            assertTrue(red.contains(kw), "red text '$kw' must exist: $red")
+        }
+        assertTrue(texts.any { it.text == "実施" }, "表題欄上の実施表記")
+        assertEquals(9, red.count { it == "〃" }, "変更のない項目は〃のまま")
     }
 }

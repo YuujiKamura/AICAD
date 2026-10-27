@@ -18,7 +18,13 @@ data class DxfParseResult(
      * 取得できなければ null。
      */
     val drawingScaleDenominator: Float? = null,
-    val validationErrors: List<String> = emptyList()
+    val validationErrors: List<String> = emptyList(),
+    /**
+     * 文字送りの扱い。null = フォント本来の送り。
+     * 数値 = 等幅 CAD 文字として 全角 1 字を「文字高 × この値」、半角をその半分で送る
+     * (CADWe'll .tfv は 1.0607 ── 画面実測、TfvParser が設定)。
+     */
+    val monospaceAdvance: Double? = null
 )
 
 /**
