@@ -72,13 +72,13 @@ object Dns2App {
 
     /** 1 行ぶんの結果を、短いことばと色で */
     private fun say(s: Dns2Review.State): Pair<String, Color> = when (s) {
-        Dns2Review.State.SAME -> "データベース登録確定" to Color(0xFF2E7D32)
-        Dns2Review.State.PENDING -> "データベース未登録" to Color(0xFF1565C0)
-        Dns2Review.State.RENAME -> "データベースの名前が違う" to Color(0xFF1565C0)
-        Dns2Review.State.CHANGED -> "データベースの版が古い" to Color(0xFF1565C0)
-        Dns2Review.State.WRONG_FOLDER -> "データベースのフォルダが違う" to Color(0xFF1565C0)
-        Dns2Review.State.UNPLANNED, Dns2Review.State.DRAFT_REGISTERED -> "データベース登録未確定" to Color(0xFFE65100)
-        Dns2Review.State.DRAFT -> "作業中" to Color.Gray
+        Dns2Review.State.SAME -> "登録済み" to Color(0xFF2E7D32)
+        Dns2Review.State.PENDING -> "未登録" to Color(0xFF1565C0)
+        Dns2Review.State.RENAME -> "登録済み・名前が違う" to Color(0xFF1565C0)
+        Dns2Review.State.CHANGED -> "登録済み・確定フォルダの版が新しい" to Color(0xFF1565C0)
+        Dns2Review.State.WRONG_FOLDER -> "登録済み・フォルダが違う" to Color(0xFF1565C0)
+        Dns2Review.State.UNPLANNED, Dns2Review.State.DRAFT_REGISTERED -> "登録済み・確定フォルダになし" to Color(0xFFE65100)
+        Dns2Review.State.DRAFT -> "未登録・作業中" to Color.Gray
         Dns2Review.State.NO_FOLDER -> "✕ 置き場所不明" to Color(0xFFC62828)
         Dns2Review.State.DUPLICATE -> "✕ 名前が重複" to Color(0xFFC62828)
         Dns2Review.State.NO_DRAWING_INFO -> "✕ 図面名・縮尺が不明" to Color(0xFFC62828)
