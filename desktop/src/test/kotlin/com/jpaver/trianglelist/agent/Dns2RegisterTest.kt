@@ -28,7 +28,12 @@ class Dns2RegisterTest {
             F("CreationDate", 11), F("UpdateDate", 11), F("Maker", 1, 30), F("Collect", 4)), pk("DocID") + bySort("FldID", "SortOrder"))
         emptyTable(db, "Files", listOf(F("FileID", 6), F("DocID", 6), F("InfoID", 6), F("ThumbID", 6), F("FileName", 1, 80), F("SourceFileName", 1, 255),
             F("SortOrder", 6), F("FileText", 3), F("UpdateDate", 11), F("HasError", 4)), pk("FileID") + bySort("DocID", "SortOrder"))
-        emptyTable(db, "FileInfo", listOf(F("InfoID", 6), F("SoftVersion", 3)), pk("InfoID"))
+        emptyTable(db, "FileInfo", listOf(F("InfoID", 6), F("SoftVersion", 3), F("Contents", 3), F("FileNameJPN", 3)), pk("InfoID"))
+        emptyTable(db, "Folders", listOf(F("FldID", 6), F("InfoID", 6), F("ParentID", 6), F("DocType", 6)), pk("FldID"))
+        emptyTable(db, "Meet02", listOf(F("InfoID", 6), F("Kind", 1, 9), F("Name", 3), F("Section", 3), F("Maker", 3), F("Present", 3),
+            F("IssueDate", 1, 11), F("AcceptDate", 1, 11), F("UpdateDate", 11)), pk("InfoID"))
+        emptyTable(db, "Plan02", listOf(F("InfoID", 6), F("Name", 3), F("UpdateDate", 11)), pk("InfoID"))
+        emptyTable(db, "Othrs02", listOf(F("InfoID", 6), F("Name", 3), F("UpdateDate", 11)), pk("InfoID"))
         emptyTable(db, "Thumb", listOf(F("ThumbID", 6), F("ThumbNail", 3), F("UpdateDate", 11)), pk("ThumbID"))
         emptyTable(db, "DrawF02", listOf(F("InfoID", 6), F("Name", 1, 127), F("LifeCycle", 1, 1), F("ReferenceNumber", 1, 1), F("DrawNumberF", 1, 3),
             F("RevisonHistory", 1, 1), F("Maker", 1, 127), F("Scale", 1, 15), F("DrawNumber", 1, 15), F("ContractorExplanation", 3), F("UpdateDate", 11),
@@ -53,7 +58,14 @@ class Dns2RegisterTest {
         put("Docs", mapOf("DocID" to 1, "FldID" to 145, "InfoID" to 2, "DocType" to 6, "SortOrder" to 1, "HasError" to 0, "Maker" to "PC1", "Collect" to 0),
             mapOf("DocID" to 9, "FldID" to 200, "InfoID" to 5, "DocType" to 4, "SortOrder" to 4))
         put("Files", mapOf("FileID" to 1, "DocID" to 1, "InfoID" to 1, "ThumbID" to 2, "FileName" to "C0PL001Z.SFC", "SourceFileName" to "G:\\x\\C0PL001Z.SFC", "SortOrder" to 1, "HasError" to 0))
-        put("IndexTbl", *listOf("Folders" to 147, "DrawF02" to 2, "Docs" to 9, "Files" to 1, "FileInfo" to 1, "Thumb" to 2).map { mapOf("TableName" to it.first, "MaxValue" to it.second) }.toTypedArray())
+        // フォルダ: 104 照査(打合せ簿, 既定の行に種類なし) 113 品質管理図表(打合せ簿, 既定に「提出」と区分) 123 施工計画書 147 週報(その他) 145 完成図 150 既定の行が無い
+        put("Folders", *listOf(Triple(104, 1, 4), Triple(113, 10, 4), Triple(123, 1, 5), Triple(147, 1, 7), Triple(145, 1, 6), Triple(150, 99, 4))
+            .map { (f, i, d) -> mapOf("FldID" to f, "InfoID" to i, "ParentID" to d, "DocType" to d) }.toTypedArray())
+        put("Meet02", mapOf("InfoID" to 1, "Name" to "\r\n", "Section" to "\r\n", "Maker" to "請負者:現場代理人\r\n", "Present" to "発注者\r\n", "UpdateDate" to 1.0),
+            mapOf("InfoID" to 10, "Kind" to "提出", "Name" to "\r\n", "Section" to "品質管理\r\n", "Maker" to "請負者:現場代理人\r\n", "Present" to "発注者\r\n", "UpdateDate" to 1.0))
+        put("Plan02", mapOf("InfoID" to 1, "Name" to "\r\n", "UpdateDate" to 1.0))
+        put("Othrs02", mapOf("InfoID" to 1, "Name" to "\r\n", "UpdateDate" to 1.0))
+        put("IndexTbl", *listOf("Meet02" to 19, "Plan02" to 22, "Othrs02" to 1, "Folders" to 147, "DrawF02" to 2, "Docs" to 9, "Files" to 1, "FileInfo" to 1, "Thumb" to 2).map { mapOf("TableName" to it.first, "MaxValue" to it.second) }.toTypedArray())
         return root
     }
 
@@ -70,7 +82,7 @@ class Dns2RegisterTest {
             val r = Dns2Register.register(root, 1, sfc(src, "c0pl004z.sfc"), "実施舗装展開図", "1/500", thumb, "G:\\y\\C0PL004Z.SFC", now)
             assertEquals(10, r.docId); assertEquals(3, r.infoId)
             val max = rows(root, "IndexTbl").associate { it.values["TableName"] to it.values["MaxValue"] }
-            assertEquals(mapOf<Any?, Any?>("Folders" to 147, "DrawF02" to 3, "Docs" to 10, "Files" to 2, "FileInfo" to 2, "Thumb" to 3), max)
+            assertEquals(mapOf<Any?, Any?>("Meet02" to 19, "Plan02" to 22, "Othrs02" to 1, "Folders" to 147, "DrawF02" to 3, "Docs" to 10, "Files" to 2, "FileInfo" to 2, "Thumb" to 3), max)
             val doc = rows(root, "Docs").single { it.values["DocID"] == 10 }.values
             assertEquals(listOf(145, 3, 6, 2, "PC1"), listOf(doc["FldID"], doc["InfoID"], doc["DocType"], doc["SortOrder"], doc["Maker"]), "並びは同じフォルダの最大 + 1")
             assertEquals(Dns2Table.timestamp(now), doc["CreationDate"])
@@ -113,6 +125,80 @@ class Dns2RegisterTest {
                 assertEquals(before.keys, snapshot().keys, label)
                 assertTrue(before.all { (k, v) -> snapshot()[k] == v }, label)
             }
+        } finally { root.deleteRecursively(); src.deleteRecursively() }
+    }
+
+    private fun pdf(dir: File, name: String) = File(dir, name).also { it.writeBytes("%PDF-1.4\n".toByteArray()) }
+
+    @Test
+    fun `書類の名前は 全角英数を半角に ローマ数字を算用数字に ㎜を mm にする`() {
+        assertEquals("1照査平面図、上古閑", Dns2Register.docName("１照査平面図、上古閑"))
+        assertEquals("密粒ギャップ13mm(改質2型)", Dns2Register.docName("密粒ギャップ１３㎜（改質Ⅱ型）"))
+        assertEquals("工事週報_0908-1005", Dns2Register.docName("工事週報_0908-1005"))
+        assertEquals("ｶﾀｶﾅ、カタカナ", Dns2Register.docName("ｶﾀｶﾅ、カタカナ"), "半角カナ・全角カナには触らない")
+    }
+
+    /** 軸: フォルダ(打合せ簿・既定に種類なし / 打合せ簿・既定に「提出」と区分 / 施工計画書 / 週報) × 名前(そのまま / 全角とⅡを含む) × 登録順(1 件目 / 同じフォルダの 2 件目) */
+    @Test
+    fun `PDF を各フォルダへ フォルダの既定の行を写して登録する`() {
+        data class Folder(val fld: Int, val docType: Int, val table: String, val section: String?)
+        val folders = listOf(Folder(104, 4, "Meet02", ""), Folder(113, 4, "Meet02", "品質管理"), Folder(123, 5, "Plan02", null), Folder(147, 7, "Othrs02", null))
+        val names = listOf("工事週報_1012" to "工事週報_1012", "配合設計報告書_密粒ギャップ１３（改質Ⅱ型）" to "配合設計報告書_密粒ギャップ13(改質2型)")
+        for (fo in folders) for ((raw, expected) in names) {
+            val label = "${fo.fld} $raw"
+            val root = dns2(); val src = Dns2TableTest.tmp()
+            try {
+                val maxBefore = rows(root, "IndexTbl").associate { it.values["TableName"] to it.values["MaxValue"] as Int }
+                val results = (1..2).map { n -> Dns2Register.registerDoc(root, fo.fld, pdf(src, "$raw-$n.pdf"), sourcePath = "G:\\p\\$raw-$n.pdf", now = now) }
+                val max = rows(root, "IndexTbl").associate { it.values["TableName"] to it.values["MaxValue"] as Int }
+                for (k in listOf("Docs", "Files", "FileInfo", fo.table)) assertEquals(maxBefore.getValue(k) + 2, max.getValue(k), "$label $k")
+                for (k in maxBefore.keys - setOf("Docs", "Files", "FileInfo", fo.table)) assertEquals(maxBefore[k], max[k], "$label $k は動かない")
+                results.forEachIndexed { i, r ->
+                    val n = i + 1
+                    val doc = rows(root, "Docs").single { it.values["DocID"] == r.docId }.values
+                    assertEquals(listOf(fo.fld, r.infoId, fo.docType, n, "PC1", 0), listOf(doc["FldID"], doc["InfoID"], doc["DocType"], doc["SortOrder"], doc["Maker"], doc["HasError"]), label)
+                    val f = rows(root, "Files").single { it.values["DocID"] == r.docId }.values
+                    assertEquals(listOf(-1, "$raw-$n.PDF", "G:\\p\\$raw-$n.pdf", 1, null), listOf(f["ThumbID"], f["FileName"], f["SourceFileName"], f["SortOrder"], f["FileText"]), label)
+                    val fi = rows(root, "FileInfo").single { it.values["InfoID"] == f["InfoID"] }.values
+                    assertEquals(listOf("Adobe Acrobat 6.0\r\n", "$expected-$n\r\n", "$expected-$n.PDF\r\n"),
+                        listOf("SoftVersion", "Contents", "FileNameJPN").map { String(fi[it] as ByteArray, charset("MS932")) }, label)
+                    val info = rows(root, fo.table).single { it.values["InfoID"] == r.infoId }.values
+                    assertEquals("$expected-$n\r\n", String(info["Name"] as ByteArray, charset("MS932")), label)
+                    assertEquals(Dns2Table.timestamp(now), info["UpdateDate"], label)
+                    if (fo.table == "Meet02") {
+                        assertEquals(listOf("提出", "2026-11-03", "2026-11-03"), listOf(info["Kind"], info["IssueDate"], info["AcceptDate"]), label)
+                        assertEquals(listOf("${fo.section}\r\n", "請負者:現場代理人\r\n", "発注者\r\n"),
+                            listOf("Section", "Maker", "Present").map { String(info[it] as ByteArray, charset("MS932")) }, "$label 既定の行を写す")
+                    }
+                    assertTrue(File(root, "DOCS/$raw-$n.PDF").isFile, label)
+                }
+            } finally { root.deleteRecursively(); src.deleteRecursively() }
+        }
+    }
+
+    @Test
+    fun `PDF を登録できない時は 何も書かない`() {
+        val root = dns2()
+        val src = Dns2TableTest.tmp()
+        try {
+            val snapshot = { root.walkTopDown().filter { it.isFile }.associate { it.relativeTo(root).path to it.readBytes().toList() } }
+            val before = snapshot()
+            File(root, "DOCS/既にある.PDF").writeText("x")
+            val withDup = snapshot()
+            val cases: List<Pair<String, () -> Any>> = listOf(
+                "無いフォルダ" to { Dns2Register.registerDoc(root, 999, pdf(src, "a.pdf"), now = now) },
+                "図面のフォルダ" to { Dns2Register.registerDoc(root, 145, pdf(src, "a.pdf"), now = now) },
+                "既定の行が無いフォルダ" to { Dns2Register.registerDoc(root, 150, pdf(src, "a.pdf"), now = now) },
+                "DOCS に同じ名前" to { Dns2Register.registerDoc(root, 104, pdf(src, "既にある.pdf"), now = now) },
+                "登録済みと同じ名前" to { Dns2Register.registerDoc(root, 104, pdf(src, "C0PL001Z.sfc"), now = now) },
+                "ファイル名が長すぎる" to { Dns2Register.registerDoc(root, 104, pdf(src, "長".repeat(60) + ".pdf"), now = now) },
+                "ファイルが無い" to { Dns2Register.registerDoc(root, 104, File(src, "無い.pdf"), now = now) },
+            )
+            for ((label, run) in cases) {
+                assertFailsWith<Exception>(label) { run() }
+                assertTrue(withDup.all { (k, v) -> snapshot()[k] == v } && withDup.keys == snapshot().keys, label)
+            }
+            assertTrue(before.keys.all { it in withDup.keys })
         } finally { root.deleteRecursively(); src.deleteRecursively() }
     }
 

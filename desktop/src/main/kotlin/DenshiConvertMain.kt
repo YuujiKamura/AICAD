@@ -42,12 +42,14 @@ fun main(args: Array<String>) {
     // 書き込み 2 種。どちらも先に DNS2 フォルダ全体を --backup <フォルダ> へ複製し、中身が一致するのを確かめてから書く。
     //   --dns2-register <DSSnnn/DNS2> --like <手本の DocID> --backup <dir> <file.SFC> <図面名> <縮尺> [取り込み元として記録するパス]
     //   --dns2-set <DSSnnn/DNS2> --backup <dir> <DocID> 項目=値 ...
-    if (args.isNotEmpty() && (args[0] == "--dns2-register" || args[0] == "--dns2-set")) {
+    //   --dns2-add <DSSnnn/DNS2> --backup <dir> [--drive G:] <FldID> <file.pdf> ...   (PDF などを打合せ簿・施工計画書・その他のフォルダへ。
+    //       --drive: 取り込み元として記録するパスのドライブ名を差し替える。デキスパートの PC では同じ Google ドライブが G:)
+    if (args.isNotEmpty() && (args[0] == "--dns2-register" || args[0] == "--dns2-set" || args[0] == "--dns2-add")) {
         fun opt(n: String) = args.indexOf(n).takeIf { it > 0 && it + 1 < args.size }?.let { args[it + 1] }
         val dns2 = File(args.getOrNull(1) ?: "")
         val backup = opt("--backup")?.let(::File)
         if (!File(dns2, "DB").isDirectory || backup == null) { System.err.println("usage: ${args[0]} <DSSnnn/DNS2> --backup <dir> ..."); exitProcess(64) }
-        val skip = setOf("--like", "--backup")
+        val skip = setOf("--like", "--backup", "--drive")
         val rest = args.drop(2).filterIndexed { i, a -> a !in skip && args.drop(2).getOrNull(i - 1) !in skip }
         val dest = File(backup, "DNS2_" + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")))
         dns2.copyRecursively(dest)
@@ -55,7 +57,15 @@ fun main(args: Array<String>) {
         if (bad > 0) { System.err.println("バックアップが一致しない($bad 件)。書かずに止める"); exitProcess(2) }
         println("バックアップ: $dest")
         try {
-            if (args[0] == "--dns2-set") {
+            if (args[0] == "--dns2-add") {
+                val fld = rest[0].toInt()
+                val drive = opt("--drive")
+                for (p in rest.drop(1)) {
+                    val f = File(p).absoluteFile
+                    val src = f.path.replace('/', '\\').let { s -> if (drive != null && s.length > 1 && s[1] == ':') drive + s.substring(2) else s }
+                    com.jpaver.trianglelist.agent.Dns2Register.registerDoc(dns2, fld, f, sourcePath = src).lines.forEach { println(it) }
+                }
+            } else if (args[0] == "--dns2-set") {
                 val changes = rest.drop(1).associate { it.substringBefore('=') to it.substringAfter('=') }
                 com.jpaver.trianglelist.agent.Dns2Register.setInfo(dns2, rest[0].toInt(), changes).forEach { println(it) }
             } else {

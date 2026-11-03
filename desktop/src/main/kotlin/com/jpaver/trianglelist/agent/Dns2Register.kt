@@ -94,6 +94,86 @@ object Dns2Register {
         return Result(docId, infoId, out)
     }
 
+    /** 図面以外の情報の表(DocType → 表名)。2026-11-03 に DSS014 の行数と過去の納品 MEET.XML / PLAN.XML / OTHRS.XML で確認 */
+    private val DOC_TABLE = mapOf(4 to "Meet02", 5 to "Plan02", 7 to "Othrs02")
+
+    /**
+     * 書類の名前の書き方(デキスパートの取り込みと同じ): 全角英数記号は半角に、丸付きでないローマ数字(Ⅱ)は算用数字に、
+     * その他の機種依存の合成文字(㎜ 等)は NFKC で分解する。DSS014/DSS005 の取り込み(「１照査」→「1照査」、「改質Ⅱ型」→「改質2型」)で確認。
+     */
+    fun docName(s: String): String {
+        val roman = "ⅠⅡⅢⅣⅤⅥⅦⅧⅨⅩ"
+        val sb = StringBuilder()
+        for (c in s) {
+            val r = roman.indexOf(c)
+            sb.append(when {
+                r >= 0 -> (r + 1).toString()
+                c in '！'..'～' -> (c - 0xFEE0).toString()
+                c in "㎜㎝㎞㎡㎥" -> java.text.Normalizer.normalize(c.toString(), java.text.Normalizer.Form.NFKC)
+                else -> c.toString()
+            })
+        }
+        return sb.toString()
+    }
+
+    /**
+     * PDF などの書類を、フォルダ(Folders.FldID)に取り込んだのと同じ行を書く。
+     * 増える行: Docs 1, Files 1(縮小画像なし ThumbID=-1), FileInfo 1, 種類の情報の表 1(フォルダの既定の行を写して名前・日付を入れる)、
+     * IndexTbl の MaxValue、DOCS へのファイルの複製(名前は元のまま、拡張子だけ大文字)。
+     * 形は DSS014(2025 上古閑)の取り込み済みの行で確認。
+     * @param sourcePath 取り込み元として記録するパス
+     */
+    fun registerDoc(dns2: File, fldId: Int, file: File, name: String = docName(file.nameWithoutExtension),
+                    sourcePath: String = file.absolutePath, now: LocalDateTime = LocalDateTime.now()): Result {
+        val db = File(dns2, "DB"); val docsDir = File(dns2, "DOCS")
+        require(db.isDirectory && docsDir.isDirectory) { "DNS2 フォルダではない: $dns2" }
+        require(file.isFile) { "ファイルが無い: $file" }
+        val fileName = file.nameWithoutExtension + "." + file.extension.uppercase()
+        require(!File(docsDir, fileName).exists()) { "DOCS に同じ名前がある: $fileName" }
+
+        val t = HashMap<String, Dns2Table>()
+        fun tbl(n: String) = t.getOrPut(n) { Dns2Table.open(db, n) }
+
+        val folder = tbl("Folders").rows().firstOrNull { it.values["FldID"] == fldId } ?: error("フォルダ $fldId が無い")
+        val docType = folder.values["DocType"] as Int
+        val infoName = DOC_TABLE[docType] ?: error("フォルダ $fldId の種類 $docType は PDF の書類ではない(図面は register)")
+        val folderInfo = tbl(infoName).rows().singleOrNull { it.values["InfoID"] == folder.values["InfoID"] }
+            ?: error("フォルダ $fldId の既定の行($infoName ${folder.values["InfoID"]})が無い")
+        val likeDoc = tbl("Docs").rows().firstOrNull() ?: error("手本にする書類が 1 件も無い(最初の 1 件は人が取り込む)")
+        val likeFile = tbl("Files").rows().first { it.values["DocID"] == likeDoc.values["DocID"] }
+        require(tbl("Files").rows().none { (it.values["FileName"] as String?).equals(fileName, true) }) { "同じファイル名の書類がもうある: $fileName" }
+
+        val indexTbl = tbl("IndexTbl")
+        fun nextId(table: String): Int {
+            val row = indexTbl.rows().firstOrNull { it.values["TableName"] == table } ?: error("IndexTbl に $table が無い")
+            val v = (row.values["MaxValue"] as Int) + 1
+            indexTbl.update(row.recId, mapOf("MaxValue" to v))
+            return v
+        }
+        val fileInfoId = nextId("FileInfo"); val infoId = nextId(infoName); val docId = nextId("Docs"); val fileId = nextId("Files")
+
+        val mtime = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(file.lastModified() / 1000 * 1000), ZoneId.systemDefault())
+        val nowTs = Dns2Table.timestamp(now)
+        val today = now.toLocalDate().toString()
+        fun crlf(s: String) = "$s\r\n"
+
+        tbl("FileInfo").insert(mapOf("InfoID" to fileInfoId, "SoftVersion" to crlf("Adobe Acrobat 6.0"), "Contents" to crlf(name),
+            "FileNameJPN" to crlf(docName(file.nameWithoutExtension) + "." + file.extension.uppercase())))
+        val info = folderInfo.values + mapOf("InfoID" to infoId, "Name" to crlf(name), "UpdateDate" to nowTs) +
+            (if (infoName == "Meet02") mapOf("Kind" to (folderInfo.values["Kind"] ?: "提出"), "IssueDate" to today, "AcceptDate" to today) else emptyMap())
+        tbl(infoName).insert(info)
+        val sort = (tbl("Docs").rows().filter { it.values["FldID"] == fldId }.maxOfOrNull { it.values["SortOrder"] as Int? ?: 0 } ?: 0) + 1
+        tbl("Docs").insert(likeDoc.values + mapOf("DocID" to docId, "FldID" to fldId, "InfoID" to infoId, "DocType" to docType,
+            "SortOrder" to sort, "HasError" to 0, "CreationDate" to nowTs, "UpdateDate" to nowTs))
+        tbl("Files").insert(likeFile.values + mapOf("FileID" to fileId, "DocID" to docId, "InfoID" to fileInfoId, "ThumbID" to -1,
+            "FileName" to fileName, "SourceFileName" to sourcePath, "SortOrder" to 1, "FileText" to null,
+            "UpdateDate" to Dns2Table.timestamp(mtime), "HasError" to 0))
+
+        t.values.forEach { it.save() }
+        file.copyTo(File(docsDir, fileName))
+        return Result(docId, infoId, listOf("登録: $fileName 書類 $docId($infoName $infoId) 名前=$name フォルダ $fldId 並び $sort"))
+    }
+
     /** 登録済みの図面の項目(図面名・縮尺など、索引に入っていないもの)を書き換える */
     fun setInfo(dns2: File, docId: Int, changes: Map<String, String>, now: LocalDateTime = LocalDateTime.now()): List<String> {
         val db = File(dns2, "DB")
