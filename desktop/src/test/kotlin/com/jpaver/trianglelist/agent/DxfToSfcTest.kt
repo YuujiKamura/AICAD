@@ -11,7 +11,7 @@ class DxfToSfcTest {
 
     private fun sample(layer: String) = DxfParseResult(
         lines = listOf(DxfLine(0.0, 0.0, 100000.0, 0.0, 7, layer)),
-        circles = listOf(DxfCircle(500.0, 500.0, 200.0, 1, layer)),
+        circles = listOf(DxfCircle(500.0, 500.0, 200.0, 7, layer)),
         arcs = listOf(DxfArc(0.0, 0.0, 300.0, 0.0, 90.0, 7, layer)),
         lwPolylines = listOf(DxfLwPolyline(listOf(0.0 to 0.0, 10.0 to 0.0, 10.0 to 10.0), true, 7, layer)),
         texts = listOf(DxfText(50.0, 50.0, "測点 NO.1", 1000.0, 0.0, 7, 1, 2, layer)),
@@ -25,7 +25,7 @@ class DxfToSfcTest {
         for ((src, std) in DenshiLayerMap.DEFAULT) {
             val r = conv(src)
             assertEquals(emptySet(), r.unmapped, "src=$src")
-            assertEquals(listOf(std), r.layers, "src=$src")
+            assertEquals(listOf(DenshiLayerMap.fold(std, 8)), r.layers, "src=$src std=$std")
             val errors = DenshiNohinSfcChecker.checkContent(r.sfc).filter { it.severity == Severity.ERROR }
             // 単一レイヤ図面は TTL 不在なので E2 だけが出る。それ以外のエラーは無いこと
             assertEquals(emptyList(), errors.filter { it.ruleId != "E2-LAYER-REQUIRED" }, "src=$src std=$std")
@@ -56,7 +56,7 @@ class DxfToSfcTest {
     fun `基準どおりの枠・構造物・表題を持つ図面は検査に完全合格する`() {
         val base = frameSource(20.0, "rect4")
         val src = base.copy(
-            lines = base.lines + DxfLine(1000.0, 1000.0, 5000.0, 5000.0, 7, "PAVEMENT_HATCH"),
+            lines = base.lines + DxfLine(1000.0, 1000.0, 5000.0, 5000.0, 1, "PAVEMENT_HATCH"),
             texts = listOf(DxfText(10.0, 10.0, "表題", 3000.0, 0.0, 7, 0, 0, "TITLE_BLOCK")),
         )
         val r = DxfToSfc.convert(src, "枠あり", "枠あり.sfc", now = fixed)
@@ -67,7 +67,7 @@ class DxfToSfcTest {
     fun `対応表に無い元レイヤは C-DOC に落ち unmapped に必ず返る`() {
         val r = conv("MY_ODD_LAYER")
         assertEquals(setOf("MY_ODD_LAYER"), r.unmapped)
-        assertEquals(listOf("C-DOC"), r.layers)
+        assertEquals(listOf("C-BGD"), r.layers)
     }
 
     @Test
@@ -230,6 +230,32 @@ class DxfToSfcTest {
             val backCw = SfcParser().parse(cw).arcs.single()
             assertEquals(e0, backCw.startAngle, 1e-3, "cw s=$s0 e=$e0")
             assertEquals(s0, backCw.endAngle, 1e-3, "cw s=$s0 e=$e0")
+        }
+    }
+
+    @Test
+    fun `図形のレイヤは 輪郭と枠は C-TTL 系 赤は C-STR それ以外は C-BGD の4種に畳まれる`() {
+        val stds = (DenshiLayerMap.DEFAULT.values + listOf("C-DOC", "C-DCR", "C-MTR", "C-BMK", "C-BYP", "C-SUV")).toSet()
+        for (std in stds) for (colour in 1..16) {
+            val f = DenshiLayerMap.fold(std, colour)
+            val expect = when {
+                std == "C-TTL" || std == "C-TTL-FRAM" -> std
+                colour == 2 -> "C-STR"
+                else -> "C-BGD"
+            }
+            assertEquals(expect, f, "std=$std colour=$colour")
+            assertTrue(f in DenshiLayerMap.DELIVERED_LAYERS, "std=$std colour=$colour")
+        }
+    }
+
+    @Test
+    fun `変換した SFC のレイヤは赤の有無で C-STR の有無が決まり 4種の外には出ない`() {
+        for (red in listOf(true, false)) for (src in listOf("ROAD", "AREA_TABLE", "DIMENSION", "TEXT", "SURVEY_POINT", "PAVEMENT_HATCH")) {
+            val s = DxfParseResult(lines = listOf(DxfLine(0.0, 0.0, 10.0, 10.0, if (red) 1 else 7, src), DxfLine(0.0, 0.0, 5.0, 5.0, 7, src)))
+            val r = DxfToSfc.convert(s, "t", "t.sfc", now = fixed)
+            assertTrue(r.layers.all { it in DenshiLayerMap.DELIVERED_LAYERS }, "src=$src red=$red layers=${r.layers}")
+            assertEquals(red, "C-STR" in r.layers, "src=$src red=$red layers=${r.layers}")
+            assertTrue("C-BGD" in r.layers, "src=$src red=$red layers=${r.layers}")
         }
     }
 

@@ -70,6 +70,21 @@ object DenshiLayerMap {
         Regex("^通常$") to "C-DOC",
     )
 
+    /**
+     * 納品済みの図面(熊本市 2021-2025、電子納品支援ソフト DNS2 に登録された図面と中身が一致した 15 本 + 1 本)の実測:
+     * 図形が入るレイヤは 4 種だけ。輪郭=C-TTL、表題欄・枠=C-TTL-FRAM、**赤い図形=C-STR、それ以外=C-BGD**。
+     * (STR の赤の件数 = 赤い図形の件数と一致。赤が無い図面は STR 自体が無い。例外は旧 2 本の C-BMK-*、別の旧 2 本の C-COL-COL1 のみ)
+     * ユーザー指示 2026-11-03「正解名のやつ以外はなくさないと提出用と同一にならない」。
+     */
+    val DELIVERED_LAYERS: Set<String> = setOf("C-TTL", "C-TTL-FRAM", "C-BGD", "C-STR")
+
+    /** 名前規則で決まった基準レイヤ [std] を、図形の色(SXF 番号 2=赤)で納品済みの 4 種に畳む。 */
+    fun fold(std: String, sxfColour: Int): String = when {
+        std == "C-TTL" || std == "C-TTL-FRAM" -> std
+        sxfColour == 2 -> "C-STR"
+        else -> "C-BGD"
+    }
+
     /** 元レイヤ名 → 基準レイヤ。完全一致の表([DEFAULT])、次に名前規則。合わなければ null */
     fun standardLayer(src: String): String? =
         DEFAULT[src] ?: DEFAULT[src.uppercase()] ?: NAME_RULES.firstOrNull { it.first.matches(src) }?.second
@@ -216,22 +231,22 @@ object DxfToSfc {
         val items = mutableListOf<Item>()
 
         for (l in src.lines) {
-            val layer = std(l.layer); used += layer
             val col = aciToSxf(l.color); val lt = sxfLineType(l.lineType)
+            val layer = DenshiLayerMap.fold(std(l.layer), col); used += layer
             items += Item(layer, min(l.x1, l.x2), min(l.y1, l.y2), max(l.x1, l.x2), max(l.y1, l.y2), 1, col, lt, l.lineWidth) { idx, wi ->
                 "line_feature('$idx','$col','$lt','$wi','${fmt(l.x1)}','${fmt(l.y1)}','${fmt(l.x2)}','${fmt(l.y2)}')"
             }
         }
         for (c in src.circles) {
-            val layer = std(c.layer); used += layer
             val col = aciToSxf(c.color); val lt = sxfLineType(c.lineType)
+            val layer = DenshiLayerMap.fold(std(c.layer), col); used += layer
             items += Item(layer, c.centerX - c.radius, c.centerY - c.radius, c.centerX + c.radius, c.centerY + c.radius, 0, col, lt, c.lineWidth) { idx, wi ->
                 "circle_feature('$idx','$col','$lt','$wi','${fmt(c.centerX)}','${fmt(c.centerY)}','${fmt(c.radius)}')"
             }
         }
         for (a in src.arcs) {
-            val layer = std(a.layer); used += layer
             val col = aciToSxf(a.color); val lt = sxfLineType(a.lineType)
+            val layer = DenshiLayerMap.fold(std(a.layer), col); used += layer
             // 向きの印: 0 = 反時計回り(始角→終角)、1 = 時計回り。CADWe'll の出力で確認(2026-11-03)
             items += Item(layer, a.centerX - a.radius, a.centerY - a.radius, a.centerX + a.radius, a.centerY + a.radius, 0, col, lt, a.lineWidth) { idx, wi ->
                 "arc_feature('$idx','$col','$lt','$wi','${fmt(a.centerX)}','${fmt(a.centerY)}','${fmt(a.radius)}','0','${fmt(a.startAngle)}','${fmt(a.endAngle)}')"
@@ -239,8 +254,8 @@ object DxfToSfc {
         }
         for (p in src.lwPolylines) {
             if (p.vertices.size < 2) { skipped.merge("polyline<2点", 1, Int::plus); continue }
-            val layer = std(p.layer); used += layer
             val col = aciToSxf(p.color); val lt = sxfLineType(p.lineType)
+            val layer = DenshiLayerMap.fold(std(p.layer), col); used += layer
             val pts = if (p.isClosed) p.vertices + p.vertices.first() else p.vertices
             items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices), col, lt, p.lineWidth) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
@@ -251,9 +266,9 @@ object DxfToSfc {
         for (h in src.hatches) {
             // ハッチは輪郭線として出す（塗りつぶしは未対応。件数を skipped に残す）
             if (h.vertices.size < 3) { skipped.merge("hatch<3点", 1, Int::plus); continue }
-            val layer = std(h.layer); used += layer
             skipped.merge("hatch塗り(輪郭のみ出力)", 1, Int::plus)
             val col = aciToSxf(h.color)
+            val layer = DenshiLayerMap.fold(std(h.layer), col); used += layer
             val pts = h.vertices + h.vertices.first()
             items += Item(layer, h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }, 0, col, 1, 0) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
@@ -263,8 +278,8 @@ object DxfToSfc {
         }
         for (t in src.texts) {
             if (t.text.isEmpty()) continue
-            val layer = std(t.layer); used += layer
             val col = aciToSxf(t.color)
+            val layer = DenshiLayerMap.fold(std(t.layer), col); used += layer
             items += Item(layer, t.x, t.y, t.x, t.y, 0, col, 1, 0) { idx, _ ->
                 val w = sjisByteLength(t.text) * t.height * (src.monospaceAdvance?.div(2.0) ?: 0.5)
                 val rot = if (t.rotation < 0) 360 + t.rotation else t.rotation

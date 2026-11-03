@@ -222,6 +222,7 @@ class TfvDecoderTest {
             val sfc = String(out.readBytes(), ms932)
             val layers = Regex("layer_feature\\(\\\\+'([^']*?)\\\\+'").findAll(sfc).map { it.groupValues[1] }.toList()
             assertTrue(layers.isNotEmpty() && layers.all { Regex("^[SDCM]-[A-Z]{3}(-[A-Z0-9]+)?$").matches(it) }, layers.toString())
+            assertTrue(layers.all { it in DenshiLayerMap.DELIVERED_LAYERS }, "納品済みの4種に収まる: $layers")
             assertTrue("C-BMK" !in layers, "非表示の D-BMK-SRVR は出力に入らない: $layers")
             assertTrue(o.lines.last().contains("error=0 warn=0"), o.lines.toString())
         } finally { dir.deleteRecursively() }

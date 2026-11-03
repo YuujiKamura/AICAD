@@ -68,8 +68,8 @@ class DenshiNohinSfcCheckerTest {
     @Test
     fun `図面オブジェクトが表1-4に無ければ警告`() {
         val f = DenshiNohinSfcChecker.checkContent(sfc(goodLayers + "C-ZZZ"))
-        assertEquals(listOf("E1-LAYER-OBJECT"), rules(f))
-        assertEquals(Severity.WARN, f.single().severity)
+        assertEquals(listOf("E1-LAYER-SET", "E1-LAYER-OBJECT"), rules(f))
+        assertTrue(f.all { it.severity == Severity.WARN })
     }
 
     @Test
@@ -105,16 +105,18 @@ class DenshiNohinSfcCheckerTest {
     }
 
     @Test
-    fun `ユーザ定義領域は実務で使われている名称以外なら E1-LAYER-FREEFORM の警告`() {
-        val obj = listOf("BGD", "BMK", "STR", "TTL")
-        val suffix = listOf("", "FRAM", "TXT", "SRVR", "ROAD", "A1", "TEST", "道路")
+    fun `納品済みの4種以外のレイヤ名は E1-LAYER-SET の警告`() {
+        val obj = listOf("BGD", "BMK", "STR", "TTL", "DOC", "DCR", "MTR")
+        val suffix = listOf("", "FRAM", "TXT", "SRVR", "ROAD", "A1", "COL1", "道路")
         for (o in obj) for (sfx in suffix) {
             val name = if (sfx.isEmpty()) "C-$o" else "C-$o-$sfx"
+            if (name in goodLayers) continue // 既存と同名は重複で別の指摘になるので対象外
             val f = DenshiNohinSfcChecker.checkContent(sfc(goodLayers + name))
-            val expectWarn = sfx.isNotEmpty() && sfx !in DenshiNohinRules.ACCEPTED_USER_DEFINED
-            val dup = name in goodLayers // 既存と同名は重複で別の指摘になるので対象外
-            if (!dup) assertEquals(expectWarn, "E1-LAYER-FREEFORM" in rules(f), "name=$name $f")
+            assertTrue("E1-LAYER-SET" in rules(f), "name=$name $f")
         }
+        // 4種そのものは警告なし
+        assertTrue("E1-LAYER-SET" !in rules(DenshiNohinSfcChecker.checkContent(sfc(goodLayers))))
+        assertEquals(setOf("C-TTL", "C-TTL-FRAM", "C-BGD", "C-STR"), DenshiNohinRules.DELIVERED_LAYERS)
     }
 
     // ---- E2 必須レイヤ -----------------------------------------------------------------
