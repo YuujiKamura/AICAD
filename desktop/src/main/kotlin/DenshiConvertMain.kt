@@ -23,6 +23,12 @@ fun main(args: Array<String>) {
         }
         exitProcess(if (bad > 0) 2 else 0)
     }
+    if (args.isNotEmpty() && args[0] == "--drawings") { // 図面フォルダ: --drawings <設定ファイル> <出力先フォルダ>
+        if (args.size != 3) { System.err.println("usage: --drawings <manifest.txt> <outDir>"); exitProcess(64) }
+        val r = com.jpaver.trianglelist.agent.DrawingPackage.fromManifest(File(args[1]), File(args[2]))
+        r.lines.forEach { println(it) }
+        exitProcess(if (r.ok) 0 else 2)
+    }
     val fix = "--fix-frame" in args
     val png = "--png" in args
     val rest = args.filter { it != "--fix-frame" && it != "--png" }

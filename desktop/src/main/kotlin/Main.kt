@@ -680,6 +680,16 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                 val o = com.jpaver.trianglelist.agent.DenshiPipeline.check(line.removePrefix("denshi_check ").trim())
                                 out.write((o.oneLine() + "\n").toByteArray(Charsets.UTF_8))
                             }
+                            line.startsWith("denshi_drawings ") -> {
+                                // 納品の図面フォルダ: denshi_drawings <設定ファイル> => <出力先フォルダ>
+                                val parts = line.removePrefix("denshi_drawings ").trim().split(" => ")
+                                if (parts.size != 2) {
+                                    out.write("error: usage: denshi_drawings <manifest.txt> => <outDir>\n".toByteArray(Charsets.UTF_8))
+                                } else {
+                                    val r = com.jpaver.trianglelist.agent.DrawingPackage.fromManifest(java.io.File(parts[0].trim()), java.io.File(parts[1].trim()))
+                                    out.write(((if (r.ok) "ok " else "ng ") + r.lines.joinToString(" | ") + "\n").toByteArray(Charsets.UTF_8))
+                                }
+                            }
                             line.startsWith("denshi_convert ") -> {
                                 // denshi_convert <入力.tfv|dxf> => <出力.sfc> [fixframe]
                                 var rest = line.removePrefix("denshi_convert ").trim()
