@@ -11,7 +11,7 @@ class DenshiNohinSfcCheckerTest {
     private fun sfc(
         layers: List<String>,
         sheet: String = "'シート','1','1','841','594'",
-        geometry: List<String> = listOf("line_feature('1','8','1','1','0','0','10','10')"),
+        geometry: List<String> = listOf("line_feature('1','8','1','1','100','100','110','110')"),
         frame: Boolean = true,
     ): String {
         val sb = StringBuilder("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n")

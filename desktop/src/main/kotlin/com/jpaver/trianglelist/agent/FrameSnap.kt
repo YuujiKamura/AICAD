@@ -1,0 +1,94 @@
+package com.jpaver.trianglelist.agent
+
+import com.jpaver.trianglelist.dxf.DxfParseResult
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * 輪郭(内枠)からごく僅かにはみ出した点を、輪郭の線上へ戻す。
+ *
+ * A納図の図面チェックは輪郭の外に 1 点でも出ていると「外枠 20mm 以上」を指摘する。
+ * 実例: C0PL004Z 舗装展開図の表題欄の縦線 2 本が 紙 19.99997mm(輪郭 20mm の 0.00003mm 外)。座標計算の誤差。
+ * 戻すのは [tolMm](紙 mm)以内のはみ出しだけ。それより大きく出ている図形は直さず件数で返す(切ると図の意味が変わり得る)。
+ * 用紙枠/輪郭が見つからなければ null。
+ */
+object FrameSnap {
+
+    data class Result(
+        val fixed: DxfParseResult,
+        /** 輪郭上へ戻した座標値の数 */
+        val snapped: Int,
+        /** 戻した後もなお輪郭の外に出ている図形の数(線・折れ線・文字・円・円弧・塗り) */
+        val outside: Int,
+    )
+
+    private const val SHEET_W = 841.0
+    private const val SHEET_H = 594.0
+
+    fun apply(src: DxfParseResult, tolMm: Double = 0.1): Result? {
+        val sheet = DxfToSfc.findSheetRect(src) ?: return null
+        val sx = SHEET_W / (sheet[2] - sheet[0])
+        fun px(x: Double) = (x - sheet[0]) * sx
+        fun py(y: Double) = (y - sheet[1]) * sx
+
+        val nL = src.lines.size
+        val segs = mutableListOf<SheetFrame.Seg>()
+        src.lines.forEachIndexed { i, l ->
+            segs += SheetFrame.Seg(i, px(min(l.x1, l.x2)), py(min(l.y1, l.y2)), px(max(l.x1, l.x2)), py(max(l.y1, l.y2)))
+        }
+        src.lwPolylines.forEachIndexed { j, p ->
+            if (p.vertices.size in 4..6) {
+                val xs = p.vertices.map { it.first }; val ys = p.vertices.map { it.second }
+                val rect = p.vertices.all { (x, y) -> (x == xs.min() || x == xs.max()) && (y == ys.min() || y == ys.max()) }
+                if (rect) segs += SheetFrame.Seg(nL + j, px(xs.min()), py(ys.min()), px(xs.max()), py(ys.max()), isRect = true)
+            }
+        }
+        val frame = SheetFrame.find(segs, SHEET_W, SHEET_H) ?: return null
+        val fx0 = sheet[0] + frame.left / sx; val fy0 = sheet[1] + frame.bottom / sx
+        val fx1 = sheet[0] + frame.right / sx; val fy1 = sheet[1] + frame.top / sx
+        val tol = tolMm / sx
+        val eps = 1e-9 * (sheet[2] - sheet[0])
+
+        // 輪郭そのもの・紙の端の図形は対象外
+        val skip = (frame.members + frame.paperEdge).toSet()
+        val skipLine = skip.filter { it < nL }.toSet()
+        val skipPoly = skip.filter { it >= nL }.map { it - nL }.toSet() +
+            src.lwPolylines.indices.filter { j -> src.lwPolylines[j].vertices.let { v -> v.isNotEmpty() && v.minOf { it.first } <= sheet[0] + eps && v.maxOf { it.first } >= sheet[2] - eps } }
+
+        var snapped = 0
+        fun snapX(x: Double): Double = when {
+            x < fx0 && fx0 - x <= tol -> { snapped++; fx0 }
+            x > fx1 && x - fx1 <= tol -> { snapped++; fx1 }
+            else -> x
+        }
+        fun snapY(y: Double): Double = when {
+            y < fy0 && fy0 - y <= tol -> { snapped++; fy0 }
+            y > fy1 && y - fy1 <= tol -> { snapped++; fy1 }
+            else -> y
+        }
+        fun out(x: Double, y: Double) = x < fx0 - eps || x > fx1 + eps || y < fy0 - eps || y > fy1 + eps
+        var outside = 0
+
+        val lines = src.lines.mapIndexed { i, l ->
+            if (i in skipLine) l else l.copy(x1 = snapX(l.x1), y1 = snapY(l.y1), x2 = snapX(l.x2), y2 = snapY(l.y2)).also {
+                if (out(it.x1, it.y1) || out(it.x2, it.y2)) outside++
+            }
+        }
+        val polys = src.lwPolylines.mapIndexed { j, p ->
+            if (j in skipPoly) p else p.copy(vertices = p.vertices.map { (x, y) -> snapX(x) to snapY(y) }).also {
+                if (it.vertices.any { (x, y) -> out(x, y) }) outside++
+            }
+        }
+        val hatches = src.hatches.map { h ->
+            h.copy(vertices = h.vertices.map { (x, y) -> snapX(x) to snapY(y) }).also {
+                if (it.vertices.any { (x, y) -> out(x, y) }) outside++
+            }
+        }
+        // 文字・円・円弧は位置を動かさない(動かすと見た目が変わる)。外に出ているものは数えるだけ
+        outside += src.texts.count { out(it.x, it.y) }
+        outside += src.circles.count { c -> out(c.centerX - c.radius, c.centerY - c.radius) || out(c.centerX + c.radius, c.centerY + c.radius) }
+        outside += src.arcs.count { a -> out(a.centerX, a.centerY) }
+
+        return Result(src.copy(lines = lines, lwPolylines = polys, hatches = hatches), snapped, outside)
+    }
+}

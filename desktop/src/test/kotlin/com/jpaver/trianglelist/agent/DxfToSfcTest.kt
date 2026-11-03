@@ -56,8 +56,8 @@ class DxfToSfcTest {
     fun `基準どおりの枠・構造物・表題を持つ図面は検査に完全合格する`() {
         val base = frameSource(20.0, "rect4")
         val src = base.copy(
-            lines = base.lines + DxfLine(1000.0, 1000.0, 5000.0, 5000.0, 1, "PAVEMENT_HATCH"),
-            texts = listOf(DxfText(10.0, 10.0, "表題", 3000.0, 0.0, 7, 0, 0, "TITLE_BLOCK")),
+            lines = base.lines + DxfLine(21000.0, 21000.0, 25000.0, 25000.0, 1, "PAVEMENT_HATCH"),
+            texts = listOf(DxfText(21000.0, 21000.0, "表題", 3000.0, 0.0, 7, 0, 0, "TITLE_BLOCK")),
         )
         val r = DxfToSfc.convert(src, "枠あり", "枠あり.sfc", now = fixed)
         assertEquals(emptyList(), DenshiNohinSfcChecker.checkContent(r.sfc))

@@ -54,6 +54,7 @@ object DenshiPipeline {
     /**
      * tfv / dxf を基準のレイヤ・用紙の SFC にして書き出し、検査する。出力先が既にあれば上書きしない。
      * [fixFrame] なら輪郭の余白が基準に満たない時に内枠と表題欄を動かして直す。
+     * 輪郭から 0.1mm 以内のはみ出し(座標誤差)は常に輪郭上へ戻す([FrameSnap])。
      */
     fun convert(inPath: String, outPath: String, fixFrame: Boolean = false): Outcome {
         val input = File(inPath); val output = File(outPath)
@@ -72,6 +73,10 @@ object DenshiPipeline {
             } else {
                 notes += "frame margin: nothing to fix"
             }
+        }
+        FrameSnap.apply(parsed)?.let { s ->
+            parsed = s.fixed
+            if (s.snapped > 0 || s.outside > 0) notes += "frame snap: snapped=%d outside=%d".format(s.snapped, s.outside)
         }
         val r = DxfToSfc.convert(parsed, title = input.nameWithoutExtension, fileName = output.name)
         if (r.sfc.isEmpty()) return Outcome(false, listOf("no shapes read: $inPath"))

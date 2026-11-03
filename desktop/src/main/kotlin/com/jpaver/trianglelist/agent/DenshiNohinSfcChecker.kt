@@ -193,6 +193,7 @@ object DenshiNohinSfcChecker {
         }
         val segs = mutableListOf<SheetFrame.Seg>()
         val attrs = HashMap<Int, FrameAttr>()
+        val extents = mutableListOf<Pair<Int, DoubleArray>>() // 線・折れ線の外接矩形(用紙座標)
         var pending = mutableListOf<Ent>()
         fun flush(tf: DoubleArray?) {
             if (tf == null) { pending = mutableListOf(); return }
@@ -206,11 +207,14 @@ object DenshiNohinSfcChecker {
                         val v = e.args.drop(4).take(4).map { it.toDoubleOrNull() ?: return@flush }
                         val x0 = X(minOf(v[0], v[2])); val x1 = X(maxOf(v[0], v[2])); val y0 = Y(minOf(v[1], v[3])); val y1 = Y(maxOf(v[1], v[3]))
                         segs += SheetFrame.Seg(e.id, x0, y0, x1, y1); attrs[e.id] = FrameAttr(layer, wi)
+                        extents += e.id to doubleArrayOf(x0, y0, x1, y1)
                     }
                     "polyline_feature" -> {
                         val xs = e.args.getOrNull(5)?.trim('(', ')')?.split(',')?.mapNotNull { it.toDoubleOrNull() } ?: continue
                         val ys = e.args.getOrNull(6)?.trim('(', ')')?.split(',')?.mapNotNull { it.toDoubleOrNull() } ?: continue
-                        if (xs.size !in 4..6 || xs.size != ys.size) continue
+                        if (xs.isEmpty() || xs.size != ys.size) continue
+                        extents += e.id to doubleArrayOf(X(xs.min()), Y(ys.min()), X(xs.max()), Y(ys.max()))
+                        if (xs.size !in 4..6) continue
                         val x0 = xs.min(); val x1 = xs.max(); val y0 = ys.min(); val y1 = ys.max()
                         val eps = maxOf(x1 - x0, y1 - y0) * 1e-9
                         val isRect = xs.indices.all { (abs(xs[it] - x0) < eps || abs(xs[it] - x1) < eps) && (abs(ys[it] - y0) < eps || abs(ys[it] - y1) < eps) }
@@ -236,6 +240,13 @@ object DenshiNohinSfcChecker {
         val m = frame.margins(w, h)
         if (m.any { it < spec.marginMm - 1e-6 }) {
             out += DenshiFinding("E6-FRAME-MARGIN", Severity.WARN, "輪郭", "輪郭外の余白(左,下,右,上)=${m.joinToString(",") { "%.1f".format(it) }}mm が ${spec.name} の標準 ${spec.marginMm.toInt()}mm 以上でない", SheetFrame.SRC)
+        }
+        // A納図は輪郭の外に 1 点でも出た図形があると「外枠 20mm 以上」を指摘する(C0PL004Z 表題欄の縦線 19.99997mm で確認、2026-11-04)
+        val own = (frame.members + frame.paperEdge).toSet()
+        val tol = 1e-6
+        val outside = extents.filter { (id, b) -> id !in own && (b[0] < frame.left - tol || b[1] < frame.bottom - tol || b[2] > frame.right + tol || b[3] > frame.top + tol) }
+        if (outside.isNotEmpty()) {
+            out += DenshiFinding("E6-FRAME-OUTSIDE", Severity.WARN, "輪郭", "輪郭の外にはみ出した線・折れ線 ${outside.size}本 (#${outside.take(5).joinToString(",#") { it.first.toString() }})", SheetFrame.SRC)
         }
         val badWidth = frame.members.filter { attrs[it]?.widthIdx != spec.lineWidthIdx }
         if (badWidth.isNotEmpty()) {

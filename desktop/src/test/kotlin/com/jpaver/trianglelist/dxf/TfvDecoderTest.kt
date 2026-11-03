@@ -210,7 +210,8 @@ class TfvDecoderTest {
             hLine(id("D-TTL-FRAM"), 1, 1, 12, y = 10000.0, x1 = 10000.0, x2 = 410500.0), hLine(id("D-TTL-FRAM"), 1, 1, 12, y = 287000.0, x1 = 10000.0, x2 = 410500.0),
             vLine(id("D-TTL-FRAM"), 1, 1, 12, x = 10000.0, y1 = 10000.0, y2 = 287000.0), vLine(id("D-TTL-FRAM"), 1, 1, 12, x = 410500.0, y1 = 10000.0, y2 = 287000.0),
         )
-        val body = listOf(freeLine(id("D-STR-SLN1"), 3, 1, 10), circle(L, 15, 1, 7), text(L, 1, 1, 7, "平面図", 2), hLine(id("D-BMK-SRVR"), 4, 1, 7))
+        // 本体は内枠の内側に置く(輪郭の外にはみ出すと E6-FRAME-OUTSIDE)
+        val body = listOf(record(16, id("D-STR-SLN1"), 3, 1, 10, dbl(20000.0, 20000.0, 23000.0, 24000.0)), circle(L, 15, 1, 7), text(L, 1, 1, 7, "平面図", 2), hLine(id("D-BMK-SRVR"), 4, 1, 7))
         val bytes = tfv(layerTable(baseLayers), (listOf(sheet) + frame + body).fold(ByteArray(0)) { a, b -> a + b })
         val dir = File(System.getProperty("java.io.tmpdir"), "tfvdec_${System.nanoTime()}").also { it.mkdirs() }
         try {
