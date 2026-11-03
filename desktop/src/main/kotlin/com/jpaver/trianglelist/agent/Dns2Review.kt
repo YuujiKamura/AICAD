@@ -254,6 +254,26 @@ object Dns2Review {
         if (source.isDirectory) planFromFolder(source, folders(File(dns2, "DB"))) to source
         else parsePlan(source.readText()) to source.absoluteFile.parentFile
 
+    // ---- 仮登録と本登録(2 つの群。デキスパートと同期するのは本登録だけ) ----
+    //   <登録フォルダ>/仮登録/<種類>/<DSS のフォルダ>/… と <登録フォルダ>/本登録/<種類>/<DSS のフォルダ>/…
+
+    fun provisional(root: File) = File(root, "仮登録")
+    fun official(root: File) = File(root, "本登録")
+
+    /** 群から群へ移す(仮登録 ⇄ 本登録)。同じフォルダの場所を保つ */
+    fun moveBetween(from: File, to: File, file: File): File {
+        val dest = File(to, file.relativeTo(from).path)
+        require(!dest.exists()) { "移す先に同じ名前がある: $dest" }
+        dest.parentFile.mkdirs()
+        require(file.renameTo(dest)) { "移せない: $file" }
+        // 図面は図面名・縮尺の DRAWINGF.XML も一緒に要るので、移す先に無ければ写す
+        if (file.extension.equals("sfc", true)) File(file.parentFile, "DRAWINGF.XML").takeIf { it.isFile && !File(dest.parentFile, "DRAWINGF.XML").exists() }?.copyTo(File(dest.parentFile, "DRAWINGF.XML"))
+        return dest
+    }
+
+    /** 仮登録の中身(一覧に出すだけ。デキスパートとは比べない) */
+    fun provisionalItems(root: File, folders: List<Folder>): List<PlanItem> = planFromFolder(provisional(root), folders)
+
     /** 確定フォルダから外す(消さずに <確定フォルダ>/_外した/日付/ へ移す) */
     fun folderRemove(root: File, file: File, now: LocalDateTime = LocalDateTime.now()): File {
         val dest = File(root, "_外した/" + now.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")) + "/" + file.relativeTo(root).path)

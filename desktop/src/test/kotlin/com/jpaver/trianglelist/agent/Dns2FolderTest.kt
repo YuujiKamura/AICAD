@@ -134,4 +134,27 @@ class Dns2FolderTest {
             assertEquals(before, snap(dns2))
         } finally { dns2.deleteRecursively(); root.deleteRecursively() }
     }
+
+    @Test
+    fun `仮登録と本登録の間の移動は場所を保ち 図面には DRAWINGF_XML を連れていく`() {
+        val (dns2, root) = setup()
+        try {
+            val fs = folders(dns2)
+            val prov = Dns2Review.provisional(root); val offi = Dns2Review.official(root)
+            Dns2Review.makeFolderTree(prov, fs); Dns2Review.makeFolderTree(offi, fs)
+            val p145 = Dns2Review.folderDir(prov, fs.single { it.fldId == 145 })
+            val sfc = put(p145, "C0PL004Z.SFC", "s4"); xml(p145, Triple("C0PL004Z.SFC", "展開図", "1/500"))
+            val moved = Dns2Review.moveBetween(prov, offi, sfc)
+            assertEquals(File(Dns2Review.folderDir(offi, fs.single { it.fldId == 145 }), "C0PL004Z.SFC"), moved)
+            assertTrue(!sfc.exists() && File(moved.parentFile, "DRAWINGF.XML").isFile, "図面名・縮尺の XML も本登録側に")
+            assertEquals(State.PENDING, states(dns2, offi)["C0PL004Z.SFC"], "本登録に入れば同期対象(XML から図面名が読める)")
+            val back = Dns2Review.moveBetween(offi, prov, moved)
+            assertEquals(sfc, back)
+            put(Dns2Review.folderDir(offi, fs.single { it.fldId == 145 }), "C0PL004Z.SFC", "別")
+            assertFailsWith<Exception> { Dns2Review.moveBetween(prov, offi, back) }
+            assertTrue(back.isFile, "移せない時は元のまま")
+            // 仮登録の中身はデキスパートと比べない(一覧に出すだけ)
+            assertEquals(listOf("1_完成図/(145)/C0PL004Z.SFC"), Dns2Review.provisionalItems(root, fs).map { it.path })
+        } finally { dns2.deleteRecursively(); root.deleteRecursively() }
+    }
 }

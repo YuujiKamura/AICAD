@@ -56,6 +56,21 @@ fun main(args: Array<String>) {
         println("台帳: $out")
         exitProcess(if (es.all { it.state.ok }) 0 else 2)
     }
+    // デキスパートにだけある書類を仮登録に写す(DB には触らない): --dns2-stage <DSSnnn/DNS2> <登録フォルダ>
+    if (args.isNotEmpty() && args[0] == "--dns2-stage") {
+        if (args.size != 3) { System.err.println("usage: --dns2-stage <DSSnnn/DNS2> <登録フォルダ>"); exitProcess(64) }
+        val dns2 = File(args[1]); val root = File(args[2])
+        val R = com.jpaver.trianglelist.agent.Dns2Review
+        val fs = R.folders(File(dns2, "DB")); R.makeFolderTree(R.provisional(root), fs); R.makeFolderTree(R.official(root), fs)
+        val (plan, base) = R.loadPlan(R.official(root), dns2)
+        for (e in R.entries(dns2, plan, base, null).filter { it.state == com.jpaver.trianglelist.agent.Dns2Review.State.UNPLANNED && it.file?.isFile == true && it.fldId != null }) {
+            val f = fs.single { it.fldId == e.fldId }
+            val dest = File(R.folderDir(R.provisional(root), f), e.file!!.name)
+            if (dest.exists()) { println("ある: $dest"); continue }
+            println("仮登録へ: " + R.folderKeep(R.provisional(root), e.file!!, f))
+        }
+        exitProcess(0)
+    }
     // 書き込み 2 種。どちらも先に DNS2 フォルダ全体を --backup <フォルダ> へ複製し、中身が一致するのを確かめてから書く。
     //   --dns2-register <DSSnnn/DNS2> --like <手本の DocID> --backup <dir> <file.SFC> <図面名> <縮尺> [取り込み元として記録するパス]
     //   --dns2-set <DSSnnn/DNS2> --backup <dir> <DocID> 項目=値 ...
