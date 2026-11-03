@@ -36,7 +36,11 @@ data class DxfLine(
     val x2: Double,
     val y2: Double,
     val color: Int = 7,
-    val layer: String = "0"
+    val layer: String = "0",
+    /** SXF の線種番号(1=実線 2=破線 7=点線 8=一点鎖線 ...)。tfv 等から読む時に付く */
+    val lineType: Int = 1,
+    /** SXF の線幅番号(1..9 = 0.13 0.18 0.25 0.35 0.5 0.7 1.0 1.4 2.0mm)。0 = 指定なし(レイヤの既定に従う) */
+    val lineWidth: Int = 0
 )
 
 /**
@@ -47,7 +51,9 @@ data class DxfCircle(
     val centerY: Double,
     val radius: Double,
     val color: Int = 7,
-    val layer: String = "0"
+    val layer: String = "0",
+    val lineType: Int = 1,
+    val lineWidth: Int = 0
 )
 
 /**
@@ -62,7 +68,9 @@ data class DxfArc(
     val startAngle: Double,  // 開始角度（度）
     val endAngle: Double,    // 終了角度（度）
     val color: Int = 7,
-    val layer: String = "0"
+    val layer: String = "0",
+    val lineType: Int = 1,
+    val lineWidth: Int = 0
 )
 
 /**
@@ -72,7 +80,9 @@ data class DxfLwPolyline(
     val vertices: List<Pair<Double, Double>>,
     val isClosed: Boolean = false,
     val color: Int = 7,
-    val layer: String = "0"
+    val layer: String = "0",
+    val lineType: Int = 1,
+    val lineWidth: Int = 0
 )
 
 /**

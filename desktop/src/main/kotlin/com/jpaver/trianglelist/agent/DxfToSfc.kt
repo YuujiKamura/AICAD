@@ -45,6 +45,36 @@ object DenshiLayerMap {
     // (過去の提出図面 16 本は全て半角英数。ユーザー指示 2026-11-03)。
 
     /**
+     * 実図面(tfv など)のレイヤ名 → 基準レイヤ。設計者提供の名前(`D-STR-SLN1`、`C-COL-TXT1-測点等` など)を整える。
+     * 上から順に最初に合った規則を使う。どれにも合わなければ null(呼び出し側が C-DOC に落として報告する)。
+     */
+    private val NAME_RULES: List<Pair<Regex, String>> = listOf(
+        Regex("^[SDCM]-TTL-FRAM.*") to "C-TTL-FRAM",
+        Regex("^[SDCM]-TTL.*") to "C-TTL",
+        Regex("^[SDCM]-BGD.*") to "C-BGD",
+        Regex("^[SDCM]-BMK.*") to "C-BMK",
+        Regex("^[SDCM]-STR.*") to "C-STR",
+        Regex("^[SDCM]-BYP.*") to "C-BYP",
+        Regex("^[SDCM]-MTR.*") to "C-MTR",
+        Regex("^[SDCM]-DCR.*") to "C-DCR",
+        Regex("^[SDCM]-DOC.*") to "C-DOC",
+        Regex("^[SDCM]-SUV.*") to "C-SUV",
+        // CADWe'll の既定に近い名前(設計者提供図面に残っている)
+        Regex("^C-+COL-TXT1.*測点.*") to "C-BMK",
+        Regex("^C-+COL-TXT1.*") to "C-DOC",
+        Regex("^C-+COL-COL1-OL.*") to "C-STR",
+        Regex("^C-+COL-COL.*") to "C-STR",
+        Regex("^V-nas.*") to "C-BGD",
+        Regex("^舗装施工範囲.*") to "C-STR",
+        Regex("^新規旗揚げ.*") to "C-DCR",
+        Regex("^通常$") to "C-DOC",
+    )
+
+    /** 元レイヤ名 → 基準レイヤ。完全一致の表([DEFAULT])、次に名前規則。合わなければ null */
+    fun standardLayer(src: String): String? =
+        DEFAULT[src] ?: DEFAULT[src.uppercase()] ?: NAME_RULES.firstOrNull { it.first.matches(src) }?.second
+
+    /**
      * 基準レイヤ → 線幅番号(1..9 = 0.13 0.18 0.25 0.35 0.5 0.7 1.0 1.4 2.0)。
      * 過去の提出図面の使い分け(構造物 0.5 / 他 0.13)に合わせた暫定値。表題欄は 0.25、枠は 0.5。
      */
@@ -77,10 +107,17 @@ object DxfToSfc {
     private const val MARGIN = 0.0 // 枠が紙いっぱい(841x594)の図面を 1/N で収めるため余白は取らない
     private const val MIN_ITEMS_FOR_TRIM = 200
     private const val TRIM = 0.005
-    internal val SXF_COLOUR_NAMES = listOf("black", "red", "green", "blue", "yellow", "magenta", "cyan", "white")
+    /** SXF 定義済み色番号 → 名前(pre_defined_colour_feature で宣言する。番号は固定、宣言順は無関係)。1〜8 と 15 は CADWe'll の出力で確認済み */
+    internal val SXF_COLOUR_NAMES: Map<Int, String> = mapOf(1 to "black", 2 to "red", 3 to "green", 4 to "blue", 5 to "yellow", 6 to "magenta", 7 to "cyan", 8 to "white", 15 to "lightgray")
+
+    /** SXF 線種番号 → 名前。1,2,7,8 は CADWe'll の出力で確認済み。他は連続線(1)に落とす */
+    internal val SXF_LINETYPE_NAMES: Map<Int, String> = mapOf(1 to "continuous", 2 to "dashed", 7 to "dotted", 8 to "chain")
+
+    /** SXF 線幅番号 1..9 → mm */
+    internal val SXF_WIDTH_MM: List<String> = listOf("0.130000", "0.180000", "0.250000", "0.350000", "0.500000", "0.700000", "1.000000", "1.400000", "2.000000")
     private const val DEFAULT_LAYER = "C-DOC"
 
-    /** DXF の ACI 色 → SXF の定義済み色番号(1..16)。表に無い色は白(8)。 */
+    /** DXF の ACI 色 → SXF の定義済み色番号。9(明灰)→15。表に無い色は白(8)。 */
     internal fun aciToSxf(aci: Int): Int = when (aci) {
         1 -> 2   // 赤
         2 -> 5   // 黄
@@ -88,8 +125,11 @@ object DxfToSfc {
         4 -> 7   // シアン
         5 -> 4   // 青
         6 -> 6   // マジェンタ
+        9 -> 15  // 明灰
         else -> 8 // 白(紙では黒)
     }
+
+    private fun sxfLineType(lt: Int): Int = if (lt in SXF_LINETYPE_NAMES) lt else 1
 
     /**
      * 用紙枠の矩形 [x0,y0,x1,y1] を探す。条件: 頂点4〜5点の閉じた折れ線で、全頂点が外接矩形の四隅にあり、
@@ -156,7 +196,7 @@ object DxfToSfc {
         now: LocalDateTime = LocalDateTime.now(),
     ): Result {
         val unmapped = sortedSetOf<String>()
-        fun std(layer: String): String = layerMap[layer] ?: layerMap[layer.uppercase()] ?: run {
+        fun std(layer: String): String = layerMap[layer] ?: layerMap[layer.uppercase()] ?: DenshiLayerMap.standardLayer(layer) ?: run {
             unmapped += layer
             DEFAULT_LAYER
         }
@@ -166,35 +206,46 @@ object DxfToSfc {
         val used = linkedSetOf("C-TTL", "C-TTL-FRAM") // 先頭固定。実際に使われなかったものは後で外す
 
         // 描画は「紙座標への写像 (s, ox, oy) とレイヤ番号表」が決まってから文字列化する
-        class Item(var layer: String, val x0: Double, val y0: Double, val x1: Double, val y1: Double, val kind: Int, val build: (idx: Int, wi: Int) -> String) { var width: Int = DenshiLayerMap.widthIndexFor(layer) }
+        class Item(
+            var layer: String, val x0: Double, val y0: Double, val x1: Double, val y1: Double, val kind: Int,
+            val colour: Int, val lineType: Int, widthOverride: Int, val build: (idx: Int, wi: Int) -> String,
+        ) {
+            /** 図形自身の線幅があればそれ、無ければレイヤごとの既定 */
+            var width: Int = if (widthOverride in 1..9) widthOverride else DenshiLayerMap.widthIndexFor(layer)
+        }
         val items = mutableListOf<Item>()
 
         for (l in src.lines) {
             val layer = std(l.layer); used += layer
-            items += Item(layer, min(l.x1, l.x2), min(l.y1, l.y2), max(l.x1, l.x2), max(l.y1, l.y2), 1) { idx, wi ->
-                "line_feature('$idx','${aciToSxf(l.color)}','1','$wi','${fmt(l.x1)}','${fmt(l.y1)}','${fmt(l.x2)}','${fmt(l.y2)}')"
+            val col = aciToSxf(l.color); val lt = sxfLineType(l.lineType)
+            items += Item(layer, min(l.x1, l.x2), min(l.y1, l.y2), max(l.x1, l.x2), max(l.y1, l.y2), 1, col, lt, l.lineWidth) { idx, wi ->
+                "line_feature('$idx','$col','$lt','$wi','${fmt(l.x1)}','${fmt(l.y1)}','${fmt(l.x2)}','${fmt(l.y2)}')"
             }
         }
         for (c in src.circles) {
             val layer = std(c.layer); used += layer
-            items += Item(layer, c.centerX - c.radius, c.centerY - c.radius, c.centerX + c.radius, c.centerY + c.radius, 0) { idx, wi ->
-                "circle_feature('$idx','${aciToSxf(c.color)}','1','$wi','${fmt(c.centerX)}','${fmt(c.centerY)}','${fmt(c.radius)}')"
+            val col = aciToSxf(c.color); val lt = sxfLineType(c.lineType)
+            items += Item(layer, c.centerX - c.radius, c.centerY - c.radius, c.centerX + c.radius, c.centerY + c.radius, 0, col, lt, c.lineWidth) { idx, wi ->
+                "circle_feature('$idx','$col','$lt','$wi','${fmt(c.centerX)}','${fmt(c.centerY)}','${fmt(c.radius)}')"
             }
         }
         for (a in src.arcs) {
             val layer = std(a.layer); used += layer
-            items += Item(layer, a.centerX - a.radius, a.centerY - a.radius, a.centerX + a.radius, a.centerY + a.radius, 0) { idx, wi ->
-                "arc_feature('$idx','${aciToSxf(a.color)}','1','$wi','${fmt(a.centerX)}','${fmt(a.centerY)}','${fmt(a.radius)}','1','${fmt(a.startAngle)}','${fmt(a.endAngle)}')"
+            val col = aciToSxf(a.color); val lt = sxfLineType(a.lineType)
+            // 向きの印: 0 = 反時計回り(始角→終角)、1 = 時計回り。CADWe'll の出力で確認(2026-11-03)
+            items += Item(layer, a.centerX - a.radius, a.centerY - a.radius, a.centerX + a.radius, a.centerY + a.radius, 0, col, lt, a.lineWidth) { idx, wi ->
+                "arc_feature('$idx','$col','$lt','$wi','${fmt(a.centerX)}','${fmt(a.centerY)}','${fmt(a.radius)}','0','${fmt(a.startAngle)}','${fmt(a.endAngle)}')"
             }
         }
         for (p in src.lwPolylines) {
             if (p.vertices.size < 2) { skipped.merge("polyline<2点", 1, Int::plus); continue }
             val layer = std(p.layer); used += layer
+            val col = aciToSxf(p.color); val lt = sxfLineType(p.lineType)
             val pts = if (p.isClosed) p.vertices + p.vertices.first() else p.vertices
-            items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices)) { idx, wi ->
+            items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices), col, lt, p.lineWidth) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
-                "polyline_feature('$idx','${aciToSxf(p.color)}','1','$wi','${pts.size}','($xs)','($ys)')"
+                "polyline_feature('$idx','$col','$lt','$wi','${pts.size}','($xs)','($ys)')"
             }
         }
         for (h in src.hatches) {
@@ -202,20 +253,22 @@ object DxfToSfc {
             if (h.vertices.size < 3) { skipped.merge("hatch<3点", 1, Int::plus); continue }
             val layer = std(h.layer); used += layer
             skipped.merge("hatch塗り(輪郭のみ出力)", 1, Int::plus)
+            val col = aciToSxf(h.color)
             val pts = h.vertices + h.vertices.first()
-            items += Item(layer, h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }, 0) { idx, wi ->
+            items += Item(layer, h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }, 0, col, 1, 0) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
-                "polyline_feature('$idx','${aciToSxf(h.color)}','1','$wi','${pts.size}','($xs)','($ys)')"
+                "polyline_feature('$idx','$col','1','$wi','${pts.size}','($xs)','($ys)')"
             }
         }
         for (t in src.texts) {
             if (t.text.isEmpty()) continue
             val layer = std(t.layer); used += layer
-            items += Item(layer, t.x, t.y, t.x, t.y, 0) { idx, wi ->
+            val col = aciToSxf(t.color)
+            items += Item(layer, t.x, t.y, t.x, t.y, 0, col, 1, 0) { idx, _ ->
                 val w = sjisByteLength(t.text) * t.height * (src.monospaceAdvance?.div(2.0) ?: 0.5)
                 val rot = if (t.rotation < 0) 360 + t.rotation else t.rotation
-                "text_string_feature('$idx','${aciToSxf(t.color)}','1',\\'${t.text}\\','${fmt(t.x)}','${fmt(t.y)}','${fmt(t.height)}','${fmt(w)}','0.00','${fmt(rot)}','0.00','${tenkey(t.alignH, t.alignV)}','1')"
+                "text_string_feature('$idx','$col','1',\\'${t.text}\\','${fmt(t.x)}','${fmt(t.y)}','${fmt(t.height)}','${fmt(w)}','0.00','${fmt(rot)}','0.00','${tenkey(t.alignH, t.alignV)}','1')"
             }
         }
 
@@ -301,11 +354,13 @@ object DxfToSfc {
         apnd("FILE_SCHEMA(('ASSOCIATIVE_DRAUGHTING'));")
         apnd("ENDSEC;")
         apnd("DATA;")
-        // 使う色は全て宣言する。宣言の無い色番号は CADWe'll が描かない(水色の線と文字が消えた実例 2026-11-03)。
-        // 番号は SXF の定義済み色番号 1..8 と対応: 黒 赤 緑 青 黄 マジェンタ シアン 白
-        for (name in SXF_COLOUR_NAMES) ent("pre_defined_colour_feature(\\'$name\\')")
-        ent("pre_defined_font_feature(\\'continuous\\')")
-        for (wd in listOf("0.130000", "0.250000", "0.500000", "1.400000")) ent("width_feature('$wd')")
+        // 使う色・線種・線幅は全て宣言する。宣言の無い色番号は CADWe'll が描かない(水色の線と文字が消えた実例 2026-11-03)。
+        // 番号は SXF の固定番号。宣言は名前/値の宣言で、順序は無関係(CADWe'll の出力も使用順)。
+        val usedColours = (kept.map { it.colour } + 8 + 2).toSortedSet()
+        for (c in usedColours) ent("pre_defined_colour_feature(\\'" + SXF_COLOUR_NAMES.getValue(c) + "\\')")
+        val usedLt = (kept.map { it.lineType } + 1).toSortedSet()
+        for (t in usedLt) ent("pre_defined_font_feature(\\'" + SXF_LINETYPE_NAMES.getValue(t) + "\\')")
+        for (wi in kept.map { it.width }.toSortedSet()) ent("width_feature('" + SXF_WIDTH_MM[wi - 1] + "')")
         ent("text_font_feature(\\'ＭＳ ゴシック\\')")
         for (it in kept) ent(it.build(layerIdx.getValue(it.layer), it.width))
         ent("sfig_org_feature(\\'ﾍﾞｰｽ\\','2')")

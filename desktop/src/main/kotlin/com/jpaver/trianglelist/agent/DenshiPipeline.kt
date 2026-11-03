@@ -2,7 +2,7 @@ package com.jpaver.trianglelist.agent
 
 import com.jpaver.trianglelist.dxf.DxfParseResult
 import com.jpaver.trianglelist.dxf.DxfParser
-import com.jpaver.trianglelist.dxf.TfvParser
+import com.jpaver.trianglelist.dxf.TfvDecoder
 import java.io.File
 import java.nio.charset.Charset
 
@@ -28,13 +28,25 @@ object DenshiPipeline {
         return Outcome(errors == 0, listOf(head) + findings.map { it.toString() })
     }
 
-    fun load(file: File): DxfParseResult? = when (file.extension.lowercase()) {
-        "tfv" -> TfvParser().parse(file)
+    /** tfv を読んだ時の補足(非表示で外した図形、表に無かったコード)。DXF では空 */
+    data class Loaded(val parse: DxfParseResult, val notes: List<String>)
+
+    fun load(file: File): DxfParseResult? = loadWithNotes(file)?.parse
+
+    fun loadWithNotes(file: File): Loaded? = when (file.extension.lowercase()) {
+        "tfv" -> {
+            // レイヤ名・表示/非表示・色・線種・線幅を tfv の実際の値で読む(朱書き編集用の TfvParser は推測が入るので使わない)
+            val r = TfvDecoder().decode(file)
+            val notes = mutableListOf<String>()
+            if (r.hidden.isNotEmpty()) notes += "hidden layers dropped: ${r.hidden}"
+            if (r.unknownCodes.isNotEmpty()) notes += "unknown tfv codes (add to TfvCodes): ${r.unknownCodes}"
+            Loaded(r.parse, notes)
+        }
         "dxf" -> {
             val bytes = file.readBytes()
             val text = runCatching { Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes)).toString() }
                 .getOrElse { String(bytes, Charset.forName("MS932")) }
-            DxfParser().parse(text)
+            Loaded(DxfParser().parse(text), emptyList())
         }
         else -> null
     }
@@ -48,8 +60,10 @@ object DenshiPipeline {
         if (!input.isFile) return Outcome(false, listOf("input not found: $inPath"))
         if (output.exists()) return Outcome(false, listOf("output exists (not overwritten): $outPath"))
         if (!output.name.lowercase().endsWith(".sfc")) return Outcome(false, listOf("output must be .sfc: $outPath"))
-        var parsed = load(input) ?: return Outcome(false, listOf("unsupported input (tfv/dxf only): ${input.extension}"))
+        val loaded = loadWithNotes(input) ?: return Outcome(false, listOf("unsupported input (tfv/dxf only): ${input.extension}"))
+        var parsed = loaded.parse
         val notes = mutableListOf<String>()
+        notes += loaded.notes
         if (fixFrame) {
             val fx = FrameMarginFix.apply(parsed)
             if (fx != null) {

@@ -32,6 +32,26 @@ class DxfToSfcTest {
         }
     }
 
+
+    // ---- 輪郭(外枠): 表現(4線/矩形5点/矩形6点) × 余白 の全組合せ ------------------------------------
+
+    private fun frameSource(marginMm: Double, repr: String): DxfParseResult {
+        val k = 500.0 // 1/500
+        val sw = 841.0 * k; val sh = 594.0 * k
+        val m = marginMm * k
+        val x0 = m; val y0 = m; val x1 = sw - m; val y1 = sh - m
+        val sheet = DxfLwPolyline(listOf(0.0 to 0.0, sw to 0.0, sw to sh, 0.0 to sh), true, 7, "0")
+        val inner = (0 until 30).map { i -> DxfLine(x0 + 5000.0 + i * 3000, y0 + 5000.0 + i * 2000, x0 + 6000.0 + i * 3000, y0 + 6000.0 + i * 2000, 7, "ROAD") }
+        val frame: Pair<List<DxfLine>, List<DxfLwPolyline>> = when (repr) {
+            "lines" -> listOf(
+                DxfLine(x0, y0, x1, y0, 7, "0"), DxfLine(x1, y0, x1, y1, 7, "0"), DxfLine(x1, y1, x0, y1, 7, "0"), DxfLine(x0, y1, x0, y0, 7, "0"),
+            ) to emptyList()
+            "rect4" -> emptyList<DxfLine>() to listOf(DxfLwPolyline(listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1), true, 7, "FRAME"))
+            else -> emptyList<DxfLine>() to listOf(DxfLwPolyline(listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1, x0 to y1, x0 to y0), false, 7, "FRAME"))
+        }
+        return DxfParseResult(lines = inner + frame.first, lwPolylines = listOf(sheet) + frame.second)
+    }
+
     @Test
     fun `基準どおりの枠・構造物・表題を持つ図面は検査に完全合格する`() {
         val base = frameSource(20.0, "rect4")
@@ -159,33 +179,14 @@ class DxfToSfcTest {
 
     @Test
     fun `図形が使う色番号は全て色定義で宣言されている(CADWell は未宣言の色を描かない)`() {
-        for (aci in listOf(1, 2, 3, 4, 5, 6, 7, 0, 255)) {
+        for (aci in listOf(1, 2, 3, 4, 5, 6, 7, 9, 0, 255)) {
             val src = DxfParseResult(lines = listOf(DxfLine(0.0, 0.0, 10.0, 10.0, aci, "ROAD")))
             val sfc = DxfToSfc.convert(src, "t", "t.sfc", now = fixed).sfc
-            val declared = Regex("""pre_defined_colour_feature\(\\'(\w+)\\'\)""").findAll(sfc).map { it.groupValues[1] }.toList()
-            assertEquals(DxfToSfc.SXF_COLOUR_NAMES, declared, "aci=$aci")
+            val declared = Regex("""pre_defined_colour_feature\(\\'(\w+)\\'\)""").findAll(sfc).map { it.groupValues[1] }.toSet()
             val used = Regex("""line_feature\('\d+','(\d+)'""").find(sfc)!!.groupValues[1].toInt()
-            assertTrue(used in 1..declared.size, "aci=$aci used=$used")
+            assertEquals(DxfToSfc.aciToSxf(aci), used, "aci=$aci")
+            assertTrue(DxfToSfc.SXF_COLOUR_NAMES.getValue(used) in declared, "aci=$aci used=$used declared=$declared")
         }
-    }
-
-    // ---- 輪郭(外枠): 表現(4線/矩形5点/矩形6点) × 余白 の全組合せ ------------------------------------
-
-    private fun frameSource(marginMm: Double, repr: String): DxfParseResult {
-        val k = 500.0 // 1/500
-        val sw = 841.0 * k; val sh = 594.0 * k
-        val m = marginMm * k
-        val x0 = m; val y0 = m; val x1 = sw - m; val y1 = sh - m
-        val sheet = DxfLwPolyline(listOf(0.0 to 0.0, sw to 0.0, sw to sh, 0.0 to sh), true, 7, "0")
-        val inner = (0 until 30).map { i -> DxfLine(x0 + 5000.0 + i * 3000, y0 + 5000.0 + i * 2000, x0 + 6000.0 + i * 3000, y0 + 6000.0 + i * 2000, 7, "ROAD") }
-        val frame: Pair<List<DxfLine>, List<DxfLwPolyline>> = when (repr) {
-            "lines" -> listOf(
-                DxfLine(x0, y0, x1, y0, 7, "0"), DxfLine(x1, y0, x1, y1, 7, "0"), DxfLine(x1, y1, x0, y1, 7, "0"), DxfLine(x0, y1, x0, y0, 7, "0"),
-            ) to emptyList()
-            "rect4" -> emptyList<DxfLine>() to listOf(DxfLwPolyline(listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1), true, 7, "FRAME"))
-            else -> emptyList<DxfLine>() to listOf(DxfLwPolyline(listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1, x0 to y1, x0 to y0), false, 7, "FRAME"))
-        }
-        return DxfParseResult(lines = inner + frame.first, lwPolylines = listOf(sheet) + frame.second)
     }
 
     @Test
@@ -211,6 +212,24 @@ class DxfToSfcTest {
         for ((src, std) in DenshiLayerMap.DEFAULT) {
             assertTrue(std.all { it.code in 0x21..0x7E }, "src=$src std=$std")
             assertTrue(form.matches(std), "src=$src std=$std")
+        }
+    }
+
+    @Test
+    fun `円弧の向きの印は 0=反時計回り 1=時計回り で 書き出しと読み込みが一致する`() {
+        for ((s0, e0) in listOf(0.0 to 90.0, 10.0 to 100.0, 270.0 to 30.0, 332.0 to 297.0)) {
+            val src = DxfParseResult(arcs = listOf(com.jpaver.trianglelist.dxf.DxfArc(0.0, 0.0, 300.0, s0, e0, 7, "ROAD")))
+            val sfc = DxfToSfc.convert(src, "t", "t.sfc", now = fixed).sfc
+            // 書き出し: 向きの印は 0 (反時計回り、始角→終角)
+            assertTrue(Regex("""arc_feature\('\d+','\d+','\d+','\d+','[^']*','[^']*','[^']*','0','""").containsMatchIn(sfc), "s=$s0 e=$e0")
+            val back = SfcParser().parse(sfc).arcs.single()
+            assertEquals(s0, back.startAngle, 1e-3, "s=$s0 e=$e0")
+            assertEquals(e0, back.endAngle, 1e-3, "s=$s0 e=$e0")
+            // 向きの印だけ 1(時計回り) に替えると、同じ弧を反時計回りで表した始終が入れ替わる
+            val cw = sfc.replace("','0','", "','1','")
+            val backCw = SfcParser().parse(cw).arcs.single()
+            assertEquals(e0, backCw.startAngle, 1e-3, "cw s=$s0 e=$e0")
+            assertEquals(s0, backCw.endAngle, 1e-3, "cw s=$s0 e=$e0")
         }
     }
 

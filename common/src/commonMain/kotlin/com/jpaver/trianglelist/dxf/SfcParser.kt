@@ -228,7 +228,7 @@ class SfcParser {
                     }
                 }
                 "arc_feature" -> {
-                    // 'layer','color','linetype','linewidth','x','y','r','direction(1=反時計 0=時計)','start','end'
+                    // 'layer','color','linetype','linewidth','x','y','r','direction(0=反時計 1=時計)','start','end'
                     if (args.size >= 10) {
                         val layer = args[0]
                         if (layer in hiddenLayers) return@forEach
@@ -236,7 +236,7 @@ class SfcParser {
                         val rawCx = args[4].toDoubleOrNull() ?: 0.0
                         val rawCy = args[5].toDoubleOrNull() ?: 0.0
                         val rawR = args[6].toDoubleOrNull() ?: 0.0
-                        val ccw = args[7] != "0"
+                        val ccw = args[7] == "0" // 向きの印: 0=反時計回り 1=時計回り (CADWe'll の SXF 出力と tfv の突き合わせで確認 2026-11-03)
                         val a1 = args[8].toDoubleOrNull() ?: 0.0
                         val a2 = args[9].toDoubleOrNull() ?: 0.0
                         val (cx, cy) = transformPoint(rawCx, rawCy)

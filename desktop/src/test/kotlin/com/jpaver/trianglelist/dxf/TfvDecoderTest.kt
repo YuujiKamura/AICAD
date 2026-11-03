@@ -1,0 +1,234 @@
+package com.jpaver.trianglelist.dxf
+
+import com.jpaver.trianglelist.agent.DenshiLayerMap
+import com.jpaver.trianglelist.agent.DenshiPipeline
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.Charset
+import java.util.zip.Deflater
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
+
+/** tfv の構造をテスト内で組み立てて、TfvDecoder の読み取りを全組合せで固定する。 */
+class TfvDecoderTest {
+
+    // ---- tfv の組み立て(実ファイルの構造に合わせる) ------------------------------------------------
+
+    private val ms932 = Charset.forName("MS932")
+
+    private fun le(n: Int, size: Int): ByteArray = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).also {
+        when (size) { 2 -> it.putShort(n.toShort()); 4 -> it.putInt(n); else -> error("size") }
+    }.array()
+
+    private fun dbl(vararg v: Double): ByteArray = ByteBuffer.allocate(8 * v.size).order(ByteOrder.LITTLE_ENDIAN).also { b -> v.forEach { b.putDouble(it) } }.array()
+
+    /** 図形レコード: 印(5) 長さ(4) 0f 長さ(4) | 種別(4) 層(2) 空(2) 色(4) 線種(2) 線幅(2) | 本体 */
+    private fun record(tval: Int, layerId: Int, colour: Int, lineType: Int, width: Int, data: ByteArray): ByteArray {
+        val body = le(tval, 4) + le(layerId, 2) + le(0, 2) + le(colour, 4) + le(lineType, 2) + le(width, 2) + data
+        return byteArrayOf(0x03, 0x00, 0x05, 0x00, 0x1E) + le(body.size, 4) + byteArrayOf(0x0F) + le(body.size, 4) + body
+    }
+
+    /** レイヤ表: `0f LL 00 00 00 名前 0a 05 14 旗` の並び(間に別の欄が入る) */
+    private fun layerTable(layers: List<Pair<String, Int>>): ByteArray {
+        val out = ByteArrayOutputStream()
+        for ((name, flag) in layers) {
+            val nb = name.toByteArray(ms932)
+            out.write(byteArrayOf(0x1E, 0x05, 0x00, 0x00, 0x00))
+            out.write(byteArrayOf(0x0F, nb.size.toByte(), 0x00, 0x00, 0x00)); out.write(nb)
+            out.write(byteArrayOf(0x0A, 0x05, 0x14, flag.toByte()))
+            out.write(byteArrayOf(0x0F, 0x04, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00))
+        }
+        return out.toByteArray()
+    }
+
+    private fun tfv(vararg streams: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write("TFAS".toByteArray()); out.write(ByteArray(12))
+        for (s in streams) {
+            val d = Deflater(); d.setInput(s); d.finish()
+            val buf = ByteArray(s.size + 64)
+            val n = d.deflate(buf); d.end()
+            out.write(buf, 0, n)
+            out.write(ByteArray(8))
+        }
+        return out.toByteArray()
+    }
+
+    private fun hLine(layer: Int, col: Int, lt: Int, w: Int, y: Double = 1000.0, x1: Double = 0.0, x2: Double = 5000.0) = record(24, layer, col, lt, w, dbl(y, x1, x2))
+    private fun vLine(layer: Int, col: Int, lt: Int, w: Int, x: Double = 1000.0, y1: Double = 0.0, y2: Double = 5000.0) = record(32, layer, col, lt, w, dbl(x, y1, y2))
+    private fun freeLine(layer: Int, col: Int, lt: Int, w: Int) = record(16, layer, col, lt, w, dbl(0.0, 0.0, 3000.0, 4000.0))
+    private fun circle(layer: Int, col: Int, lt: Int, w: Int) = record(64, layer, col, lt, w, dbl(2000.0, 2000.0, 500.0))
+    private fun arc(layer: Int, col: Int, lt: Int, w: Int) = record(48, layer, col, lt, w, dbl(0.0, 0.0, 1000.0, 1000.0, 0.0, 0.0, 1000.0))
+    private fun poly3(layer: Int, col: Int, lt: Int, w: Int) = record(56, layer, col, lt, w, le(3, 4) + le(0, 4) + dbl(0.0, 0.0, 100.0, 0.0, 100.0, 100.0))
+    private fun polyN(layer: Int, col: Int, lt: Int, w: Int, n: Int) =
+        record(80, layer, col, lt, w, le(n, 4) + le(0, 4) + dbl(*DoubleArray(2 * n) { (it * 10).toDouble() }))
+    private fun text(layer: Int, col: Int, lt: Int, w: Int, txt: String, align: Int, h: Double = 350.0) =
+        record(112, layer, col, lt, w, dbl(100.0, 200.0, 0.0, h, 1000.0, 0.0, 0.0) + ByteArray(6) + byteArrayOf(align.toByte()) +
+            "ＭＳ ゴシック".toByteArray(ms932) + byteArrayOf(0) + txt.toByteArray(ms932) + byteArrayOf(0))
+
+    private val baseLayers = listOf(
+        "通常" to 3, "ラスタ" to 3, "補助線" to 1, "通常" to 3, // 組み込みの3つ + 図面の「通常」(層番号 16)
+        "V-nasSTD" to 3, "D-TTL" to 3, "D-TTL-FRAM" to 3, "D-BGD" to 3, "D-BMK-SRVR" to 0, "D-STR-SLN1" to 3,
+    )
+    private fun id(name: String, nth: Int = 0) = 13 + baseLayers.withIndex().filter { it.value.first == name }[nth].index
+
+    private fun decode(vararg recs: ByteArray) = TfvDecoder().decode(tfv(layerTable(baseLayers), recs.fold(ByteArray(0)) { a, b -> a + b }))
+
+    // ---- レイヤ表 -------------------------------------------------------------------------------------
+
+    @Test
+    fun `レイヤ表は名前と旗を表の順に読み 層番号は13から振る`() {
+        val r = decode(hLine(id("D-BGD"), 1, 1, 7))
+        assertEquals(baseLayers.map { it.first }, r.layers.map { it.name })
+        assertEquals(baseLayers.indices.map { 13 + it }, r.layers.map { it.id })
+        assertEquals(baseLayers.map { it.second != 0 }, r.layers.map { it.visible })
+        assertEquals(16, r.layers.first { it.name == "通常" && it.id != 13 }.id) // 図面の「通常」は 16
+        assertEquals(id("D-BGD"), r.layers.first { it.name == "D-BGD" }.id)
+    }
+
+    @Test
+    fun `図形の層番号から実際のレイヤ名が付き 非表示レイヤの図形は外れて件数が返る`() {
+        val hidden = id("D-BMK-SRVR")
+        val recs = listOf(
+            hLine(id("D-BGD"), 1, 1, 7), vLine(id("D-TTL"), 1, 1, 7), freeLine(id("D-STR-SLN1"), 3, 1, 10),
+            hLine(hidden, 4, 1, 7), circle(hidden, 4, 1, 7), text(hidden, 4, 1, 7, "NO.1", 1),
+        )
+        val r = decode(*recs.toTypedArray())
+        assertEquals(setOf("D-BGD", "D-TTL", "D-STR-SLN1"), r.parse.lines.map { it.layer }.toSet())
+        assertEquals(3, r.parse.lines.size)
+        assertEquals(0, r.parse.circles.size)
+        assertEquals(0, r.parse.texts.size)
+        assertEquals(mapOf("D-BMK-SRVR" to 3), r.hidden)
+    }
+
+    // ---- 色・線種・線幅: 既知コードの全組合せ ------------------------------------------------------------
+
+    @Test
+    fun `線の色 線種 線幅は既知コードの全組合せで SXF の番号になる`() {
+        val colours = TfvCodes.COLOUR_TO_SXF
+        val lts = TfvCodes.LINETYPE_TO_SXF
+        val widths = TfvCodes.WIDTH_TO_SXF
+        val layer = id("D-BGD")
+        for (c in colours.keys) for (t in lts.keys) for (w in widths.keys) {
+            val kinds = mapOf<String, (Int, Int, Int, Int) -> ByteArray>("h" to ::hLine0, "v" to ::vLine0, "free" to ::freeLine, "circle" to ::circle, "arc" to ::arc)
+            for ((kind, mk) in kinds) {
+                val r = decode(mk(layer, c, t, w))
+                val tag = "kind=$kind colour=$c lt=$t width=$w"
+                val (aci, lt, wd) = when (kind) {
+                    "h", "v", "free" -> r.parse.lines.single().let { Triple(it.color, it.lineType, it.lineWidth) }
+                    "circle" -> r.parse.circles.single().let { Triple(it.color, it.lineType, it.lineWidth) }
+                    else -> r.parse.arcs.single().let { Triple(it.color, it.lineType, it.lineWidth) }
+                }
+                assertEquals(TfvCodes.sxfToAci(colours.getValue(c)), aci, tag)
+                assertEquals(lts.getValue(t), lt, tag)
+                assertEquals(widths.getValue(w), wd, tag)
+                assertTrue(r.unknownCodes.isEmpty(), tag)
+            }
+        }
+    }
+
+    private fun hLine0(l: Int, c: Int, t: Int, w: Int) = hLine(l, c, t, w)
+    private fun vLine0(l: Int, c: Int, t: Int, w: Int) = vLine(l, c, t, w)
+
+    @Test
+    fun `表に無いコードは既定に落ち 未知コードとして必ず返る`() {
+        val r = decode(hLine(id("D-BGD"), 0x63, 0x55, 0x77), text(id("D-BGD"), 1, 1, 7, "あ", 0x7F))
+        val l = r.parse.lines.single()
+        assertEquals(TfvCodes.sxfToAci(8), l.color)
+        assertEquals(1, l.lineType)
+        assertEquals(0, l.lineWidth) // 0 = 指定なし(レイヤの既定)
+        assertEquals(setOf(0x63), r.unknownCodes["colour"])
+        assertEquals(setOf(0x55), r.unknownCodes["linetype"])
+        assertEquals(setOf(0x77), r.unknownCodes["width"])
+        assertEquals(setOf(0x7F), r.unknownCodes["align"])
+    }
+
+    // ---- 図形の種類 ------------------------------------------------------------------------------------
+
+    @Test
+    fun `水平線 垂直線 独立線分 円 円弧 ポリライン 文字の座標が読める`() {
+        val L = id("D-BGD")
+        val r = decode(
+            hLine(L, 1, 1, 7, y = 1000.0, x1 = 10.0, x2 = 50.0), vLine(L, 1, 1, 7, x = 2000.0, y1 = 20.0, y2 = 60.0), freeLine(L, 1, 1, 7),
+            circle(L, 1, 1, 7), arc(L, 1, 1, 7), poly3(L, 1, 1, 7), polyN(L, 1, 1, 7, 5), text(L, 1, 1, 7, "測点", 2),
+        )
+        val p = r.parse
+        assertEquals(listOf(DxfLine(10.0, 1000.0, 50.0, 1000.0, 7, "D-BGD", 1, 1), DxfLine(2000.0, 20.0, 2000.0, 60.0, 7, "D-BGD", 1, 1)), p.lines.take(2))
+        assertEquals(3, p.lines.size)
+        assertEquals(1, p.circles.size); assertEquals(2000.0, p.circles[0].centerX); assertEquals(500.0, p.circles[0].radius)
+        assertEquals(1, p.arcs.size)
+        assertEquals(0.0, p.arcs[0].startAngle, 1e-9) // 始点(1000,0)→0度
+        assertEquals(90.0, p.arcs[0].endAngle, 1e-9)  // 終点(0,1000)→90度。始点→終点は反時計回り
+        assertEquals(listOf(3, 5), p.lwPolylines.map { it.vertices.size })
+        val t = p.texts.single()
+        assertEquals("測点", t.text); assertEquals(350.0, t.height); assertEquals(100.0, t.x); assertEquals(200.0, t.y)
+    }
+
+    @Test
+    fun `文字の配置フラグは既知の全値で配置になる`() {
+        for ((flag, ha) in TfvCodes.ALIGN) {
+            val t = decode(text(id("D-BGD"), 1, 1, 7, "字", flag)).parse.texts.single()
+            assertEquals(ha, t.alignH to t.alignV, "flag=$flag")
+        }
+    }
+
+    @Test
+    fun `tfv でないバイト列や空は空の結果`() {
+        assertTrue(TfvDecoder().decode(ByteArray(0)).parse.lines.isEmpty())
+        assertTrue(TfvDecoder().decode("PK\u0003\u0004zzzz".toByteArray()).parse.lines.isEmpty())
+    }
+
+    // ---- レイヤ名の対応(設計者提供の名前 → 基準) --------------------------------------------------------
+
+    @Test
+    fun `実図面のレイヤ名は基準のレイヤ名に整う`() {
+        val expect = mapOf(
+            "D-TTL" to "C-TTL", "D-TTL-FRAM" to "C-TTL-FRAM", "D-BGD" to "C-BGD", "S-BGD" to "C-BGD", "D-BMK-SRVR" to "C-BMK", "S-BMK" to "C-BMK",
+            "D-STR" to "C-STR", "D-STR-SLN1" to "C-STR", "C-COL-COL1-OL－上り線" to "C-STR", "C-COL-COL-下り線" to "C-STR", "舗装施工範囲" to "C-STR",
+            "C-COL-TXT1-測点等" to "C-BMK", "C-COL-TXT1-数量等－上り線" to "C-DOC", "C--COL-TXT1-下り線" to "C-DOC", "C-COL-TXT1－上り数量" to "C-DOC",
+            "V-nasSTD" to "C-BGD", "新規旗揚げ" to "C-DCR", "通常" to "C-DOC",
+        )
+        for ((src, std) in expect) assertEquals(std, DenshiLayerMap.standardLayer(src), src)
+        assertEquals(null, DenshiLayerMap.standardLayer("まったく知らない名前"))
+        // 変換が出す名前は全て半角英数・基準の形
+        val form = Regex("^[SDCM]-[A-Z]{3}(-[A-Z0-9]+)?$")
+        for (std in expect.values) assertTrue(form.matches(std), std)
+    }
+
+    // ---- 変換の通し(tfv → SFC → 検査) ---------------------------------------------------------------------
+
+    @Test
+    fun `tfv から変換した SFC は検査に通り 非表示レイヤは含まれない`() {
+        val L = id("D-BGD")
+        // 用紙枠(A判比率の矩形ポリライン) + 内枠(20mm = 10000 モデルmm) + 本体 + 非表示レイヤ
+        val sheet = record(80, id("通常", 1), 1, 1, 7, le(5, 4) + le(0, 4) + dbl(0.0, 0.0, 420500.0, 0.0, 420500.0, 297000.0, 0.0, 297000.0, 0.0, 0.0))
+        val frame = listOf(
+            hLine(id("D-TTL-FRAM"), 1, 1, 12, y = 10000.0, x1 = 10000.0, x2 = 410500.0), hLine(id("D-TTL-FRAM"), 1, 1, 12, y = 287000.0, x1 = 10000.0, x2 = 410500.0),
+            vLine(id("D-TTL-FRAM"), 1, 1, 12, x = 10000.0, y1 = 10000.0, y2 = 287000.0), vLine(id("D-TTL-FRAM"), 1, 1, 12, x = 410500.0, y1 = 10000.0, y2 = 287000.0),
+        )
+        val body = listOf(freeLine(id("D-STR-SLN1"), 3, 1, 10), circle(L, 15, 1, 7), text(L, 1, 1, 7, "平面図", 2), hLine(id("D-BMK-SRVR"), 4, 1, 7))
+        val bytes = tfv(layerTable(baseLayers), (listOf(sheet) + frame + body).fold(ByteArray(0)) { a, b -> a + b })
+        val dir = File(System.getProperty("java.io.tmpdir"), "tfvdec_${System.nanoTime()}").also { it.mkdirs() }
+        try {
+            val inp = File(dir, "t.tfv").also { it.writeBytes(bytes) }
+            val out = File(dir, "t.sfc")
+            val o = DenshiPipeline.convert(inp.path, out.path)
+            assertTrue(o.ok, o.lines.toString())
+            assertTrue(o.lines.any { it.startsWith("hidden layers dropped") && "D-BMK-SRVR=1" in it }, o.lines.toString())
+            val sfc = String(out.readBytes(), ms932)
+            val layers = Regex("layer_feature\\(\\\\+'([^']*?)\\\\+'").findAll(sfc).map { it.groupValues[1] }.toList()
+            assertTrue(layers.isNotEmpty() && layers.all { Regex("^[SDCM]-[A-Z]{3}(-[A-Z0-9]+)?$").matches(it) }, layers.toString())
+            assertTrue("C-BMK" !in layers, "非表示の D-BMK-SRVR は出力に入らない: $layers")
+            assertTrue(o.lines.last().contains("error=0 warn=0"), o.lines.toString())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun `実 tfv が無ければ何もしない`() {
+        assertNotNull(TfvDecoder())
+    }
+}
