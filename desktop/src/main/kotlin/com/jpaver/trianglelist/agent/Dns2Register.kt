@@ -174,6 +174,79 @@ object Dns2Register {
         return Result(docId, infoId, listOf("登録: $fileName 書類 $docId($infoName $infoId) 名前=$name フォルダ $fldId 並び $sort"))
     }
 
+    // ---- 登録済みの書類の編集(削除・名前・フォルダ・中身の差し替え) ----
+
+    private fun infoTable(docType: Int) = INFO_TABLE[docType] ?: DOC_TABLE[docType] ?: error("種類 $docType の情報の表が分からない")
+
+    private class Edit(dns2: File, docId: Int) {
+        val db = File(dns2, "DB"); val docsDir = File(dns2, "DOCS")
+        val t = HashMap<String, Dns2Table>()
+        fun tbl(n: String) = t.getOrPut(n) { Dns2Table.open(db, n) }
+        val doc = tbl("Docs").rows().firstOrNull { it.values["DocID"] == docId } ?: error("書類 $docId が無い")
+        val docType = doc.values["DocType"] as Int
+        val infoName = infoTable(docType)
+        val info = tbl(infoName).rows().single { it.values["InfoID"] == doc.values["InfoID"] }
+        val files = tbl("Files").rows().filter { it.values["DocID"] == docId }
+        fun save() = t.values.forEach { it.save() }
+    }
+
+    /** 書類を消す: Docs・Files・FileInfo・縮小画像・情報の表(図面は付属の表も)の行を削除済みにし、DOCS のファイルを消す。番号の最大値(IndexTbl)は戻さない(デキスパートと同じ) */
+    fun deleteDoc(dns2: File, docId: Int): List<String> {
+        val e = Edit(dns2, docId)
+        val infoId = e.info.values["InfoID"] as Int
+        for (f in e.files) {
+            e.tbl("FileInfo").rows().filter { it.values["InfoID"] == f.values["InfoID"] }.forEach { e.tbl("FileInfo").delete(it.recId) }
+            (f.values["ThumbID"] as Int?)?.takeIf { it > 0 }?.let { th -> e.tbl("Thumb").rows().filter { it.values["ThumbID"] == th }.forEach { e.tbl("Thumb").delete(it.recId) } }
+            e.tbl("Files").delete(f.recId)
+        }
+        if (e.infoName.startsWith("Draw")) for (sub in listOf("_CtrlPts", "_NewLayer", "_PlnCrdnt")) {
+            val st = e.tbl(e.infoName + sub); st.rows().filter { it.values["InfoID"] == infoId }.forEach { st.delete(it.recId) }
+        }
+        e.tbl(e.infoName).delete(e.info.recId)
+        e.tbl("Docs").delete(e.doc.recId)
+        e.save()
+        val names = e.files.map { it.values["FileName"] as String }
+        names.forEach { File(e.docsDir, it).delete() }
+        return listOf("削除: 書類 $docId ${names.joinToString()}")
+    }
+
+    /** 書類の名前を変える(情報の表の Name と FileInfo.Contents) */
+    fun renameDoc(dns2: File, docId: Int, name: String, now: LocalDateTime = LocalDateTime.now()): List<String> {
+        val e = Edit(dns2, docId)
+        val ts = Dns2Table.timestamp(now)
+        val blob = e.tbl(e.infoName).fields.first { it.name == "Name" }.type == 3
+        e.tbl(e.infoName).update(e.info.recId, mapOf("Name" to (if (blob) "$name\r\n" else name), "UpdateDate" to ts))
+        for (f in e.files) e.tbl("FileInfo").rows().filter { it.values["InfoID"] == f.values["InfoID"] }.forEach { e.tbl("FileInfo").update(it.recId, mapOf("Contents" to "$name\r\n")) }
+        e.tbl("Docs").update(e.doc.recId, mapOf("UpdateDate" to ts))
+        e.save()
+        return listOf("名前: 書類 $docId → $name")
+    }
+
+    /** 書類を同じ種類の別のフォルダへ移す(並びは移った先の最後) */
+    fun moveDoc(dns2: File, docId: Int, fldId: Int, now: LocalDateTime = LocalDateTime.now()): List<String> {
+        val e = Edit(dns2, docId)
+        val folder = e.tbl("Folders").rows().firstOrNull { it.values["FldID"] == fldId } ?: error("フォルダ $fldId が無い")
+        require(folder.values["DocType"] == e.docType) { "フォルダ $fldId は種類が違う(${folder.values["DocType"]} ≠ ${e.docType})" }
+        val sort = (e.tbl("Docs").rows().filter { it.values["FldID"] == fldId }.maxOfOrNull { it.values["SortOrder"] as Int? ?: 0 } ?: 0) + 1
+        e.tbl("Docs").update(e.doc.recId, mapOf("FldID" to fldId, "SortOrder" to sort, "UpdateDate" to Dns2Table.timestamp(now)))
+        e.save()
+        return listOf("移動: 書類 $docId → フォルダ $fldId 並び $sort")
+    }
+
+    /** 書類の中身を新しいファイルに差し替える(DOCS の名前はそのまま) */
+    fun replaceFile(dns2: File, docId: Int, file: File, sourcePath: String = file.absolutePath, now: LocalDateTime = LocalDateTime.now()): List<String> {
+        require(file.isFile) { "ファイルが無い: $file" }
+        val e = Edit(dns2, docId)
+        require(!e.infoName.startsWith("Draw")) { "図面は縮小画像も変わるので、消して登録し直す" }
+        val f = e.files.singleOrNull() ?: error("書類 $docId のファイルが 1 つではない")
+        val mtime = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(file.lastModified() / 1000 * 1000), ZoneId.systemDefault())
+        e.tbl("Files").update(f.recId, mapOf("SourceFileName" to sourcePath, "UpdateDate" to Dns2Table.timestamp(mtime)))
+        e.tbl("Docs").update(e.doc.recId, mapOf("UpdateDate" to Dns2Table.timestamp(now)))
+        e.save()
+        file.copyTo(File(e.docsDir, f.values["FileName"] as String), overwrite = true)
+        return listOf("差し替え: 書類 $docId ${f.values["FileName"]}")
+    }
+
     /** 登録済みの図面の項目(図面名・縮尺など、索引に入っていないもの)を書き換える */
     fun setInfo(dns2: File, docId: Int, changes: Map<String, String>, now: LocalDateTime = LocalDateTime.now()): List<String> {
         val db = File(dns2, "DB")

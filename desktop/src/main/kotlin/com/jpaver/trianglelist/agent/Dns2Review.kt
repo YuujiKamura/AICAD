@@ -25,16 +25,21 @@ object Dns2Review {
     data class PlanItem(val line: Int, val folder: String, val path: String, val name: String?)
     data class Folder(val fldId: Int, val docType: Int, val path: String)
 
-    enum class State(val label: String, val ok: Boolean) {
-        SAME("登録済み・元と同じ", true),
-        PENDING("未登録(予定)", true),
-        CHANGED("登録済み・元ファイルが後から変わった", false),
-        SOURCE_GONE("登録済み・元ファイルが無い", false),
-        WRONG_FOLDER("登録済み・予定と違うフォルダ", false),
-        NO_FILE("予定のファイルが無い", false),
-        NO_FOLDER("予定のフォルダが無い・特定できない", false),
-        DUPLICATE("予定表で同じファイル名が重なっている", false),
-        UNPLANNED("予定表に無い登録", false),
+    enum class Kind { OK, ACTION, ERROR }
+
+    /** 状態と、apply を掛けた時にすること(action)。ERROR が 1 件でもあれば apply は何も書かない */
+    enum class State(val label: String, val kind: Kind, val action: String = "") {
+        SAME("登録済み・元と同じ", Kind.OK),
+        PENDING("未登録", Kind.ACTION, "登録する"),
+        RENAME("登録済み・名前が予定と違う", Kind.ACTION, "名前を変える"),
+        CHANGED("登録済み・元ファイルが後から変わった", Kind.ACTION, "中身を差し替える"),
+        WRONG_FOLDER("登録済み・予定と違うフォルダ", Kind.ACTION, "予定のフォルダへ移す"),
+        UNPLANNED("予定表に無い登録", Kind.ACTION, "消す"),
+        SOURCE_GONE("登録済み・元ファイルが無い", Kind.ERROR),
+        NO_FILE("予定のファイルが無い", Kind.ERROR),
+        NO_FOLDER("予定のフォルダが無い・特定できない", Kind.ERROR),
+        DUPLICATE("予定表で同じファイル名が重なっている", Kind.ERROR);
+        val ok get() = kind != Kind.ERROR
     }
 
     data class Entry(
@@ -42,6 +47,7 @@ object Dns2Review {
         val file: File?,            // 中身を見せるファイル(登録済みは DOCS の実物、未登録は予定のファイル)
         val source: File?,          // 元ファイル(手元のドライブで)
         val state: State, val planLine: Int?, val docId: Int?, val dbThumb: ByteArray?,
+        val planFldId: Int? = null, // 予定表のフォルダ(移す先)
     )
 
     private val MS932: Charset = Charset.forName("MS932")
@@ -116,18 +122,20 @@ object Dns2Review {
                 val reg = regByName[key]?.firstOrNull()
                 val state = when {
                     key in dupNames -> State.DUPLICATE
-                    reg != null && folder != null && reg.fld != folder.fldId -> State.WRONG_FOLDER
-                    reg != null && !file.isFile -> State.SOURCE_GONE
-                    reg != null -> if (sameBytes(File(docsDir, reg.fileName), file)) State.SAME else State.CHANGED
                     folder == null -> State.NO_FOLDER
+                    reg != null && reg.fld != folder.fldId -> State.WRONG_FOLDER
+                    reg != null && !file.isFile -> State.SOURCE_GONE
+                    reg != null && !sameBytes(File(docsDir, reg.fileName), file) -> State.CHANGED
+                    reg != null && p.name != null && p.name != infoNames[reg.docId] -> State.RENAME
+                    reg != null -> State.SAME
                     !file.isFile -> State.NO_FILE
                     else -> State.PENDING
                 }
                 val f = reg?.let { folderById[it.fld] } ?: folder
                 out += Entry(f?.path ?: p.folder, f?.fldId, f?.docType,
-                    reg?.let { infoNames[it.docId] }?.takeIf { it.isNotEmpty() } ?: p.name ?: Dns2Register.docName(file.nameWithoutExtension),
+                    p.name ?: reg?.let { infoNames[it.docId] }?.takeIf { it.isNotEmpty() } ?: Dns2Register.docName(file.nameWithoutExtension),
                     docsName(file), reg?.let { File(docsDir, it.fileName) } ?: file.takeIf { it.isFile }, file,
-                    state, p.line, reg?.docId, reg?.thumbId?.let { thumbs[it] })
+                    state, p.line, reg?.docId, reg?.thumbId?.let { thumbs[it] }, folder?.fldId)
             }
         }
         for (r in regs) {
@@ -147,22 +155,31 @@ object Dns2Review {
         return out.sortedWith(compareBy({ e -> e.fldId?.let { order.indexOf(it) } ?: 999 }, { it.planLine ?: Int.MAX_VALUE }, { it.docId ?: 0 }))
     }
 
-    /** 予定表の「未登録」を登録する。食い違いが 1 件でもあれば何も書かない。戻り値 = 報告の行 */
+    /**
+     * 予定表どおりに DB を揃える: 未登録は登録、名前違いは名前を変え、元が変わったものは差し替え、フォルダ違いは移し、予定表に無い登録は消す。
+     * ERROR が 1 件でもあれば何も書かない。1 回で揃わない組み合わせ(移して差し替え 等)があるので、揃うまで最大 4 回回す。戻り値 = 報告の行
+     */
     fun apply(dns2: File, planFile: File, localDrive: String?, sourceDrive: String?, now: LocalDateTime = LocalDateTime.now()): List<String> {
         val plan = parsePlan(planFile.readText())
-        val es = entries(dns2, plan, planFile.parentFile, localDrive)
-        val bad = es.filter { !it.state.ok }
-        require(bad.isEmpty()) { "予定表と DB が食い違うので書かない:\n" + bad.joinToString("\n") { "  ${it.planLine?.let { l -> "${l} 行目 " } ?: ""}${it.docsName}: ${it.state.label}" } }
-        val pending = es.filter { it.state == State.PENDING }
-        pending.firstOrNull { it.docType == 6 || it.docType == 2 }?.let { error("${it.docsName}: 図面は --dns2-register で登録する(図面名・縮尺が要る)") }
         val out = mutableListOf<String>()
-        for (e in pending) {
-            val f = e.source!!.absoluteFile
-            val src = f.path.replace('/', '\\').let { s -> if (sourceDrive != null && s.length > 1 && s[1] == ':') sourceDrive + s.substring(2) else s }
-            out += Dns2Register.registerDoc(dns2, e.fldId!!, f, e.name, src, now).lines
+        repeat(4) {
+            val es = entries(dns2, plan, planFile.parentFile, localDrive)
+            val bad = es.filter { !it.state.ok }
+            require(bad.isEmpty()) { "予定表と DB が食い違うので書かない:\n" + bad.joinToString("\n") { "  ${it.planLine?.let { l -> "${l} 行目 " } ?: ""}${it.docsName}: ${it.state.label}" } }
+            val todo = es.filter { it.state.kind == Kind.ACTION }
+            if (todo.isEmpty()) { if (out.isEmpty()) out += "揃っている(予定表 ${plan.size} 件)"; return out }
+            todo.firstOrNull { it.state == State.PENDING && (it.docType == 6 || it.docType == 2) }?.let { error("${it.docsName}: 未登録の図面は --dns2-register で登録する(図面名・縮尺が要る)") }
+            fun src(f: File) = f.absoluteFile.path.replace('/', '\\').let { s -> if (sourceDrive != null && s.length > 1 && s[1] == ':') sourceDrive + s.substring(2) else s }
+            for (e in todo) out += when (e.state) {
+                State.PENDING -> Dns2Register.registerDoc(dns2, e.fldId!!, e.source!!.absoluteFile, e.name, src(e.source), now).lines
+                State.RENAME -> Dns2Register.renameDoc(dns2, e.docId!!, e.name, now)
+                State.CHANGED -> Dns2Register.replaceFile(dns2, e.docId!!, e.source!!.absoluteFile, src(e.source), now)
+                State.WRONG_FOLDER -> Dns2Register.moveDoc(dns2, e.docId!!, e.planFldId!!, now)
+                State.UNPLANNED -> Dns2Register.deleteDoc(dns2, e.docId!!)
+                else -> emptyList()
+            }
         }
-        if (pending.isEmpty()) out += "未登録は無い(予定表 ${plan.size} 件はすべて登録済み)"
-        return out
+        error("4 回回しても揃わない(形式の読み違いの疑い)")
     }
 
     // ---- HTML ----
@@ -190,9 +207,9 @@ object Dns2Review {
         sb.append("<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"utf-8\"><title>").append(esc(title)).append("</title><style>")
         sb.append("body{font-family:'Yu Gothic UI','Meiryo',sans-serif;margin:16px;color:#222}h1{font-size:20px}h2{font-size:16px;margin:20px 0 6px;border-bottom:2px solid #888}")
         sb.append("table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:4px 6px;vertical-align:top;font-size:13px}th{background:#eee;text-align:left}")
-        sb.append(".ok{background:#e7f5e7}.pend{background:#eef3fb}.ng{background:#fde8e8;font-weight:bold}img{border:1px solid #999;max-width:180px;max-height:130px}.path{color:#666;font-size:11px;word-break:break-all}")
+        sb.append(".ok{background:#e7f5e7}.pend{background:#fff6d6}.ng{background:#fde8e8;font-weight:bold}img{border:1px solid #999;max-width:180px;max-height:130px}.path{color:#666;font-size:11px;word-break:break-all}")
         sb.append(".sum span{display:inline-block;margin-right:14px}</style></head><body>")
-        sb.append("<h1>").append(esc(title)).append("</h1><p>作成 ").append(generatedAt.format(fmt)).append("。縮小画像を押すと実物が開く。登録済みの縮小画像は DNS2/DOCS の実物から作っている。</p>")
+        sb.append("<h1>").append(esc(title)).append("</h1><p>作成 ").append(generatedAt.format(fmt)).append("。縮小画像を押すと実物が開く。登録済みの縮小画像は DNS2/DOCS の実物から作っている。緑=予定表どおり、黄=反映(--dns2-apply)で直る、赤=予定表か元ファイルを直すまで反映できない。</p>")
         sb.append("<p class=\"sum\">")
         entries.groupingBy { it.state }.eachCount().toSortedMap().forEach { (s, n) -> sb.append("<span class=\"").append(cls(s)).append("\">").append(esc(s.label)).append(" ").append(n).append(" 件</span>") }
         sb.append("</p>")
@@ -216,6 +233,7 @@ object Dns2Review {
             sb.append("</td><td>").append(esc(e.name))
             if (pages > 1) sb.append("<br><span class=\"path\">").append(pages).append(" ページ</span>")
             sb.append("</td><td>").append(esc(e.state.label))
+            if (e.state.action.isNotEmpty()) sb.append("<br><b>→ 反映すると: ").append(esc(e.state.action)).append("</b>")
             e.planLine?.let { sb.append("<br><span class=\"path\">予定表 ").append(it).append(" 行目</span>") }
             e.docId?.let { sb.append("<br><span class=\"path\">書類番号 ").append(it).append("</span>") }
             sb.append("</td><td>").append(esc(e.docsName))
@@ -227,5 +245,5 @@ object Dns2Review {
         return sb.toString()
     }
 
-    private fun cls(s: State) = when { !s.ok -> "ng"; s == State.PENDING -> "pend"; else -> "ok" }
+    private fun cls(s: State) = when (s.kind) { Kind.ERROR -> "ng"; Kind.ACTION -> "pend"; Kind.OK -> "ok" }
 }

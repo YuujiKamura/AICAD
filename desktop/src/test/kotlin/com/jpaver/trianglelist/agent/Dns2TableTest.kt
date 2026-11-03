@@ -136,21 +136,91 @@ class Dns2TableTest {
         } finally { db.deleteRecursively() }
     }
 
+    /** 索引を独立に組み直した期待値と照合する(行の値から) */
+    private fun assertIndexes(r: Dns2Table, alive: List<Dns2Table.Row>, deleted: List<Dns2Table.Row>) {
+        val ix = r.indexes().associateBy { it.name }
+        fun check(name: String, rows: List<Dns2Table.Row>, keyOf: (Dns2Table.Row) -> ByteArray) {
+            val exp = rows.map { keyOf(it) to it.pos }.sortedWith { a, b -> cmp(a.first, b.first) }
+            val got = r.indexEntries(ix.getValue(name))
+            assertEquals(exp.map { it.second }, got.map { it.second }, name)
+            exp.zip(got).forEach { (a, b) -> assertContentEquals(a.first, b.first, name) }
+        }
+        check("", alive) { intKey(it.values["Id"] as Int) }
+        check("ByGrp", alive) { intKey(it.values["Grp"] as Int?) + beFlip(it.recId) }
+        check("ByName", alive) { strKey(it.values["Name"] as String?, 11) }
+        check("Sys Deleted", alive + deleted) { byteArrayOf(if (it.deleted) 1 else 0) + beFlip(it.recId) }
+        assertEquals(alive.size, r.header()["IDX有効行数"])
+    }
+
+    /** 軸: 書き換える項目(索引の主・副・重複不可の文字列・長い値・ふつう) × 値(別の値・空)。書き換え後に索引を独立に組み直して照合 */
     @Test
-    fun `書き換えは索引に無い項目だけ 索引の項目と長い値と無い行は止める`() {
+    fun `書き換えは索引の項目も長い値もでき 索引が組み直される`() {
+        val changes = listOf<Pair<String, Any?>>("Id" to 50, "Grp" to 9, "Grp" to null, "Name" to "新しい名", "Name" to null,
+            "Memo" to ByteArray(600) { 3 }, "Memo" to null, "At" to 2.5, "Flag" to true, "Small" to null)
+        for ((k, v) in changes) {
+            val db = tmp()
+            try {
+                emptyTable(db, "T", fields, indexes)
+                val t = Dns2Table.open(db, "T")
+                (1..4).forEach { t.insert(mapOf("Id" to it, "Grp" to it % 2, "Name" to "n$it", "Memo" to "m$it", "At" to 1.0)) }
+                t.update(3, mapOf(k to v)); t.save()
+                val r = Dns2Table.open(db, "T")
+                val rows = r.rows()
+                val got = rows.single { it.recId == 3 }.values[k]
+                when (v) { is ByteArray -> assertContentEquals(v, got as ByteArray); true -> assertEquals(1, got); else -> assertEquals(v, got, "$k") }
+                assertEquals(listOf("m1", "m2", "m4"), rows.filter { it.recId != 3 }.map { String(it.values["Memo"] as ByteArray, Dns2Table.MS932) }, "$k 他の行の長い値は変わらない")
+                assertIndexes(r, rows, emptyList())
+            } finally { db.deleteRecursively() }
+        }
+    }
+
+    @Test
+    fun `書き換えで重複不可のキーがぶつかる時と 無い項目 無い行は止める`() {
         val db = tmp()
         try {
             emptyTable(db, "T", fields, indexes)
             val t = Dns2Table.open(db, "T")
-            val row = t.insert(mapOf("Id" to 5, "Grp" to 1, "Name" to "n", "At" to 1.0))
-            t.update(row.recId, mapOf("At" to 2.5, "Flag" to true, "Small" to null))
-            for (bad in listOf(mapOf("Id" to 6), mapOf("Grp" to 2), mapOf("Name" to "m"), mapOf("Memo" to "x"), mapOf("Nope" to 1)))
-                assertFailsWith<Exception>(bad.toString()) { t.update(row.recId, bad) }
-            assertFailsWith<IllegalStateException> { t.update(99, mapOf("At" to 1.0)) }
-            t.save()
-            val v = Dns2Table.open(db, "T").rows().single().values
-            assertEquals(2.5, v["At"]); assertEquals(1, v["Flag"]); assertNull(v["Small"]); assertEquals("n", v["Name"])
+            t.insert(mapOf("Id" to 1, "Name" to "a")); t.insert(mapOf("Id" to 2, "Name" to "b")); t.save()
+            val before = listOf("DAT", "IDX", "BLB").map { File(db, "T.$it").readBytes() }
+            val u = Dns2Table.open(db, "T")
+            for (bad in listOf(mapOf("Id" to 1), mapOf("Name" to "a"), mapOf("Name" to "a", "Memo" to "長い値"), mapOf("Nope" to 1)))
+                assertFailsWith<Exception>(bad.toString()) { u.update(2, bad) }
+            assertFailsWith<IllegalStateException> { u.update(99, mapOf("At" to 1.0)) }
+            u.save()
+            listOf("DAT", "IDX", "BLB").forEachIndexed { i, e -> assertContentEquals(before[i], File(db, "T.$e").readBytes(), e) }
         } finally { db.deleteRecursively() }
+    }
+
+    /** 軸: 消す行の組み合わせ(6 行の部分集合すべて、順番は昇順と逆順)。空き行の鎖・索引・長い値・行数を照合 */
+    @Test
+    fun `行を消すと デキスパートと同じ削除済みの形になる`() {
+        val n = 6
+        for (mask in 1 until (1 shl n)) for (reverse in listOf(false, true)) {
+            val del = (1..n).filter { mask and (1 shl (it - 1)) != 0 }.let { if (reverse) it.reversed() else it }
+            val db = tmp()
+            try {
+                emptyTable(db, "T", fields, indexes)
+                val t = Dns2Table.open(db, "T")
+                (1..n).forEach { t.insert(mapOf("Id" to it * 10, "Grp" to it % 3, "Name" to "n$it", "Memo" to "m$it", "At" to it.toDouble())) }
+                t.save()
+                val u = Dns2Table.open(db, "T")
+                del.forEach { u.delete(it) }
+                u.save()
+                val r = Dns2Table.open(db, "T")
+                val all = r.rows(includeDeleted = true)
+                assertEquals(n, all.size, "物理行数は変わらない")
+                val label = "消す $del"
+                assertEquals((1..n).filter { it !in del }, r.rows().map { it.recId }, label)
+                // 空き行の鎖: 見出し +0x09 = 最後に消した行、各行 +1 = その前に消した行、最初に消した行は 0
+                val dat = File(db, "T.DAT").readBytes()
+                assertEquals(del.last(), Dns2Table.i32(dat, 0x09), label)
+                val links = all.filter { it.deleted }.associate { it.recId to it.pos }
+                del.forEachIndexed { i, rec -> assertEquals(if (i == 0) 0 else del[i - 1], links[rec], "$label 行 $rec の次") }
+                all.filter { it.deleted }.forEach { assertNull(it.values["Memo"], label); assertEquals(it.recId * 10, it.values["Id"], "$label 長い値以外は残る") }
+                // 消した行の位置(+1)は鎖なので、索引の照合は物理位置 = 行番号で
+                assertIndexes(r, r.rows(), all.filter { it.deleted }.map { it.copy(pos = it.recId) })
+            } finally { db.deleteRecursively() }
+        }
     }
 
     @Test

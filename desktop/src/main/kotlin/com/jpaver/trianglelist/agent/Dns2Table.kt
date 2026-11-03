@@ -183,16 +183,47 @@ class Dns2Table private constructor(val name: String, private val datFile: File,
         return readRow(pos - 1)
     }
 
-    /** 有効な行の、索引に入っていない項目を書き換える(長い値は書き換えない) */
+    private fun aliveRow(recId: Int) = (0 until physicalRows).firstOrNull { val r = rowAt(it); i32(dat, r + 5) == recId && dat[r].toInt() == 0 } ?: error("$name: 行 $recId が無い")
+
+    /** 行の今の中身(相対位置 0 から)。索引のキーを作るのに使う */
+    private fun rowBytes(n: Int) = dat.copyOfRange(rowAt(n), rowAt(n) + rowSize)
+
+    /**
+     * 有効な行の項目を書き換える。索引の項目(フォルダ・並び等)も、長い値(名前等)も書ける。
+     * 長い値は新しい区画に書き、古い区画は使わないまま残す。重複不可の索引にぶつかる時は書かずに止める。
+     */
     fun update(recId: Int, changes: Map<String, Any?>) {
-        val n = (0 until physicalRows).firstOrNull { val r = rowAt(it); i32(dat, r + 5) == recId && dat[r].toInt() == 0 } ?: error("$name: 行 $recId が無い")
-        val indexed = indexes().flatMap { it.fieldNos }.map { fields[it - 1].name }.toSet()
-        for ((k, v) in changes) {
-            val f = fields.firstOrNull { it.name == k } ?: error("$name: 無い項目 $k")
-            require(k !in indexed) { "$name: 索引の項目 $k は書き換えない" }
-            require(f.type != 3) { "$name: 長い値 $k は書き換えない" }
-            encodeField(dat, rowAt(n), f, v)
-        }
+        val n = aliveRow(recId)
+        for (k in changes.keys) require(fields.any { it.name == k }) { "$name: 無い項目 $k" }
+        val before = rowBytes(n)
+        val after = before.copyOf()
+        // 長い値以外を先に組み立てて索引を確かめ、長い値(BLB に足す)は確かめた後に書く
+        for ((k, v) in changes) { val f = fields.first { it.name == k }; if (f.type != 3) encodeField(after, 0, f, v) }
+        val ixs = indexes().filter { it.slot != SLOT_DELETED }
+        val moves = ixs.map { ix -> Triple(ix, keyOf(ix, before, recId), keyOf(ix, after, recId)) }.filter { !it.second.contentEquals(it.third) }
+        for ((ix, _, nk) in moves) if (ix.unique && indexEntries(ix).any { it.first.contentEquals(nk) }) error("$name: 索引 ${ix.name.ifEmpty { "主キー" }} に同じキーがある")
+        for ((k, v) in changes) { val f = fields.first { it.name == k }; if (f.type == 3) encodeField(after, 0, f, v) }
+        after.copyInto(dat, rowAt(n))
+        for ((ix, ok, nk) in moves) { removeEntry(ix, ok, n + 1); insertEntry(ix, nk, n + 1) }
+        dirty = true
+    }
+
+    /**
+     * 行を消す(デキスパートの削除と同じ形。DSS014 の削除済みの行で確認):
+     * 先頭 1 バイト=1、+1 に空き行の鎖の次(DAT 見出し +0x09 が鎖の先頭)、長い値は空に、索引から外し、Sys Deleted のキーを [1]+行番号に。
+     * 古い長い値の区画は使わないまま残す。
+     */
+    fun delete(recId: Int) {
+        val n = aliveRow(recId)
+        val r = rowAt(n)
+        val keys = indexes().map { ix -> ix to keyOf(ix, rowBytes(n), recId) }
+        for ((ix, key) in keys) removeEntry(ix, key, n + 1)
+        for (f in fields) if (f.type == 3) java.util.Arrays.fill(dat, r + f.off, r + f.off + 1 + f.size, 0)
+        dat[r] = 1
+        put32(dat, r + 1, i32(dat, 0x09))
+        put32(dat, 0x09, n + 1)
+        indexes().firstOrNull { it.slot == SLOT_DELETED }?.let { insertEntry(it, keyOf(it, rowBytes(n), recId), n + 1) }
+        if (idx.isNotEmpty()) put32(idx, 0xF86, i32(idx, 0xF86) - 1)
         dirty = true
     }
 
@@ -257,7 +288,7 @@ class Dns2Table private constructor(val name: String, private val datFile: File,
     private fun keyOf(ix: Index, row: ByteArray, recId: Int): ByteArray {
         val out = java.io.ByteArrayOutputStream()
         if (ix.slot == SLOT_DELETED) {
-            out.write(0)
+            out.write(row[0].toInt())
         } else for (no in ix.fieldNos) {
             val f = fields[no - 1]
             val has = row[f.off].toInt() != 0
@@ -308,6 +339,18 @@ class Dns2Table private constructor(val name: String, private val datFile: File,
         key.copyInto(idx, from)
         put32(idx, from + ix.keyLen, pos)
         le(idx, p + 1, 2).putShort((n + 1).toShort())
+    }
+
+    private fun removeEntry(ix: Index, key: ByteArray, pos: Int) {
+        val p = leaf(ix)
+        val es = ix.keyLen + 4
+        val n = u16(idx, p + 1)
+        val at = (0 until n).firstOrNull { k -> val o = p + 0x0D + k * es; compare(key, idx, o) == 0 && i32(idx, o + ix.keyLen) == pos }
+            ?: error("$name: 索引 ${ix.name.ifEmpty { "主キー" }} に行 $pos のキーが無い(形式の読み違い)")
+        val from = p + 0x0D + at * es
+        System.arraycopy(idx, from + es, idx, from, (n - at - 1) * es)
+        java.util.Arrays.fill(idx, p + 0x0D + (n - 1) * es, p + 0x0D + n * es, 0)
+        le(idx, p + 1, 2).putShort((n - 1).toShort())
     }
 
     private fun compare(a: ByteArray, b: ByteArray, o: Int): Int {

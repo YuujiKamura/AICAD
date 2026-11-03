@@ -53,17 +53,17 @@ class Dns2ReviewTest {
         val (dns2, proj, plan) = setup()
         try {
             // 先に登録しておくもの: same(そのまま) changed(後で元を書き換え) gone(後で元を消す) moved(予定表では別フォルダ) extra(予定表に載せない)
-            for (n in listOf("same", "changed", "gone", "moved", "extra")) Dns2Register.registerDoc(dns2, 104, pdf(proj, "r/$n.pdf"), now = now)
+            for (n in listOf("same", "changed", "gone", "moved", "extra", "renamed")) Dns2Register.registerDoc(dns2, 104, pdf(proj, "r/$n.pdf"), now = now)
             File(proj, "r/changed.pdf").writeText("%PDF-1.4 書き換えた")
             File(proj, "r/gone.pdf").delete()
             pdf(proj, "n/pending.pdf"); pdf(proj, "n/dup.pdf"); pdf(proj, "m/dup.pdf"); pdf(proj, "n/nofolder.pdf")
-            plan.writeText(listOf("(104)\tr/same.pdf", "(104)\tr/changed.pdf", "(104)\tr/gone.pdf", "(113)\tr/moved.pdf",
+            plan.writeText(listOf("(104)\tr/same.pdf", "(104)\tr/renamed.pdf\t新しい名前", "(104)\tr/changed.pdf", "(104)\tr/gone.pdf", "(113)\tr/moved.pdf",
                 "(123)\tn/pending.pdf", "(104)\tn/missing.pdf", "無いフォルダ\tn/nofolder.pdf", "(104)\tn/dup.pdf", "(147)\tm/dup.pdf").joinToString("\n"))
-            assertEquals(mapOf("same.PDF" to State.SAME, "changed.PDF" to State.CHANGED, "gone.PDF" to State.SOURCE_GONE, "moved.PDF" to State.WRONG_FOLDER,
+            assertEquals(mapOf("same.PDF" to State.SAME, "renamed.PDF" to State.RENAME, "changed.PDF" to State.CHANGED, "gone.PDF" to State.SOURCE_GONE, "moved.PDF" to State.WRONG_FOLDER,
                 "pending.PDF" to State.PENDING, "missing.PDF" to State.NO_FILE, "nofolder.PDF" to State.NO_FOLDER, "dup.PDF" to State.DUPLICATE,
                 "extra.PDF" to State.UNPLANNED, "C0PL001Z.SFC" to State.UNPLANNED), states(dns2, plan, proj))
             val pend = Dns2Review.entries(dns2, Dns2Review.parsePlan(plan.readText()), proj, null).single { it.state == State.PENDING }
-            assertEquals(listOf(123, 5, "pending", 5), listOf(pend.fldId, pend.docType, pend.name, pend.planLine))
+            assertEquals(listOf(123, 5, "pending", 6), listOf(pend.fldId, pend.docType, pend.name, pend.planLine))
         } finally { dns2.deleteRecursively(); proj.deleteRecursively() }
     }
 
@@ -85,41 +85,73 @@ class Dns2ReviewTest {
         } finally { dns2.deleteRecursively(); proj.deleteRecursively() }
     }
 
+    private fun snap(dns2: File) = dns2.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dns2).path to it.readBytes().toList() }
+
     @Test
-    fun `apply は未登録だけを入れ 食い違いがあれば何も書かない`() {
+    fun `apply は食い違い(赤)が 1 件でもあれば何も書かない`() {
         val (dns2, proj, plan) = setup()
         try {
-            val snapshot = { dns2.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dns2).path to it.readBytes().toList() } }
-            pdf(proj, "a.pdf"); pdf(proj, "b.pdf")
-            // 食い違い(ファイルが無い)があると何も書かない
-            plan.writeText("(104)\ta.pdf\n(147)\tb.pdf\n(104)\tnone.pdf\n")
-            val before = snapshot()
-            val e = assertFailsWith<IllegalArgumentException> { Dns2Review.apply(dns2, plan, null, "G:", now) }
-            assertTrue(e.message!!.contains("3 行目 none.PDF"), e.message)
-            assertEquals(before, snapshot())
-            // 予定表に無い登録(手本の完成図)も食い違い
-            plan.writeText("(104)\ta.pdf\t照査の資料\n(147)\tb.pdf\n")
-            assertFailsWith<IllegalArgumentException> { Dns2Review.apply(dns2, plan, null, "G:", now) }
-            assertEquals(before, snapshot())
-            // 完成図も載せれば通る。未登録の 2 件だけ入る
-            File(dns2, "DOCS/C0PL001Z.SFC").writeText("sfc"); pdf(proj, "C0PL001Z.SFC", "x").writeText("sfc")
-            plan.writeText("(145)\tC0PL001Z.SFC\n(104)\ta.pdf\t照査の資料\n(147)\tb.pdf\n")
+            pdf(proj, "a.pdf"); File(dns2, "DOCS/C0PL001Z.SFC").writeText("sfc"); File(proj, "C0PL001Z.SFC").writeText("sfc")
+            val before = snap(dns2)
+            val T = "\t"; val N = "\n"
+            for ((label, text) in listOf(
+                "ファイルが無い" to "(145)${T}C0PL001Z.SFC$N(104)${T}a.pdf$N(104)${T}none.pdf$N",
+                "フォルダが無い" to "(145)${T}C0PL001Z.SFC${N}無い${T}a.pdf$N",
+                "重なり" to "(145)${T}C0PL001Z.SFC$N(104)${T}a.pdf$N(147)${T}a.pdf$N",
+                "未登録の図面" to "(145)${T}C0PL001Z.SFC$N(145)${T}C0PL004Z.SFC$N")) {
+                if (label == "未登録の図面") File(proj, "C0PL004Z.SFC").writeText("sfc4")
+                plan.writeText(text)
+                assertFailsWith<Exception>(label) { Dns2Review.apply(dns2, plan, null, "G:", now) }
+                assertEquals(before, snap(dns2), label)
+            }
+        } finally { dns2.deleteRecursively(); proj.deleteRecursively() }
+    }
+
+    /** 反映で直る黄の状態(登録・名前・差し替え・移動・削除)を全部まとめて 1 回で揃え、2 回目は何もしない */
+    @Test
+    fun `apply は予定表どおりに 登録 名前 差し替え 移動 削除 をして揃える`() {
+        val (dns2, proj, plan) = setup()
+        try {
+            val db = File(dns2, "DB")
+            File(dns2, "DOCS/C0PL001Z.SFC").writeText("sfc"); File(proj, "C0PL001Z.SFC").writeText("sfc")
+            val reg = listOf("rename", "replace", "move", "gone-from-plan", "move-and-replace").associateWith { Dns2Register.registerDoc(dns2, 104, pdf(proj, "$it.pdf"), now = now).docId }
+            File(proj, "replace.pdf").writeText("%PDF-1.4 新版"); File(proj, "move-and-replace.pdf").writeText("%PDF-1.4 新版2")
+            pdf(proj, "new.pdf")
+            plan.writeText(listOf("(145)\tC0PL001Z.SFC", "(104)\trename.pdf\t照査の資料", "(104)\treplace.pdf", "(113)\tmove.pdf",
+                "(113)\tmove-and-replace.pdf", "(147)\tnew.pdf\t週報").joinToString("\n"))
             val lines = Dns2Review.apply(dns2, plan, null, "G:", now)
-            assertEquals(2, lines.size, lines.toString())
+            assertTrue(lines.any { it.startsWith("削除: 書類 ${reg["gone-from-plan"]}") }, lines.toString())
             val st = Dns2Review.entries(dns2, Dns2Review.parsePlan(plan.readText()), proj, null)
-            assertEquals(listOf(State.SAME, State.SAME, State.SAME), st.map { it.state })
-            assertEquals("照査の資料", st.single { it.docsName == "a.PDF" }.name, "予定表の名前が入る")
-            val f = Dns2Table.open(File(dns2, "DB"), "Files").rows().single { it.values["FileName"] == "a.PDF" }.values
+            assertEquals(List(6) { State.SAME }, st.map { it.state }, st.map { it.docsName to it.state }.toString())
+            assertEquals("照査の資料", st.single { it.docsName == "rename.PDF" }.name)
+            assertEquals("新版", File(dns2, "DOCS/replace.PDF").readText().substringAfter(" "))
+            assertEquals(listOf(113, 113), listOf("move.PDF", "move-and-replace.PDF").map { n -> st.single { it.docsName == n }.fldId })
+            // 消した書類: 全部の表で削除済み、DOCS のファイルも無い
+            val gone = reg.getValue("gone-from-plan")
+            assertTrue(Dns2Table.open(db, "Docs").rows(true).single { it.values["DocID"] == gone }.deleted)
+            assertTrue(Dns2Table.open(db, "Files").rows(true).filter { it.values["DocID"] == gone }.all { it.deleted })
+            assertTrue(!File(dns2, "DOCS/gone-from-plan.PDF").exists())
+            assertEquals(st.size, Dns2Table.open(db, "Docs").rows().size - 1, "組み立ての DocID 9(ファイル無し)を除いて予定表と同数")
+            val f = Dns2Table.open(db, "Files").rows().single { it.values["FileName"] == "new.PDF" }.values
             assertTrue((f["SourceFileName"] as String).startsWith("G:\\"), "取り込み元はデキスパートの PC のドライブで記録")
-            // もう一度掛けても何もしない
-            val again = snapshot()
-            assertEquals(listOf("未登録は無い(予定表 3 件はすべて登録済み)"), Dns2Review.apply(dns2, plan, null, "G:", now))
-            assertEquals(again, snapshot())
-            // 未登録の図面は apply では入れない
-            pdf(proj, "C0PL004Z.SFC")
-            plan.appendText("(145)\tC0PL004Z.SFC\n")
-            assertFailsWith<IllegalStateException> { Dns2Review.apply(dns2, plan, null, "G:", now) }
-            assertEquals(again, snapshot())
+            val again = snap(dns2)
+            assertEquals(listOf("揃っている(予定表 6 件)"), Dns2Review.apply(dns2, plan, null, "G:", now))
+            assertEquals(again, snap(dns2))
+        } finally { dns2.deleteRecursively(); proj.deleteRecursively() }
+    }
+
+    @Test
+    fun `編集は種類の違うフォルダへの移動と 図面の差し替えと 無い書類を止める`() {
+        val (dns2, proj, _) = setup()
+        try {
+            val id = Dns2Register.registerDoc(dns2, 104, pdf(proj, "a.pdf"), now = now).docId
+            val before = snap(dns2)
+            assertFailsWith<Exception> { Dns2Register.moveDoc(dns2, id, 123, now) }
+            assertFailsWith<Exception> { Dns2Register.moveDoc(dns2, id, 999, now) }
+            assertFailsWith<Exception> { Dns2Register.replaceFile(dns2, 1, pdf(proj, "b.pdf"), now = now) }
+            assertFailsWith<Exception> { Dns2Register.deleteDoc(dns2, 777) }
+            assertFailsWith<Exception> { Dns2Register.renameDoc(dns2, 777, "x", now) }
+            assertEquals(before, snap(dns2))
         } finally { dns2.deleteRecursively(); proj.deleteRecursively() }
     }
 
@@ -132,7 +164,8 @@ class Dns2ReviewTest {
             val html = Dns2Review.html(Dns2Review.entries(dns2, Dns2Review.parsePlan(plan.readText()), proj, null), "台帳", now)
             assertTrue("a&amp;b.PDF" in html && "a&b.PDF" !in html, "名前はエスケープ")
             assertTrue(html.contains("class=\"pend\"") && html.contains("class=\"ng\""))
-            assertTrue(html.contains("未登録(予定) 1 件") && html.contains("予定のファイルが無い 1 件") && html.contains("予定表に無い登録 1 件"))
+            assertTrue(html.contains("未登録 1 件") && html.contains("予定のファイルが無い 1 件") && html.contains("予定表に無い登録 1 件"))
+            assertTrue(html.contains("→ 反映すると: 登録する") && html.contains("→ 反映すると: 消す"), "黄には反映した時にすることを出す")
             assertTrue(html.contains("予定表 1 行目") && html.contains("元: "))
         } finally { dns2.deleteRecursively(); proj.deleteRecursively() }
     }
