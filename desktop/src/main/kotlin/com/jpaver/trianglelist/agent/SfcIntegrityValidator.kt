@@ -15,6 +15,13 @@ object SfcIntegrityValidator {
         val warnings: List<String> = emptyList()
     )
 
+    /** 先頭引数がレイヤ番号ではない定義系・複合系の feature（提出済み実図面で誤検出を確認） */
+    private val NON_LAYER_FIRST_ARG = setOf(
+        "composite_curve_org_feature", "user_defined_colour_feature", "pre_defined_colour_feature",
+        "user_defined_font_feature", "pre_defined_font_feature", "width_feature", "text_font_feature",
+        "layer_feature", "drawing_sheet_feature", "drawing_attribute_feature",
+    )
+
     fun validateFile(file: File): ValidationResult {
         if (!file.exists()) {
             return ValidationResult(false, listOf("File not found: ${file.absolutePath}"))
@@ -87,7 +94,7 @@ object SfcIntegrityValidator {
                 val fname = mFeat.groupValues[1]
                 val layerStr = mFeat.groupValues[2]
                 val layerNum = layerStr.toIntOrNull()
-                if (layerNum != null) {
+                if (layerNum != null && fname !in NON_LAYER_FIRST_ARG) {
                     if (fname == "sfig_locate_feature") {
                         if (layerNum < 0 || layerNum > numLayers) {
                             errors.add("Line $lineNo (#$eid $fname): Invalid layer '$layerStr' (allowed 0..$numLayers)")
