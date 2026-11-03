@@ -12,6 +12,8 @@ import java.nio.charset.Charset
  * - 表(.DAT): 行の先頭 8 バイトは行の管理情報(+4 に行番号)。先頭 0x80 から 0x300 バイトおきに項目定義。+1 名前の長さ, +2 名前, +0x53 型, +0x55 文字数, +0x57 行内の大きさ, +0x59 行内の位置。
  *   型: 1=文字列(cp932, NUL 終端) 3=長い値(BLOB 参照 8 バイト) 4=真偽 5=短整数 6=整数 7/11=実数・日時(double)。
  *   行は項目定義の直後から(最後の項目の位置 + 大きさ + 1)バイトおき。各項目の直前 1 バイトが値あり(≠0)/空(0)。
+ *   **ファイルは本来の長さより 1 バイト短い**(最後の 1 バイトが省かれる)。行数 = (長さ - 行の開始 + 1) / 行の大きさ。
+ *   (取り込み前後の差分で確認: Docs 7807→7887 バイト = 80 バイトの行 1 つ。最後の行を読むには 1 バイト補う)
  * - 長い値(.BLB): 512 バイトの区画。行の参照 8 バイト = (区画番号 int, 値の番号 int)。区画の +14 に長さ(4)、+18 から値。
  * - 主な表: `Docs`(DocID, FldID, InfoID, DocType) / `Folders`(FldID, ParentID, Name[BLOB]) / `Files`(FileID, DocID, FileName, SourceFileName) /
  *   `DrawS02`・`DrawF02`(図面情報: 図面名・ライフサイクル・整理番号・番号・改訂・作成者・縮尺 …) / `Plan02` `Meet02` `Othrs02` / `IndexTbl`(表ごとの番号の最大値)。
@@ -71,7 +73,7 @@ object Dns2Db {
 
     fun readTable(dat: File, blb: File? = null): Table? {
         if (!dat.isFile) return null
-        val b = dat.readBytes()
+        val b = dat.readBytes() + ByteArray(1) // 省かれている最後の 1 バイトを補う
         val fs = fields(b)
         if (fs.isEmpty()) return null
         val start = FIELD_START + fs.size * FIELD_STRIDE

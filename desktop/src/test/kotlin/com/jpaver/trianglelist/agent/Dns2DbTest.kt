@@ -50,7 +50,7 @@ class Dns2DbTest {
                 }
             }
         }
-        return b
+        return b.copyOf(b.size - 1) // 実物と同じく最後の 1 バイトを省く(取り込み前後の差分で確認)
     }
 
     /** .BLB: 区画 0 は見出し、値ごとに区画を割り当てる。戻り値 = ファイルと、値ごとの参照 8 バイト */
@@ -165,7 +165,9 @@ class Dns2DbTest {
     fun `実データの上古閑 DSS014 の書類が読める`() {
         val db = System.getenv("DNS2_DB_DIR")?.let(::File) ?: return
         val docs = Dns2Db.documents(db)
-        assertEquals(mapOf(2 to 5, 4 to 40, 5 to 6, 7 to 17), docs.groupingBy { it.type }.eachCount())
+        // 図面 6 件(最後の行は 1 バイト省かれたファイル末尾にある。以前は読み落として 5 件と数えていた)
+        assertEquals(mapOf(2 to 6, 4 to 40, 5 to 6, 7 to 17), docs.groupingBy { it.type }.eachCount())
+        assertTrue(docs.any { d -> d.files.any { it.first == "縦断図 (2).SFC" } }, "納品と中身が一致した 縦断図 (2).SFC の書類がある")
         val drawings = docs.filter { it.type == 2 }
         assertTrue(drawings.all { it.folder == "工事変更図面" }, drawings.toString())
         assertEquals(setOf("縦断図", "実施区画線展開図", "実施舗装展開図"), drawings.mapNotNull { it.info?.get("Name") as String? }.toSet())
