@@ -62,7 +62,7 @@ object Dns2App {
         }
     }
 
-    private fun color(k: Kind) = when (k) { Kind.OK -> Color(0xFFE7F5E7); Kind.ACTION -> Color(0xFFFFF6D6); Kind.ERROR -> Color(0xFFFDE8E8) }
+    private fun color(k: Kind) = when (k) { Kind.OK -> Color(0xFFE7F5E7); Kind.DRAFT -> Color(0xFFEEEEEE); Kind.ACTION -> Color(0xFFFFF6D6); Kind.ERROR -> Color(0xFFFDE8E8) }
 
     @Composable
     fun Screen(cfg: Config) {
@@ -120,6 +120,7 @@ object Dns2App {
             Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 FilterChip("全部 ${entries.size}", filter == null, Color.White) { filter = null }
                 FilterChip("予定どおり ${counts[Kind.OK] ?: 0}", filter == Kind.OK, color(Kind.OK)) { filter = Kind.OK }
+                FilterChip("作業中 ${counts[Kind.DRAFT] ?: 0}", filter == Kind.DRAFT, color(Kind.DRAFT)) { filter = Kind.DRAFT }
                 FilterChip("反映で直る ${counts[Kind.ACTION] ?: 0}", filter == Kind.ACTION, color(Kind.ACTION)) { filter = Kind.ACTION }
                 FilterChip("要修正 ${counts[Kind.ERROR] ?: 0}", filter == Kind.ERROR, color(Kind.ERROR)) { filter = Kind.ERROR }
                 if (busy) { Spacer(Modifier.width(12.dp)); CircularProgressIndicator(Modifier.size(20.dp)) }
@@ -135,6 +136,8 @@ object Dns2App {
                         EntryRow(e, folders.filter { it.docType == e.docType }, cfg,
                             onName = { n -> editPlan("${e.planLine} 行目の名前") { Dns2Review.planSetName(it, e.planLine!!, n) } },
                             onFolder = { f -> editPlan("${e.planLine} 行目のフォルダ") { Dns2Review.planSetFolder(it, e.planLine!!, f) } },
+                            onConfirm = { yes -> editPlan("${e.planLine} 行目を${if (yes) "確定" else "作業中に"}") {
+                                if (yes) Dns2Review.planConfirm(it, e.planLine!!, java.time.LocalDateTime.now()) else Dns2Review.planUnconfirm(it, e.planLine!!) } },
                             onRemove = { editPlan("${e.planLine} 行目を外した") { Dns2Review.planRemove(it, e.planLine!!, "画面で外した ${java.time.LocalDate.now()}") } },
                             onAdd = { editPlan("${e.docsName} を予定に足した") { t -> Dns2Review.planAdd(t, e.folder, e.source?.let { Dns2Review.planPath(cfg.plan.absoluteFile.parentFile, it) } ?: e.docsName, e.name) } })
                     }
@@ -150,7 +153,7 @@ object Dns2App {
     }
 
     @Composable
-    private fun EntryRow(e: Entry, sameType: List<Dns2Review.Folder>, cfg: Config, onName: (String?) -> Unit, onFolder: (String) -> Unit, onRemove: () -> Unit, onAdd: () -> Unit) {
+    private fun EntryRow(e: Entry, sameType: List<Dns2Review.Folder>, cfg: Config, onName: (String?) -> Unit, onFolder: (String) -> Unit, onConfirm: (Boolean) -> Unit, onRemove: () -> Unit, onAdd: () -> Unit) {
         var thumb by remember(e.file?.path, e.docId) { mutableStateOf<Pair<ImageBitmap?, Int>?>(null) }
         LaunchedEffect(e.file?.path, e.file?.lastModified(), e.docId) { thumb = withContext(Dispatchers.IO) { thumbOf(e) } }
         var name by remember(e.name) { mutableStateOf(e.name) }
@@ -186,6 +189,12 @@ object Dns2App {
                 Row {
                     TextButton(onClick = { (e.file ?: e.source)?.let { runCatching { java.awt.Desktop.getDesktop().open(it) } } }) { Text("開く") }
                     if (e.planLine != null) {
+                        val draft = e.state == Dns2Review.State.DRAFT || e.state == Dns2Review.State.DRAFT_REGISTERED
+                        if (draft || e.state == Dns2Review.State.EDITED_AFTER_CONFIRM)
+                            Button(onClick = { onConfirm(true) }, colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF2E7D32), contentColor = Color.White)) {
+                                Text(if (draft) "中身を見た・確定する" else "直した版で確定し直す")
+                            }
+                        else TextButton(onClick = { onConfirm(false) }) { Text("作業中に戻す") }
                         Box {
                             TextButton(onClick = { menu = true }) { Text("フォルダを変える") }
                             DropdownMenu(menu, onDismissRequest = { menu = false }) {

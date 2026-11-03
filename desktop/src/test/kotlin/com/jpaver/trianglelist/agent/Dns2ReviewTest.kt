@@ -25,6 +25,15 @@ class Dns2ReviewTest {
 
     private fun pdf(proj: File, rel: String, body: String = "a") = File(proj, rel).also { it.parentFile.mkdirs(); it.writeText("%PDF-1.4 $body") }
 
+    /** 予定の行を全部「確定」にして書く(確定は未来の日時: 元ファイルの更新が確定より前になる) */
+    private val FUTURE = "確定 2099-01-01 00:00"
+    private fun confirmAll(text: String) = text.split("\n").joinToString("\n") { l ->
+        val c = l.split('\t')
+        when { l.isBlank() || l.trimStart().startsWith("#") -> l; c.size == 2 -> "$l\t\t$FUTURE"; c.size == 3 -> "$l\t$FUTURE"; else -> l }
+    }
+    private fun File.writeConfirmed(t: String) = writeText(confirmAll(t))
+    private fun File.appendConfirmed(t: String) = appendText(confirmAll(t))
+
     private fun states(dns2: File, plan: File?, proj: File, drive: String? = null) =
         Dns2Review.entries(dns2, plan?.let { Dns2Review.parsePlan(it.readText()) }, proj, drive).associate { it.docsName to it.state }
 
@@ -68,6 +77,58 @@ class Dns2ReviewTest {
         } finally { base.deleteRecursively() }
     }
 
+    /** 軸: 確定(なし / 確定・元はその前 / 確定・その後に元を直した) × 登録(なし / あり・中身同じ / あり・中身違う) */
+    @Test
+    fun `確定していないものは登録せず 確定後に直された元は止める`() {
+        val conf = LocalDateTime.of(2026, 11, 3, 12, 0)
+        val zone = java.time.ZoneId.systemDefault()
+        fun ms(t: LocalDateTime) = t.atZone(zone).toInstant().toEpochMilli()
+        val confirms = listOf("なし" to null, "前" to conf.plusMinutes(-30), "後" to conf.plusMinutes(30))  // 元ファイルの更新日時
+        val regs = listOf("なし", "同じ", "違う")
+        val expected = mapOf(
+            ("なし" to "なし") to State.DRAFT, ("なし" to "同じ") to State.DRAFT_REGISTERED, ("なし" to "違う") to State.DRAFT_REGISTERED,
+            ("前" to "なし") to State.PENDING, ("前" to "同じ") to State.SAME, ("前" to "違う") to State.CHANGED,
+            ("後" to "なし") to State.EDITED_AFTER_CONFIRM, ("後" to "同じ") to State.SAME, ("後" to "違う") to State.EDITED_AFTER_CONFIRM)
+        for ((cl, mtime) in confirms) for (rg in regs) {
+            val (dns2, proj, plan) = setup()
+            try {
+                val f = pdf(proj, "x.pdf")
+                if (rg != "なし") Dns2Register.registerDoc(dns2, 104, f, now = now)
+                if (rg == "違う") f.writeText("%PDF-1.4 直した")
+                f.setLastModified(ms(mtime ?: conf))
+                val confCol = if (cl == "なし") "" else "\t\t確定 2026-11-03 12:00"
+                plan.writeText("(104)\tx.pdf$confCol\n")
+                val got = Dns2Review.entries(dns2, Dns2Review.parsePlan(plan.readText()), proj, null).single { it.docsName == "x.PDF" }.state
+                assertEquals(expected.getValue(cl to rg), got, "確定$cl 登録$rg")
+                // 反映: 赤は止まる、作業中の登録は外れる、作業中の未登録は入らない
+                val before = snap(dns2)
+                if (got.kind == Dns2Review.Kind.ERROR) { assertFailsWith<Exception> { Dns2Review.apply(dns2, plan, null, "G:", now) }; assertEquals(before, snap(dns2)) }
+                else if (cl == "なし") {
+                    plan.appendText("(145)\tC0PL001Z.SFC\t\t確定 2026-11-03 12:00\n"); File(dns2, "DOCS/C0PL001Z.SFC").writeText("s"); File(proj, "C0PL001Z.SFC").writeText("s")
+                    File(proj, "C0PL001Z.SFC").setLastModified(ms(conf.minusHours(1)))
+                    Dns2Review.apply(dns2, plan, null, "G:", now)
+                    assertTrue(Dns2Table.open(File(dns2, "DB"), "Files").rows().none { it.values["FileName"] == "x.PDF" }, "確定$cl 登録$rg: 作業中は DB に無い")
+                    assertTrue(!File(dns2, "DOCS/x.PDF").exists())
+                }
+            } finally { dns2.deleteRecursively(); proj.deleteRecursively() }
+        }
+    }
+
+    @Test
+    fun `確定と作業中に戻すは 予定表の 4 つ目の欄を書き換える`() {
+        val at = LocalDateTime.of(2026, 11, 4, 9, 5)
+        for (src in listOf("(104)\ta.pdf", "(104)\ta.pdf\t名前", "(104)\ta.pdf\t\t確定 2026-11-01 08:00", "(104)\ta.pdf\t名前\t確定 2026-11-01 08:00")) {
+            val name = Dns2Review.parsePlan(src).single().name
+            val c = Dns2Review.planConfirm(src, 1, at)
+            assertEquals(Dns2Review.PlanItem(1, "(104)", "a.pdf", name, at), Dns2Review.parsePlan(c).single(), src)
+            val u = Dns2Review.planUnconfirm(c, 1)
+            assertEquals(Dns2Review.PlanItem(1, "(104)", "a.pdf", name, null), Dns2Review.parsePlan(u).single(), src)
+            assertEquals(Dns2Review.PlanItem(1, "(104)", "a.pdf", "別", at), Dns2Review.parsePlan(Dns2Review.planSetName(c, 1, "別")).single(), "$src 名前を変えても確定は残る")
+            assertEquals(at, Dns2Review.parsePlan(Dns2Review.planSetFolder(c, 1, "(113)")).single().confirmed, "$src フォルダを変えても確定は残る")
+        }
+        assertFailsWith<IllegalArgumentException> { Dns2Review.parsePlan("(104)\ta.pdf\t\t確定 きのう\n") }
+    }
+
     @Test
     fun `バックアップは中身が一致するのを確かめ 同じ名前の先があれば止める`() {
         val (dns2, proj, _) = setup()
@@ -107,7 +168,7 @@ class Dns2ReviewTest {
             File(proj, "r/changed.pdf").writeText("%PDF-1.4 書き換えた")
             File(proj, "r/gone.pdf").delete()
             pdf(proj, "n/pending.pdf"); pdf(proj, "n/dup.pdf"); pdf(proj, "m/dup.pdf"); pdf(proj, "n/nofolder.pdf")
-            plan.writeText(listOf("(104)\tr/same.pdf", "(104)\tr/renamed.pdf\t新しい名前", "(104)\tr/changed.pdf", "(104)\tr/gone.pdf", "(113)\tr/moved.pdf",
+            plan.writeConfirmed(listOf("(104)\tr/same.pdf", "(104)\tr/renamed.pdf\t新しい名前", "(104)\tr/changed.pdf", "(104)\tr/gone.pdf", "(113)\tr/moved.pdf",
                 "(123)\tn/pending.pdf", "(104)\tn/missing.pdf", "無いフォルダ\tn/nofolder.pdf", "(104)\tn/dup.pdf", "(147)\tm/dup.pdf").joinToString("\n"))
             assertEquals(mapOf("same.PDF" to State.SAME, "renamed.PDF" to State.RENAME, "changed.PDF" to State.CHANGED, "gone.PDF" to State.SOURCE_GONE, "moved.PDF" to State.WRONG_FOLDER,
                 "pending.PDF" to State.PENDING, "missing.PDF" to State.NO_FILE, "nofolder.PDF" to State.NO_FOLDER, "dup.PDF" to State.DUPLICATE,
@@ -150,7 +211,7 @@ class Dns2ReviewTest {
                 "重なり" to "(145)${T}C0PL001Z.SFC$N(104)${T}a.pdf$N(147)${T}a.pdf$N",
                 "未登録の図面" to "(145)${T}C0PL001Z.SFC$N(145)${T}C0PL004Z.SFC$N")) {
                 if (label == "未登録の図面") File(proj, "C0PL004Z.SFC").writeText("sfc4")
-                plan.writeText(text)
+                plan.writeConfirmed(text)
                 assertFailsWith<Exception>(label) { Dns2Review.apply(dns2, plan, null, "G:", now) }
                 assertEquals(before, snap(dns2), label)
             }
@@ -167,7 +228,7 @@ class Dns2ReviewTest {
             val reg = listOf("rename", "replace", "move", "gone-from-plan", "move-and-replace").associateWith { Dns2Register.registerDoc(dns2, 104, pdf(proj, "$it.pdf"), now = now).docId }
             File(proj, "replace.pdf").writeText("%PDF-1.4 新版"); File(proj, "move-and-replace.pdf").writeText("%PDF-1.4 新版2")
             pdf(proj, "new.pdf")
-            plan.writeText(listOf("(145)\tC0PL001Z.SFC", "(104)\trename.pdf\t照査の資料", "(104)\treplace.pdf", "(113)\tmove.pdf",
+            plan.writeConfirmed(listOf("(145)\tC0PL001Z.SFC", "(104)\trename.pdf\t照査の資料", "(104)\treplace.pdf", "(113)\tmove.pdf",
                 "(113)\tmove-and-replace.pdf", "(147)\tnew.pdf\t週報").joinToString("\n"))
             val lines = Dns2Review.apply(dns2, plan, null, "G:", now)
             assertTrue(lines.any { it.startsWith("削除: 書類 ${reg["gone-from-plan"]}") }, lines.toString())
@@ -210,7 +271,7 @@ class Dns2ReviewTest {
         val (dns2, proj, plan) = setup()
         try {
             pdf(proj, "a&b.pdf")
-            plan.writeText("(104)\ta&b.pdf\n(104)\tnone.pdf\n")
+            plan.writeConfirmed("(104)\ta&b.pdf\n(104)\tnone.pdf\n")
             val html = Dns2Review.html(Dns2Review.entries(dns2, Dns2Review.parsePlan(plan.readText()), proj, null), "台帳", now)
             assertTrue("a&amp;b.PDF" in html && "a&b.PDF" !in html, "名前はエスケープ")
             assertTrue(html.contains("class=\"pend\"") && html.contains("class=\"ng\""))

@@ -22,10 +22,18 @@ import javax.imageio.ImageIO
  */
 object Dns2Review {
 
-    data class PlanItem(val line: Int, val folder: String, val path: String, val name: String?)
+    /** @param confirmed 人が「確定」した日時(分まで)。null = 作業中(登録しない) */
+    data class PlanItem(val line: Int, val folder: String, val path: String, val name: String?, val confirmed: LocalDateTime? = null)
+
+    private val CONFIRM_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+    private fun parseConfirmed(s: String?, line: Int): LocalDateTime? {
+        val v = s?.trim()?.removePrefix("確定")?.trim()
+        if (v.isNullOrEmpty()) return null
+        return runCatching { LocalDateTime.parse(v, CONFIRM_FMT) }.getOrElse { throw IllegalArgumentException("予定表 $line 行目: 確定の欄が「確定 yyyy-MM-dd HH:mm」の形ではない: $s") }
+    }
     data class Folder(val fldId: Int, val docType: Int, val path: String)
 
-    enum class Kind { OK, ACTION, ERROR }
+    enum class Kind { OK, DRAFT, ACTION, ERROR }
 
     /** 状態と、apply を掛けた時にすること(action)。ERROR が 1 件でもあれば apply は何も書かない */
     enum class State(val label: String, val kind: Kind, val action: String = "") {
@@ -35,6 +43,9 @@ object Dns2Review {
         CHANGED("登録済み・元ファイルが後から変わった", Kind.ACTION, "中身を差し替える"),
         WRONG_FOLDER("登録済み・予定と違うフォルダ", Kind.ACTION, "予定のフォルダへ移す"),
         UNPLANNED("予定表に無い登録", Kind.ACTION, "消す"),
+        DRAFT("作業中(確定するまで登録しない)", Kind.DRAFT),
+        DRAFT_REGISTERED("作業中なのに登録されている", Kind.ACTION, "確定するまで外す(消す)"),
+        EDITED_AFTER_CONFIRM("確定した後に元ファイルが直された", Kind.ERROR),
         SOURCE_GONE("登録済み・元ファイルが無い", Kind.ERROR),
         NO_FILE("予定のファイルが無い", Kind.ERROR),
         NO_FOLDER("予定のフォルダが無い・特定できない", Kind.ERROR),
@@ -69,7 +80,7 @@ object Dns2Review {
         if (s.isBlank()) return@mapIndexedNotNull null
         val c = s.split('\t').map { it.trim() }
         require(c.size >= 2 && c[0].isNotEmpty() && c[1].isNotEmpty()) { "予定表 ${i + 1} 行目: 「フォルダ<TAB>ファイル[<TAB>名前]」の形ではない: $raw" }
-        PlanItem(i + 1, c[0], c[1], c.getOrNull(2)?.takeIf { it.isNotEmpty() })
+        PlanItem(i + 1, c[0], c[1], c.getOrNull(2)?.takeIf { it.isNotEmpty() }, parseConfirmed(c.getOrNull(3), i + 1))
     }
 
     /** 道筋が一致するフォルダ。無ければ最後の名前が一致するもの(1 つに決まる時だけ) */
@@ -120,12 +131,18 @@ object Dns2Review {
                 planned += key
                 val folder = resolveFolder(folders, p.folder)
                 val reg = regByName[key]?.firstOrNull()
+                // 確定した後に元ファイルが直されたか(確定は分単位で記録するので、同じ分のうちの更新は確定前とみなす)
+                val editedAfter = p.confirmed != null && file.isFile &&
+                    LocalDateTime.ofInstant(Instant.ofEpochMilli(file.lastModified()), ZoneId.systemDefault()).withSecond(0).withNano(0).isAfter(p.confirmed)
                 val state = when {
                     key in dupNames -> State.DUPLICATE
+                    p.confirmed == null && reg != null -> State.DRAFT_REGISTERED
+                    p.confirmed == null -> State.DRAFT
                     folder == null -> State.NO_FOLDER
                     reg != null && reg.fld != folder.fldId -> State.WRONG_FOLDER
                     reg != null && !file.isFile -> State.SOURCE_GONE
-                    reg != null && !sameBytes(File(docsDir, reg.fileName), file) -> State.CHANGED
+                    reg != null && !sameBytes(File(docsDir, reg.fileName), file) -> if (editedAfter) State.EDITED_AFTER_CONFIRM else State.CHANGED
+                    reg == null && editedAfter -> State.EDITED_AFTER_CONFIRM
                     reg != null && p.name != null && p.name != infoNames[reg.docId] -> State.RENAME
                     reg != null -> State.SAME
                     !file.isFile -> State.NO_FILE
@@ -175,7 +192,7 @@ object Dns2Review {
                 State.RENAME -> Dns2Register.renameDoc(dns2, e.docId!!, e.name, now)
                 State.CHANGED -> Dns2Register.replaceFile(dns2, e.docId!!, e.source!!.absoluteFile, src(e.source), now)
                 State.WRONG_FOLDER -> Dns2Register.moveDoc(dns2, e.docId!!, e.planFldId!!, now)
-                State.UNPLANNED -> Dns2Register.deleteDoc(dns2, e.docId!!)
+                State.UNPLANNED, State.DRAFT_REGISTERED -> Dns2Register.deleteDoc(dns2, e.docId!!)
                 else -> emptyList()
             }
         }
@@ -194,21 +211,33 @@ object Dns2Review {
         return lines.joinToString("\n")
     }
 
-    private fun row(folder: String, path: String, name: String?) = listOfNotNull(folder, path, name?.takeIf { it.isNotBlank() }).joinToString("\t")
+    /** 予定表の 1 行: フォルダ / ファイル / 名前(空可) / 確定(空可)。後ろの空の欄は書かない */
+    private fun row(folder: String, path: String, name: String?, confirmed: String?): String {
+        val cols = mutableListOf(folder, path, name?.trim().orEmpty(), confirmed?.trim().orEmpty())
+        while (cols.size > 2 && cols.last().isEmpty()) cols.removeAt(cols.size - 1)
+        return cols.joinToString("\t")
+    }
+    private fun List<String>.col(i: Int) = getOrNull(i)?.takeIf { it.isNotEmpty() }
 
     /** 名前を変える(空にするとファイル名から作る) */
-    fun planSetName(text: String, line: Int, name: String?) = editLine(text, line) { c -> row(c[0], c[1], name) }
+    fun planSetName(text: String, line: Int, name: String?) = editLine(text, line) { c -> row(c[0], c[1], name, c.col(3)) }
 
     /** フォルダを変える */
-    fun planSetFolder(text: String, line: Int, folder: String) = editLine(text, line) { c -> row(folder, c[1], c.getOrNull(2)) }
+    fun planSetFolder(text: String, line: Int, folder: String) = editLine(text, line) { c -> row(folder, c[1], c.col(2), c.col(3)) }
+
+    /** 確定する(この日時より後に元ファイルが直されたら、確定し直すまで反映しない) */
+    fun planConfirm(text: String, line: Int, at: LocalDateTime) = editLine(text, line) { c -> row(c[0], c[1], c.col(2), "確定 " + at.format(CONFIRM_FMT)) }
+
+    /** 作業中に戻す(反映すると登録から外れる) */
+    fun planUnconfirm(text: String, line: Int) = editLine(text, line) { c -> row(c[0], c[1], c.col(2), null) }
 
     /** 予定から外す(# を付けて理由と一緒に残す) */
-    fun planRemove(text: String, line: Int, reason: String) = editLine(text, line) { c -> "# 外す: $reason\t" + row(c[0], c[1], c.getOrNull(2)) }
+    fun planRemove(text: String, line: Int, reason: String) = editLine(text, line) { c -> "# 外す: $reason\t" + row(c[0], c[1], c.col(2), c.col(3)) }
 
-    /** 予定に足す(最後の行に) */
+    /** 予定に足す(最後の行に)。足した行は作業中(確定は別に押す) */
     fun planAdd(text: String, folder: String, path: String, name: String?): String {
         val sep = if (text.isEmpty() || text.endsWith("\n")) "" else "\n"
-        return text + sep + row(folder, path, name) + "\n"
+        return text + sep + row(folder, path, name, null) + "\n"
     }
 
     /** 予定表に書くファイルの場所: 予定表のある場所の下なら相対パス、それ以外は絶対パス */
@@ -252,7 +281,7 @@ object Dns2Review {
         sb.append("<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"utf-8\"><title>").append(esc(title)).append("</title><style>")
         sb.append("body{font-family:'Yu Gothic UI','Meiryo',sans-serif;margin:16px;color:#222}h1{font-size:20px}h2{font-size:16px;margin:20px 0 6px;border-bottom:2px solid #888}")
         sb.append("table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:4px 6px;vertical-align:top;font-size:13px}th{background:#eee;text-align:left}")
-        sb.append(".ok{background:#e7f5e7}.pend{background:#fff6d6}.ng{background:#fde8e8;font-weight:bold}img{border:1px solid #999;max-width:180px;max-height:130px}.path{color:#666;font-size:11px;word-break:break-all}")
+        sb.append(".ok{background:#e7f5e7}.pend{background:#fff6d6}.draft{background:#eeeeee;color:#555}.ng{background:#fde8e8;font-weight:bold}img{border:1px solid #999;max-width:180px;max-height:130px}.path{color:#666;font-size:11px;word-break:break-all}")
         sb.append(".sum span{display:inline-block;margin-right:14px}</style></head><body>")
         sb.append("<h1>").append(esc(title)).append("</h1><p>作成 ").append(generatedAt.format(fmt)).append("。縮小画像を押すと実物が開く。登録済みの縮小画像は DNS2/DOCS の実物から作っている。緑=予定表どおり、黄=反映(--dns2-apply)で直る、赤=予定表か元ファイルを直すまで反映できない。</p>")
         sb.append("<p class=\"sum\">")
@@ -290,5 +319,5 @@ object Dns2Review {
         return sb.toString()
     }
 
-    private fun cls(s: State) = when (s.kind) { Kind.ERROR -> "ng"; Kind.ACTION -> "pend"; Kind.OK -> "ok" }
+    private fun cls(s: State) = when (s.kind) { Kind.ERROR -> "ng"; Kind.ACTION -> "pend"; Kind.OK -> "ok"; Kind.DRAFT -> "draft" }
 }
