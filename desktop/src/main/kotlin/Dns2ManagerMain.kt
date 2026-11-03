@@ -72,18 +72,18 @@ object Dns2App {
 
     /** 1 行ぶんの結果を、短いことばと色で */
     private fun say(s: Dns2Review.State): Pair<String, Color> = when (s) {
-        Dns2Review.State.SAME -> "OK" to Color(0xFF2E7D32)
-        Dns2Review.State.PENDING -> "→ 入る" to Color(0xFF1565C0)
-        Dns2Review.State.RENAME -> "→ 名前が直る" to Color(0xFF1565C0)
-        Dns2Review.State.CHANGED -> "→ 新しい版になる" to Color(0xFF1565C0)
-        Dns2Review.State.WRONG_FOLDER -> "→ 場所が移る" to Color(0xFF1565C0)
-        Dns2Review.State.UNPLANNED, Dns2Review.State.DRAFT_REGISTERED -> "→ 消える" to Color(0xFFE65100)
+        Dns2Review.State.SAME -> "データベース登録確定" to Color(0xFF2E7D32)
+        Dns2Review.State.PENDING -> "データベース未登録" to Color(0xFF1565C0)
+        Dns2Review.State.RENAME -> "データベースの名前が違う" to Color(0xFF1565C0)
+        Dns2Review.State.CHANGED -> "データベースの版が古い" to Color(0xFF1565C0)
+        Dns2Review.State.WRONG_FOLDER -> "データベースのフォルダが違う" to Color(0xFF1565C0)
+        Dns2Review.State.UNPLANNED, Dns2Review.State.DRAFT_REGISTERED -> "データベース登録未確定" to Color(0xFFE65100)
         Dns2Review.State.DRAFT -> "作業中" to Color.Gray
-        Dns2Review.State.NO_FOLDER -> "✕ 置き場所がちがう" to Color(0xFFC62828)
-        Dns2Review.State.DUPLICATE -> "✕ 同じ名前が2つ" to Color(0xFFC62828)
-        Dns2Review.State.NO_DRAWING_INFO -> "✕ 図面名と縮尺が無い" to Color(0xFFC62828)
-        Dns2Review.State.EDITED_AFTER_CONFIRM -> "✕ 確定のあと直された" to Color(0xFFC62828)
-        Dns2Review.State.SOURCE_GONE, Dns2Review.State.NO_FILE -> "✕ ファイルが無い" to Color(0xFFC62828)
+        Dns2Review.State.NO_FOLDER -> "✕ 置き場所不明" to Color(0xFFC62828)
+        Dns2Review.State.DUPLICATE -> "✕ 名前が重複" to Color(0xFFC62828)
+        Dns2Review.State.NO_DRAWING_INFO -> "✕ 図面名・縮尺が不明" to Color(0xFFC62828)
+        Dns2Review.State.EDITED_AFTER_CONFIRM -> "✕ 確定後に変更" to Color(0xFFC62828)
+        Dns2Review.State.SOURCE_GONE, Dns2Review.State.NO_FILE -> "✕ ファイルが不在" to Color(0xFFC62828)
     }
 
     /** 確定フォルダと DB の中身の目印(変わったら読み直す) */
@@ -106,7 +106,7 @@ object Dns2App {
                     val (plan, base) = Dns2Review.loadPlan(cfg.root, cfg.dns2)
                     Dns2Review.entries(cfg.dns2, plan, base, cfg.localDrive)
                 }
-            } catch (ex: Exception) { msg = "読めない: ${ex.message}" }
+            } catch (ex: Exception) { msg = "エラー: ${ex.message}" }
         }
         // 確定フォルダにファイルを入れたり出したりしたら、自分で読み直す
         LaunchedEffect(Unit) {
@@ -117,29 +117,29 @@ object Dns2App {
                 kotlinx.coroutines.delay(2000)
             }
         }
-        fun fileOp(f: () -> Any) { try { f() } catch (ex: Exception) { msg = "できない: ${ex.message}" } }
+        fun fileOp(f: () -> Any) { try { f() } catch (ex: Exception) { msg = "エラー: ${ex.message}" } }
 
         val changes = entries.count { it.state.kind == Kind.ACTION }
         val errors = entries.count { it.state.kind == Kind.ERROR }
 
         Column(Modifier.fillMaxSize().padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("確定フォルダに入れたものだけが、デキスパートに入る", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                OutlinedButton(onClick = { open(cfg.root) }) { Text("確定フォルダ") }
+                Text("確定フォルダとデータベースの比較", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Button(onClick = { open(cfg.root) }, colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF546E7A), contentColor = Color.White)) { Text("確定フォルダを開く") }
                 Spacer(Modifier.width(8.dp))
-                Button(enabled = !busy && changes > 0 && errors == 0, onClick = {
+                Button(enabled = !busy && changes > 0 && errors == 0, colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFFE65100), contentColor = Color.White), onClick = {
                     scope.launch {
                         busy = true
                         msg = try {
                             withContext(Dispatchers.IO) {
                                 Dns2Review.backup(cfg.dns2, cfg.backupDir)
                                 val r = Dns2Review.apply(cfg.dns2, cfg.root, cfg.localDrive, cfg.sourceDrive, thumbnail = ::thumbnailJpeg)
-                                "合わせた（入れた ${r.count { it.startsWith("登録") }}・消した ${r.count { it.startsWith("削除") }}・直した ${r.count { !it.startsWith("登録") && !it.startsWith("削除") && !it.startsWith("揃") }}）"
+                                "結果：追加 ${r.count { it.startsWith("登録") }}・削除 ${r.count { it.startsWith("削除") }}・変更 ${r.count { !it.startsWith("登録") && !it.startsWith("削除") && !it.startsWith("揃") }}"
                             }
-                        } catch (ex: Exception) { "合わせられない: ${ex.message}" }
+                        } catch (ex: Exception) { "エラー: ${ex.message}" }
                         load(); busy = false
                     }
-                }) { Text(if (errors > 0) "✕ を直すと押せる" else "デキスパートを合わせる（$changes）") }
+                }) { Text("登録を更新（${changes}件）") }
             }
             if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -164,18 +164,18 @@ object Dns2App {
         LaunchedEffect(e.file?.path, e.file?.lastModified(), e.docId) { thumb = withContext(Dispatchers.IO) { thumbOf(e).first } }
         val (word, c) = say(e.state)
         Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).border(1.dp, Color(0xFFDDDDDD)).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(120.dp, 85.dp).border(1.dp, Color.LightGray).background(Color.White).clickable { open(e.file ?: e.source) }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(120.dp, 85.dp).border(1.dp, Color.LightGray).background(Color.White), contentAlignment = Alignment.Center) {
                 thumb?.let { Image(it, contentDescription = e.name, modifier = Modifier.fillMaxSize()) }
             }
             Spacer(Modifier.width(12.dp))
             Text(e.name, fontSize = 15.sp, modifier = Modifier.weight(1f))
-            Mark("確定フォルダ", e.planLine != null)
-            Mark("デキスパート", e.docId != null)
-            Text(word, color = c, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.width(190.dp))
-            Box(Modifier.width(110.dp)) {
+            Text(word, color = c, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.width(260.dp))
+            Button(onClick = { open(e.file ?: e.source) }, colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF546E7A), contentColor = Color.White)) { Text("プレビュー") }
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.width(120.dp)) {
                 when {
-                    onKeep != null -> OutlinedButton(onClick = onKeep) { Text("確定する") }
-                    onDrop != null -> TextButton(onClick = onDrop) { Text("やめる", color = Color.Gray) }
+                    onKeep != null -> Button(onClick = onKeep, colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF2E7D32), contentColor = Color.White)) { Text("登録確定") }
+                    onDrop != null -> Button(onClick = onDrop, colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF9E9E9E), contentColor = Color.White)) { Text("登録解除") }
                 }
             }
         }
