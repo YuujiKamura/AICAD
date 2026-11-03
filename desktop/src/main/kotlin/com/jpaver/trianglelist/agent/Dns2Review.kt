@@ -182,6 +182,51 @@ object Dns2Review {
         error("4 回回しても揃わない(形式の読み違いの疑い)")
     }
 
+    // ---- 予定表の書き換え(画面から使う。行番号は変えない: 外す行は # を付けて残し、足す行は最後に) ----
+
+    private fun editLine(text: String, line: Int, f: (List<String>) -> String): String {
+        val lines = text.split("\n").toMutableList()
+        require(line in 1..lines.size) { "予定表に $line 行目が無い" }
+        val raw = lines[line - 1].trimEnd('\r')
+        val cols = raw.substringBefore('#').trimEnd().split('\t').map { it.trim() }
+        require(cols.size >= 2) { "$line 行目は予定の行ではない" }
+        lines[line - 1] = f(cols) + if (lines[line - 1].endsWith("\r")) "\r" else ""
+        return lines.joinToString("\n")
+    }
+
+    private fun row(folder: String, path: String, name: String?) = listOfNotNull(folder, path, name?.takeIf { it.isNotBlank() }).joinToString("\t")
+
+    /** 名前を変える(空にするとファイル名から作る) */
+    fun planSetName(text: String, line: Int, name: String?) = editLine(text, line) { c -> row(c[0], c[1], name) }
+
+    /** フォルダを変える */
+    fun planSetFolder(text: String, line: Int, folder: String) = editLine(text, line) { c -> row(folder, c[1], c.getOrNull(2)) }
+
+    /** 予定から外す(# を付けて理由と一緒に残す) */
+    fun planRemove(text: String, line: Int, reason: String) = editLine(text, line) { c -> "# 外す: $reason\t" + row(c[0], c[1], c.getOrNull(2)) }
+
+    /** 予定に足す(最後の行に) */
+    fun planAdd(text: String, folder: String, path: String, name: String?): String {
+        val sep = if (text.isEmpty() || text.endsWith("\n")) "" else "\n"
+        return text + sep + row(folder, path, name) + "\n"
+    }
+
+    /** 予定表に書くファイルの場所: 予定表のある場所の下なら相対パス、それ以外は絶対パス */
+    fun planPath(base: File, f: File): String {
+        val b = base.absoluteFile.toPath().normalize(); val p = f.absoluteFile.toPath().normalize()
+        return (if (p.startsWith(b)) b.relativize(p).toString() else p.toString()).replace('\\', '/')
+    }
+
+    /** DNS2 フォルダを丸ごと backupDir/DNS2_日時 に写し、中身が一致するのを確かめる。戻り値 = 写した先 */
+    fun backup(dns2: File, backupDir: File, now: LocalDateTime = LocalDateTime.now()): File {
+        val dest = File(backupDir, "DNS2_" + now.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")))
+        require(!dest.exists()) { "バックアップ先がもうある: $dest" }
+        dns2.copyRecursively(dest)
+        val bad = dns2.walkTopDown().filter { it.isFile }.count { f -> !File(dest, f.relativeTo(dns2).path).readBytes().contentEquals(f.readBytes()) }
+        require(bad == 0) { "バックアップが一致しない($bad 件)。書かずに止める" }
+        return dest
+    }
+
     // ---- HTML ----
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")

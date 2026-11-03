@@ -28,6 +28,56 @@ class Dns2ReviewTest {
     private fun states(dns2: File, plan: File?, proj: File, drive: String? = null) =
         Dns2Review.entries(dns2, plan?.let { Dns2Review.parsePlan(it.readText()) }, proj, drive).associate { it.docsName to it.state }
 
+    /** 軸: 操作(名前・名前を空に・フォルダ・外す) × 行(名前あり・なし) × 改行(LF・CRLF)。行番号が変わらず、他の行が変わらず、読み直すと期待どおり */
+    @Test
+    fun `画面からの予定表の書き換え`() {
+        val T = "\t"
+        for (nl in listOf("\n", "\r\n")) for (target in listOf(2, 3)) {
+            val text = listOf("# 見出し", "(104)${T}a.pdf${T}名前A", "(113)${T}b.pdf", "(147)${T}c.pdf").joinToString(nl) + nl
+            val before = Dns2Review.parsePlan(text)
+            val item = before.single { it.line == target }
+            val ops: List<Pair<String, (String) -> String>> = listOf(
+                "名前" to { s -> Dns2Review.planSetName(s, target, "新しい名前") },
+                "名前を空に" to { s -> Dns2Review.planSetName(s, target, null) },
+                "フォルダ" to { s -> Dns2Review.planSetFolder(s, target, "施工計画書 / その他") },
+                "外す" to { s -> Dns2Review.planRemove(s, target, "確定版でない") })
+            for ((label, op) in ops) {
+                val out = op(text)
+                val l = "$label 行$target ${if (nl.length == 2) "CRLF" else "LF"}"
+                assertEquals(text.split("\n").size, out.split("\n").size, "$l 行数は変わらない")
+                val after = Dns2Review.parsePlan(out)
+                assertEquals(before.filter { it.line != target }, after.filter { it.line != target }, "$l 他の行はそのまま")
+                val got = after.singleOrNull { it.line == target }
+                when (label) {
+                    "名前" -> assertEquals(item.copy(name = "新しい名前"), got, l)
+                    "名前を空に" -> assertEquals(item.copy(name = null), got, l)
+                    "フォルダ" -> assertEquals(item.copy(folder = "施工計画書 / その他"), got, l)
+                    "外す" -> { assertNull(got, l); assertTrue(out.split("\n")[target - 1].startsWith("# 外す: 確定版でない"), l) }
+                }
+                if (nl.length == 2) assertTrue(out.split("\n").dropLast(1).all { it.endsWith("\r") }, "$l CRLF を保つ")
+            }
+        }
+        assertFailsWith<Exception> { Dns2Review.planSetName("# 見出し\n", 1, "x") }
+        assertFailsWith<Exception> { Dns2Review.planSetName("(104)\ta.pdf\n", 5, "x") }
+        val added = Dns2Review.planAdd("(104)\ta.pdf", "(147)", "週報/c.pdf", "週報")
+        assertEquals(listOf(Dns2Review.PlanItem(1, "(104)", "a.pdf", null), Dns2Review.PlanItem(2, "(147)", "週報/c.pdf", "週報")), Dns2Review.parsePlan(added))
+        val base = Dns2TableTest.tmp()
+        try {
+            assertEquals("x/y.pdf", Dns2Review.planPath(base, File(base, "x/y.pdf")))
+            assertTrue(Dns2Review.planPath(File(base, "sub"), File(base, "y.pdf")).endsWith("/y.pdf") && Dns2Review.planPath(File(base, "sub"), File(base, "y.pdf")).length > 6, "外なら絶対パス")
+        } finally { base.deleteRecursively() }
+    }
+
+    @Test
+    fun `バックアップは中身が一致するのを確かめ 同じ名前の先があれば止める`() {
+        val (dns2, proj, _) = setup()
+        try {
+            val dest = Dns2Review.backup(dns2, File(proj, "bk"), now)
+            assertEquals(snap(dns2), snap(dest))
+            assertFailsWith<Exception> { Dns2Review.backup(dns2, File(proj, "bk"), now) }
+        } finally { dns2.deleteRecursively(); proj.deleteRecursively() }
+    }
+
     @Test
     fun `予定表の読み方`() {
         val p = Dns2Review.parsePlan("# 見出し\n\n(104)\ta/b.pdf\n(123)\tc.pdf\t施工計画書  # 後ろの注記\n")
