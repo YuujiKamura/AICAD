@@ -12,6 +12,7 @@ class DenshiNohinSfcCheckerTest {
         layers: List<String>,
         sheet: String = "'シート','1','1','841','594'",
         geometry: List<String> = listOf("line_feature('1','8','1','1','0','0','10','10')"),
+        frame: Boolean = true,
     ): String {
         val sb = StringBuilder("ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n")
         var id = 10
@@ -19,6 +20,11 @@ class DenshiNohinSfcCheckerTest {
         layers.forEach { ent("layer_feature(\\'$it\\','1')") }
         ent("drawing_sheet_feature($sheet)")
         geometry.forEach { ent(it) }
+        if (frame) { // A1 の標準どおりの輪郭(余白20mm・線幅番号8=1.4mm)。1番目のレイヤに載せる
+            val x0 = 20; val y0 = 20; val x1 = 821; val y1 = 574
+            ent("line_feature('1','8','1','8','$x0','$y0','$x1','$y0')"); ent("line_feature('1','8','1','8','$x1','$y0','$x1','$y1')")
+            ent("line_feature('1','8','1','8','$x1','$y1','$x0','$y1')"); ent("line_feature('1','8','1','8','$x0','$y1','$x0','$y0')")
+        }
         sb.append("ENDSEC;\nEND-ISO-10303-21;\n")
         return sb.toString()
     }
@@ -172,6 +178,40 @@ class DenshiNohinSfcCheckerTest {
             val g = listOf("composite_curve_org_feature('$first','1','1')")
             assertEquals(emptyList(), DenshiNohinSfcChecker.checkContent(sfc(goodLayers, geometry = g)), "first=$first")
         }
+    }
+
+    // ---- E6/E7 輪郭: 用紙(A0..A3) × 線幅番号 × レイヤ × 余白 の全組合せ -----------------------------
+
+    private fun frameSfc(code: Int, w: Int, h: Int, widthIdx: Int, layer: String, margin: Int): String {
+        val lines = listOf(
+            "line_feature('1','8','1','$widthIdx','$margin','$margin','${w - margin}','$margin')",
+            "line_feature('1','8','1','$widthIdx','${w - margin}','$margin','${w - margin}','${h - margin}')",
+            "line_feature('1','8','1','$widthIdx','${w - margin}','${h - margin}','$margin','${h - margin}')",
+            "line_feature('1','8','1','$widthIdx','$margin','${h - margin}','$margin','$margin')",
+        )
+        return sfc(listOf(layer, "C-STR"), sheet = "'s','$code','1','$w','$h'", geometry = lines, frame = false)
+    }
+
+    @Test
+    fun `輪郭の余白と線幅とレイヤを用紙ごとの標準で判定する`() {
+        val sheets = mapOf(0 to (1189 to 841), 1 to (841 to 594), 2 to (594 to 420), 3 to (420 to 297))
+        for ((code, wh) in sheets) {
+            val spec = SheetFrame.SPECS.getValue(code)
+            for (widthIdx in 1..9) for (layer in listOf("C-TTL", "C-BGD")) for (margin in listOf(5, 10, 14, 20, 28, 30)) {
+                val f = DenshiNohinSfcChecker.checkContent(frameSfc(code, wh.first, wh.second, widthIdx, layer, margin))
+                val ids = f.map { it.ruleId }
+                val tag = "code=$code width=$widthIdx layer=$layer margin=$margin $f"
+                assertEquals(margin < spec.marginMm, "E6-FRAME-MARGIN" in ids, tag)
+                assertEquals(widthIdx != spec.lineWidthIdx, "E7-FRAME-WIDTH" in ids, tag)
+                assertEquals(layer != "C-TTL", "E7-FRAME-LAYER" in ids, tag)
+            }
+        }
+    }
+
+    @Test
+    fun `輪郭が無い図面は E6-FRAME-MISSING`() {
+        val f = DenshiNohinSfcChecker.checkContent(sfc(goodLayers, frame = false))
+        assertTrue("E6-FRAME-MISSING" in f.map { it.ruleId }, f.toString())
     }
 
     // ---- 構文 ---------------------------------------------------------------------------------

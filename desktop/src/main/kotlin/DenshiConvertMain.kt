@@ -17,6 +17,16 @@ import kotlin.system.exitProcess
  * 出力先が既にあれば上書きしない。変換後に検査を走らせ、ERROR があれば終了コード 2。
  */
 fun main(args: Array<String>) {
+    if (args.isNotEmpty() && args[0] == "--check") { // 検査だけ: --check <a.sfc> [b.sfc ...]
+        var bad = 0
+        for (a in args.drop(1)) {
+            val f = DenshiNohinSfcChecker.checkFile(File(a))
+            println("== " + File(a).name)
+            println(DenshiNohinSfcChecker.report(f))
+            if (f.any { it.severity == Severity.ERROR }) bad++
+        }
+        exitProcess(if (bad > 0) 2 else 0)
+    }
     if (args.size != 2) { System.err.println("usage: DenshiConvertMain <in.tfv|in.dxf> <out.sfc>"); exitProcess(64) }
     val input = File(args[0]); val output = File(args[1])
     if (!input.isFile) { System.err.println("入力が無い: $input"); exitProcess(66) }
@@ -36,7 +46,7 @@ fun main(args: Array<String>) {
     if (r.sfc.isEmpty()) { System.err.println("図形が読めなかった: $input"); exitProcess(1) }
     output.writeBytes(r.sfc.toByteArray(Charset.forName("MS932")))
     println("入力 ${input.name}: 線${parsed.lines.size} 円${parsed.circles.size} 弧${parsed.arcs.size} 折線${parsed.lwPolylines.size} 文字${parsed.texts.size} ハッチ${parsed.hatches.size}")
-    println("出力 ${output.name}: レイヤ${r.layers} 縮尺1/${Math.round(1.0 / r.scale)}")
+    println("出力 ${output.name}: レイヤ${r.layers} 縮尺1/${Math.round(1.0 / r.scale)} 輪郭の余白(左,下,右,上)=${r.frameMargins?.joinToString(",") { "%.1f".format(it) }}mm")
     if (r.unmapped.isNotEmpty()) println("対応表に無い元レイヤ(C-DOCへ): ${r.unmapped}")
     if (r.skipped.isNotEmpty()) println("簡略化: ${r.skipped}")
     val findings = DenshiNohinSfcChecker.checkFile(output)

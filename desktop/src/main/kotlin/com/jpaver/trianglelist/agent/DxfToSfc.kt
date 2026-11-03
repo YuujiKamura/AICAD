@@ -44,11 +44,11 @@ object DenshiLayerMap {
 
     /**
      * 基準レイヤ → 線幅番号(1..9 = 0.13 0.18 0.25 0.35 0.5 0.7 1.0 1.4 2.0)。
-     * 過去の提出図面の使い分け(外枠 1.4 / 構造物 0.5 / 他 0.13)に合わせた暫定値。
+     * 過去の提出図面の使い分け(構造物 0.5 / 他 0.13)に合わせた暫定値。表題欄は 0.25、枠は 0.5。
      */
     fun widthIndexFor(layer: String): Int = when {
-        layer == "C-TTL" -> 8
-        layer.startsWith("C-TTL") -> 3
+        layer == "C-TTL" -> 3          // 表題欄の罫線。全部 1.4 にすると内側の罫線まで太くなる(CADWe'll で確認)
+        layer.startsWith("C-TTL") -> 5 // 枠
         layer.startsWith("C-STR") -> 5
         else -> 1
     }
@@ -65,6 +65,8 @@ object DxfToSfc {
         /** 紙(mm) / モデル の縮尺。紙座標 = モデル座標 × scale + offset */
         val scale: Double,
         val skipped: Map<String, Int>,
+        /** 検出した輪郭の余白(左,下,右,上 mm)。輪郭が見つからなければ null */
+        val frameMargins: List<Double>? = null,
     )
 
     private val STANDARD_DENOMINATORS = listOf(1, 2, 5, 10, 20, 25, 30, 40, 50, 100, 150, 200, 250, 300, 500, 1000, 2000, 2500, 5000)
@@ -96,7 +98,7 @@ object DxfToSfc {
         var best: DoubleArray? = null
         var bestArea = 0.0
         for (p in src.lwPolylines) {
-            if (p.vertices.size !in 4..5) continue
+            if (p.vertices.size !in 4..6) continue
             val xs = p.vertices.map { it.first }; val ys = p.vertices.map { it.second }
             val x0 = xs.min(); val x1 = xs.max(); val y0 = ys.min(); val y1 = ys.max()
             val w = x1 - x0; val h = y1 - y0
@@ -109,6 +111,14 @@ object DxfToSfc {
             if (w * h > bestArea) { bestArea = w * h; best = doubleArrayOf(x0, y0, x1, y1) }
         }
         return best
+    }
+
+    /** 折れ線が軸平行な矩形(頂点4〜6、重複・閉じ点を許す)なら 2、他は 0 */
+    private fun rectKind(v: List<Pair<Double, Double>>): Int {
+        if (v.size !in 4..6) return 0
+        val x0 = v.minOf { it.first }; val x1 = v.maxOf { it.first }; val y0 = v.minOf { it.second }; val y1 = v.maxOf { it.second }
+        val eps = max(x1 - x0, y1 - y0) * 1e-9
+        return if (v.all { (x, y) -> (Math.abs(x - x0) < eps || Math.abs(x - x1) < eps) && (Math.abs(y - y0) < eps || Math.abs(y - y1) < eps) }) 2 else 0
     }
 
     /** DxfText の(水平0..2, 垂直0..3) → SXF の配置番号 1..9（テンキー配置、7-8-9 が上段）。 */
@@ -154,35 +164,35 @@ object DxfToSfc {
         val used = linkedSetOf("C-TTL", "C-TTL-FRAM") // 先頭固定。実際に使われなかったものは後で外す
 
         // 描画は「紙座標への写像 (s, ox, oy) とレイヤ番号表」が決まってから文字列化する
-        class Item(val layer: String, val x0: Double, val y0: Double, val x1: Double, val y1: Double, val build: (idx: Int, s: Double, ox: Double, oy: Double) -> String)
+        class Item(var layer: String, val x0: Double, val y0: Double, val x1: Double, val y1: Double, val kind: Int, val build: (idx: Int, wi: Int) -> String) { var width: Int = DenshiLayerMap.widthIndexFor(layer) }
         val items = mutableListOf<Item>()
 
         for (l in src.lines) {
             val layer = std(l.layer); used += layer
-            items += Item(layer, min(l.x1, l.x2), min(l.y1, l.y2), max(l.x1, l.x2), max(l.y1, l.y2)) { idx, s, ox, oy ->
-                "line_feature('$idx','${aciToSxf(l.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${fmt(l.x1)}','${fmt(l.y1)}','${fmt(l.x2)}','${fmt(l.y2)}')"
+            items += Item(layer, min(l.x1, l.x2), min(l.y1, l.y2), max(l.x1, l.x2), max(l.y1, l.y2), 1) { idx, wi ->
+                "line_feature('$idx','${aciToSxf(l.color)}','1','$wi','${fmt(l.x1)}','${fmt(l.y1)}','${fmt(l.x2)}','${fmt(l.y2)}')"
             }
         }
         for (c in src.circles) {
             val layer = std(c.layer); used += layer
-            items += Item(layer, c.centerX - c.radius, c.centerY - c.radius, c.centerX + c.radius, c.centerY + c.radius) { idx, _, _, _ ->
-                "circle_feature('$idx','${aciToSxf(c.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${fmt(c.centerX)}','${fmt(c.centerY)}','${fmt(c.radius)}')"
+            items += Item(layer, c.centerX - c.radius, c.centerY - c.radius, c.centerX + c.radius, c.centerY + c.radius, 0) { idx, wi ->
+                "circle_feature('$idx','${aciToSxf(c.color)}','1','$wi','${fmt(c.centerX)}','${fmt(c.centerY)}','${fmt(c.radius)}')"
             }
         }
         for (a in src.arcs) {
             val layer = std(a.layer); used += layer
-            items += Item(layer, a.centerX - a.radius, a.centerY - a.radius, a.centerX + a.radius, a.centerY + a.radius) { idx, _, _, _ ->
-                "arc_feature('$idx','${aciToSxf(a.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${fmt(a.centerX)}','${fmt(a.centerY)}','${fmt(a.radius)}','1','${fmt(a.startAngle)}','${fmt(a.endAngle)}')"
+            items += Item(layer, a.centerX - a.radius, a.centerY - a.radius, a.centerX + a.radius, a.centerY + a.radius, 0) { idx, wi ->
+                "arc_feature('$idx','${aciToSxf(a.color)}','1','$wi','${fmt(a.centerX)}','${fmt(a.centerY)}','${fmt(a.radius)}','1','${fmt(a.startAngle)}','${fmt(a.endAngle)}')"
             }
         }
         for (p in src.lwPolylines) {
             if (p.vertices.size < 2) { skipped.merge("polyline<2点", 1, Int::plus); continue }
             val layer = std(p.layer); used += layer
             val pts = if (p.isClosed) p.vertices + p.vertices.first() else p.vertices
-            items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }) { idx, _, _, _ ->
+            items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices)) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
-                "polyline_feature('$idx','${aciToSxf(p.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${pts.size}','($xs)','($ys)')"
+                "polyline_feature('$idx','${aciToSxf(p.color)}','1','$wi','${pts.size}','($xs)','($ys)')"
             }
         }
         for (h in src.hatches) {
@@ -191,16 +201,16 @@ object DxfToSfc {
             val layer = std(h.layer); used += layer
             skipped.merge("hatch塗り(輪郭のみ出力)", 1, Int::plus)
             val pts = h.vertices + h.vertices.first()
-            items += Item(layer, h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }) { idx, _, _, _ ->
+            items += Item(layer, h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }, 0) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
-                "polyline_feature('$idx','${aciToSxf(h.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${pts.size}','($xs)','($ys)')"
+                "polyline_feature('$idx','${aciToSxf(h.color)}','1','$wi','${pts.size}','($xs)','($ys)')"
             }
         }
         for (t in src.texts) {
             if (t.text.isEmpty()) continue
             val layer = std(t.layer); used += layer
-            items += Item(layer, t.x, t.y, t.x, t.y) { idx, _, _, _ ->
+            items += Item(layer, t.x, t.y, t.x, t.y, 0) { idx, wi ->
                 val w = sjisByteLength(t.text) * t.height * (src.monospaceAdvance?.div(2.0) ?: 0.5)
                 val rot = if (t.rotation < 0) 360 + t.rotation else t.rotation
                 "text_string_feature('$idx','${aciToSxf(t.color)}','1',\\'${t.text}\\','${fmt(t.x)}','${fmt(t.y)}','${fmt(t.height)}','${fmt(w)}','0.00','${fmt(rot)}','0.00','${tenkey(t.alignH, t.alignV)}','1')"
@@ -247,6 +257,23 @@ object DxfToSfc {
         val ox = SHEET_W / 2 - (fx0 + fx1) / 2 * scale
         val oy = SHEET_H / 2 - (fy0 + fy1) / 2 * scale
 
+        // ---- 2b. 輪郭(外枠)の整理: 表1-2 に合わせて C-TTL・標準線幅にし、紙の端の線/矩形は出力しない ----------------
+        val sheetBoxW = SHEET_W; val sheetBoxH = SHEET_H
+        val segs = kept.withIndex().mapNotNull { (i, it) ->
+            val X0 = it.x0 * scale + ox; val X1 = it.x1 * scale + ox; val Y0 = it.y0 * scale + oy; val Y1 = it.y1 * scale + oy
+            when (it.kind) { 1 -> SheetFrame.Seg(i, X0, Y0, X1, Y1); 2 -> SheetFrame.Seg(i, X0, Y0, X1, Y1, isRect = true); else -> null }
+        }
+        val frame = SheetFrame.find(segs, sheetBoxW, sheetBoxH)
+        var frameMargins: List<Double>? = null
+        if (frame != null) {
+            frameMargins = frame.margins(sheetBoxW, sheetBoxH)
+            val spec = SheetFrame.SPECS.getValue(1) // 用紙は A1 固定
+            frame.members.forEach { i -> kept[i].layer = "C-TTL"; kept[i].width = spec.lineWidthIdx; used += "C-TTL" }
+            if (frame.paperEdge.isNotEmpty()) skipped["用紙の端の線/矩形を除去"] = frame.paperEdge.size
+            val drop = frame.paperEdge.toSet()
+            kept = kept.filterIndexed { i, _ -> i !in drop }
+        }
+
         // ---- 3. レイヤ表（使った物だけ。TTL・TTL-FRAM は枠が無くても先頭に確保しない） -----------
         val usedByItems = kept.map { it.layer }.toSet()
         val layers = used.filter { it in usedByItems }
@@ -278,7 +305,7 @@ object DxfToSfc {
         ent("pre_defined_font_feature(\\'continuous\\')")
         for (wd in listOf("0.130000", "0.250000", "0.500000", "1.400000")) ent("width_feature('$wd')")
         ent("text_font_feature(\\'ＭＳ ゴシック\\')")
-        for (it in kept) ent(it.build(layerIdx.getValue(it.layer), scale, ox, oy))
+        for (it in kept) ent(it.build(layerIdx.getValue(it.layer), it.width))
         ent("sfig_org_feature(\\'ﾍﾞｰｽ\\','2')")
         ent("sfig_locate_feature('0',\\'ﾍﾞｰｽ\\','${fmt(ox)}','${fmt(oy)}','0.00000000000000','${"%.14f".format(Locale.ROOT, scale)}','${"%.14f".format(Locale.ROOT, scale)}')")
         ent("drawing_sheet_feature(\\'${title}\\','1','1','841','594')")
@@ -286,6 +313,6 @@ object DxfToSfc {
         apnd("ENDSEC;")
         apnd("END-ISO-10303-21;")
 
-        return Result(sb.toString(), unmapped, layers, scale, skipped)
+        return Result(sb.toString(), unmapped, layers, scale, skipped, frameMargins)
     }
 }

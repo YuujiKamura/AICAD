@@ -33,17 +33,13 @@ class DxfToSfcTest {
     }
 
     @Test
-    fun `枠を含む図面は検査に完全合格する`() {
-        val src = DxfParseResult(
-            lines = listOf(
-                DxfLine(0.0, 0.0, 420000.0, 0.0, 7, "FRAME"),
-                DxfLine(0.0, 0.0, 0.0, 297000.0, 7, "ROAD"),
-                DxfLine(0.0, 0.0, 1000.0, 1000.0, 7, "PAVEMENT_HATCH"),
-            ),
+    fun `基準どおりの枠・構造物・表題を持つ図面は検査に完全合格する`() {
+        val base = frameSource(20.0, "rect4")
+        val src = base.copy(
+            lines = base.lines + DxfLine(1000.0, 1000.0, 5000.0, 5000.0, 7, "PAVEMENT_HATCH"),
             texts = listOf(DxfText(10.0, 10.0, "表題", 3000.0, 0.0, 7, 0, 0, "TITLE_BLOCK")),
         )
         val r = DxfToSfc.convert(src, "枠あり", "枠あり.sfc", now = fixed)
-        assertEquals(listOf("C-TTL", "C-TTL-FRAM", "C-BGD", "C-STR"), r.layers)
         assertEquals(emptyList(), DenshiNohinSfcChecker.checkContent(r.sfc))
     }
 
@@ -170,6 +166,42 @@ class DxfToSfcTest {
             assertEquals(DxfToSfc.SXF_COLOUR_NAMES, declared, "aci=$aci")
             val used = Regex("""line_feature\('\d+','(\d+)'""").find(sfc)!!.groupValues[1].toInt()
             assertTrue(used in 1..declared.size, "aci=$aci used=$used")
+        }
+    }
+
+    // ---- 輪郭(外枠): 表現(4線/矩形5点/矩形6点) × 余白 の全組合せ ------------------------------------
+
+    private fun frameSource(marginMm: Double, repr: String): DxfParseResult {
+        val k = 500.0 // 1/500
+        val sw = 841.0 * k; val sh = 594.0 * k
+        val m = marginMm * k
+        val x0 = m; val y0 = m; val x1 = sw - m; val y1 = sh - m
+        val sheet = DxfLwPolyline(listOf(0.0 to 0.0, sw to 0.0, sw to sh, 0.0 to sh), true, 7, "0")
+        val inner = (0 until 30).map { i -> DxfLine(x0 + 5000.0 + i * 3000, y0 + 5000.0 + i * 2000, x0 + 6000.0 + i * 3000, y0 + 6000.0 + i * 2000, 7, "ROAD") }
+        val frame: Pair<List<DxfLine>, List<DxfLwPolyline>> = when (repr) {
+            "lines" -> listOf(
+                DxfLine(x0, y0, x1, y0, 7, "0"), DxfLine(x1, y0, x1, y1, 7, "0"), DxfLine(x1, y1, x0, y1, 7, "0"), DxfLine(x0, y1, x0, y0, 7, "0"),
+            ) to emptyList()
+            "rect4" -> emptyList<DxfLine>() to listOf(DxfLwPolyline(listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1), true, 7, "FRAME"))
+            else -> emptyList<DxfLine>() to listOf(DxfLwPolyline(listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1, x0 to y1, x0 to y0), false, 7, "FRAME"))
+        }
+        return DxfParseResult(lines = inner + frame.first, lwPolylines = listOf(sheet) + frame.second)
+    }
+
+    @Test
+    fun `輪郭は C-TTL の A1 標準線幅にそろい 紙の端の矩形は除かれ 余白不足だけが警告される`() {
+        for (repr in listOf("lines", "rect4", "rect6")) for (margin in listOf(10.0, 15.0, 20.0, 25.0, 40.0)) {
+            val r = DxfToSfc.convert(frameSource(margin, repr), "t", "t.sfc", now = fixed)
+            val tag = "repr=$repr margin=$margin skipped=${r.skipped}"
+            assertTrue(r.layers.contains("C-TTL"), tag)
+            assertEquals(1, r.skipped["用紙の端の線/矩形を除去"], tag)
+            val fm = r.frameMargins
+            assertTrue(fm != null && fm.all { Math.abs(it - margin) < 0.01 }, "$tag margins=$fm")
+            val f = DenshiNohinSfcChecker.checkContent(r.sfc)
+            assertEquals(margin < 20.0, "E6-FRAME-MARGIN" in f.map { it.ruleId }, "$tag $f")
+            assertTrue("E7-FRAME-WIDTH" !in f.map { it.ruleId }, "$tag $f")
+            assertTrue("E7-FRAME-LAYER" !in f.map { it.ruleId }, "$tag $f")
+            assertTrue("E6-FRAME-MISSING" !in f.map { it.ruleId }, "$tag $f")
         }
     }
 

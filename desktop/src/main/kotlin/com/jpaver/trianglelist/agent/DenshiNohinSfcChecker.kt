@@ -2,6 +2,7 @@ package com.jpaver.trianglelist.agent
 
 import java.io.File
 import java.nio.charset.Charset
+import kotlin.math.abs
 
 /**
  * 電子納品対象図面(SFC)の基準適合検査。
@@ -96,6 +97,7 @@ object DenshiNohinSfcChecker {
         checkLayerNames(layers, out)
         checkRequiredObjects(layers, out)
         checkSheet(ents, out)
+        checkFrame(ents, layers, out)
         checkAttributes(ents, layers, out)
         return out
     }
@@ -158,6 +160,83 @@ object DenshiNohinSfcChecker {
         val isA1 = code == DenshiNohinRules.SHEET_CODE_A1 && w == DenshiNohinRules.A1_W && h == DenshiNohinRules.A1_H
         if (!isA1) {
             out += DenshiFinding("E3-SHEET-A1", Severity.WARN, "用紙", "A1横(841x594)ではない: コード=$code ${w}x$h", DenshiNohinRules.SRC_SHEET)
+        }
+    }
+
+    // ---- E6/E7 輪郭(外枠): 余白・線の太さ・レイヤ ---------------------------------------------
+
+    /** 輪郭の候補図形に付く属性 */
+    private data class FrameAttr(val layer: String, val widthIdx: Int)
+
+    private fun checkFrame(ents: List<Ent>, layers: List<String>, out: MutableList<DenshiFinding>) {
+        val sheet = ents.firstOrNull { it.name == "drawing_sheet_feature" } ?: return
+        val spec = SheetFrame.SPECS[sheet.args.getOrNull(1)?.toIntOrNull() ?: return] ?: return
+        val w = sheet.args.getOrNull(3)?.toDoubleOrNull() ?: return
+        val h = sheet.args.getOrNull(4)?.toDoubleOrNull() ?: return
+
+        // 部分図(sfig)の配置を用紙座標へ。sfig_org の直前までの図形がその部分図に属する（SXF の並び）。
+        val locate = HashMap<String, DoubleArray>()
+        for (e in ents) if (e.name == "sfig_locate_feature") {
+            val a = e.args
+            if (a.size >= 7 && (a[4].toDoubleOrNull() ?: 1.0) == 0.0) {
+                locate[a[1]] = doubleArrayOf(a[2].toDoubleOrNull() ?: 0.0, a[3].toDoubleOrNull() ?: 0.0, a[5].toDoubleOrNull() ?: 1.0, a[6].toDoubleOrNull() ?: 1.0)
+            }
+        }
+        val segs = mutableListOf<SheetFrame.Seg>()
+        val attrs = HashMap<Int, FrameAttr>()
+        var pending = mutableListOf<Ent>()
+        fun flush(tf: DoubleArray?) {
+            if (tf == null) { pending = mutableListOf(); return }
+            for (e in pending) {
+                val layer = layers.getOrNull((e.args.getOrNull(0)?.toIntOrNull() ?: 0) - 1) ?: continue
+                val wi = e.args.getOrNull(3)?.toIntOrNull() ?: 0
+                fun X(v: Double) = v * tf[2] + tf[0]
+                fun Y(v: Double) = v * tf[3] + tf[1]
+                when (e.name) {
+                    "line_feature" -> {
+                        val v = e.args.drop(4).take(4).map { it.toDoubleOrNull() ?: return@flush }
+                        val x0 = X(minOf(v[0], v[2])); val x1 = X(maxOf(v[0], v[2])); val y0 = Y(minOf(v[1], v[3])); val y1 = Y(maxOf(v[1], v[3]))
+                        segs += SheetFrame.Seg(e.id, x0, y0, x1, y1); attrs[e.id] = FrameAttr(layer, wi)
+                    }
+                    "polyline_feature" -> {
+                        val xs = e.args.getOrNull(5)?.trim('(', ')')?.split(',')?.mapNotNull { it.toDoubleOrNull() } ?: continue
+                        val ys = e.args.getOrNull(6)?.trim('(', ')')?.split(',')?.mapNotNull { it.toDoubleOrNull() } ?: continue
+                        if (xs.size !in 4..6 || xs.size != ys.size) continue
+                        val x0 = xs.min(); val x1 = xs.max(); val y0 = ys.min(); val y1 = ys.max()
+                        val eps = maxOf(x1 - x0, y1 - y0) * 1e-9
+                        val isRect = xs.indices.all { (abs(xs[it] - x0) < eps || abs(xs[it] - x1) < eps) && (abs(ys[it] - y0) < eps || abs(ys[it] - y1) < eps) }
+                        if (isRect) { segs += SheetFrame.Seg(e.id, X(x0), Y(y0), X(x1), Y(y1), isRect = true); attrs[e.id] = FrameAttr(layer, wi) }
+                    }
+                }
+            }
+            pending = mutableListOf()
+        }
+        for (e in ents) {
+            when (e.name) {
+                "sfig_org_feature" -> flush(locate[e.args.getOrNull(0).orEmpty()])
+                "line_feature", "polyline_feature" -> pending += e
+            }
+        }
+        flush(doubleArrayOf(0.0, 0.0, 1.0, 1.0)) // 部分図に属さない図形は用紙座標
+
+        val frame = SheetFrame.find(segs, w, h)
+        if (frame == null) {
+            out += DenshiFinding("E6-FRAME-MISSING", Severity.WARN, "輪郭", "紙の端より内側に輪郭(外枠)が見つからない", SheetFrame.SRC)
+            return
+        }
+        val m = frame.margins(w, h)
+        if (m.any { it < spec.marginMm - 1e-6 }) {
+            out += DenshiFinding("E6-FRAME-MARGIN", Severity.WARN, "輪郭", "輪郭外の余白(左,下,右,上)=${m.joinToString(",") { "%.1f".format(it) }}mm が ${spec.name} の標準 ${spec.marginMm.toInt()}mm 以上でない", SheetFrame.SRC)
+        }
+        val badWidth = frame.members.filter { attrs[it]?.widthIdx != spec.lineWidthIdx }
+        if (badWidth.isNotEmpty()) {
+            val got = badWidth.mapNotNull { attrs[it]?.widthIdx }.toSortedSet()
+            out += DenshiFinding("E7-FRAME-WIDTH", Severity.WARN, "輪郭線", "線幅番号 $got が ${spec.name} の標準 ${spec.lineWidthMm}mm(番号${spec.lineWidthIdx})でない(${badWidth.size}本)", SheetFrame.SRC)
+        }
+        val badLayer = frame.members.filter { parseLayerName(attrs[it]?.layer.orEmpty())?.second != "TTL" }
+        if (badLayer.isNotEmpty()) {
+            val got = badLayer.mapNotNull { attrs[it]?.layer }.toSortedSet()
+            out += DenshiFinding("E7-FRAME-LAYER", Severity.WARN, "輪郭線", "輪郭線のレイヤ $got が図面オブジェクト TTL(外枠・表題欄)でない", "${DenshiNohinRules.SRC_LAYER_TABLE} 表1-4")
         }
     }
 
