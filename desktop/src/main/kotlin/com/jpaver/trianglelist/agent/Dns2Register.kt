@@ -32,8 +32,8 @@ object Dns2Register {
      * @param thumbnail 縮小画像(JPEG)
      * @param sourcePath 取り込み元として記録するパス(Files.SourceFileName)
      */
-    fun register(dns2: File, likeDocId: Int, sfc: File, name: String, scale: String, thumbnail: ByteArray,
-                 sourcePath: String = sfc.absolutePath, now: LocalDateTime = LocalDateTime.now()): Result {
+    fun register(dns2: File, likeDocId: Int?, sfc: File, name: String, scale: String, thumbnail: ByteArray,
+                 sourcePath: String = sfc.absolutePath, now: LocalDateTime = LocalDateTime.now(), fldId: Int? = null): Result {
         val db = File(dns2, "DB"); val docsDir = File(dns2, "DOCS")
         require(db.isDirectory && docsDir.isDirectory) { "DNS2 フォルダではない: $dns2" }
         require(sfc.isFile) { "ファイルが無い: $sfc" }
@@ -45,13 +45,21 @@ object Dns2Register {
         val t = HashMap<String, Dns2Table>()
         fun tbl(n: String) = t.getOrPut(n) { Dns2Table.open(db, n) }
 
-        val like = tbl("Docs").rows().firstOrNull { it.values["DocID"] == likeDocId } ?: error("手本の書類 $likeDocId が無い")
+        // 手本: 指定の書類、無ければ同じ種類の図面(有効な行を先に、無ければ削除済みの行。削除済みは長い値が空なので空行 CRLF で埋める)
+        val targetType = fldId?.let { f -> tbl("Folders").rows().firstOrNull { it.values["FldID"] == f }?.values?.get("DocType") as Int? ?: error("フォルダ $f が無い") }
+        val like = if (likeDocId != null) tbl("Docs").rows().firstOrNull { it.values["DocID"] == likeDocId } ?: error("手本の書類 $likeDocId が無い")
+            else tbl("Docs").rows(includeDeleted = true).filter { it.values["DocType"] in INFO_TABLE.keys && (targetType == null || it.values["DocType"] == targetType) }
+                .sortedBy { it.deleted }.firstOrNull() ?: error("手本にする図面が DB に 1 件も無い(最初の 1 件は人がデキスパートで取り込む)")
         val docType = like.values["DocType"] as Int
+        require(targetType == null || targetType == docType) { "フォルダ $fldId の種類 $targetType は手本の図面の種類 $docType と違う" }
         val infoName = INFO_TABLE[docType] ?: error("手本の書類の種類 $docType は図面ではない")
+        val likeDocKey = like.values["DocID"] as Int
         val likeInfoId = like.values["InfoID"] as Int
-        val likeInfo = tbl(infoName).rows().single { it.values["InfoID"] == likeInfoId }
-        val likeFile = tbl("Files").rows().single { it.values["DocID"] == likeDocId }
-        val likeFileInfo = tbl("FileInfo").rows().single { it.values["InfoID"] == likeFile.values["InfoID"] }
+        fun fillBlobs(table: String, v: Map<String, Any?>) = v + tbl(table).fields.filter { it.type == 3 && v[it.name] == null }.associate { it.name to "\r\n" }
+        val likeInfo = tbl(infoName).rows(includeDeleted = true).sortedBy { it.deleted }.first { it.values["InfoID"] == likeInfoId }
+            .let { if (it.deleted) fillBlobs(infoName, it.values) else it.values }
+        val likeFile = tbl("Files").rows(includeDeleted = true).sortedBy { it.deleted }.first { it.values["DocID"] == likeDocKey }
+        val likeFileInfo = tbl("FileInfo").rows(includeDeleted = true).sortedBy { it.deleted }.first { it.values["InfoID"] == likeFile.values["InfoID"] }
         require(tbl("Files").rows().none { (it.values["FileName"] as String?).equals(fileName, true) }) { "同じファイル名の書類がもうある: $fileName" }
 
         val kinds = tbl("DrawKindInfo").rows().filter { it.values["DrawKind"] == kind }
@@ -75,16 +83,16 @@ object Dns2Register {
 
         tbl("Thumb").insert(mapOf("ThumbID" to thumbId, "ThumbNail" to thumbnail, "UpdateDate" to Dns2Table.timestamp(mtime)))
         tbl("FileInfo").insert(likeFileInfo.values + mapOf("InfoID" to fileInfoId))
-        tbl(infoName).insert(likeInfo.values + mapOf(
+        tbl(infoName).insert(likeInfo + mapOf(
             "InfoID" to infoId, "Name" to name, "LifeCycle" to life, "ReferenceNumber" to ref, "DrawNumberF" to num,
             "RevisonHistory" to rev, "Scale" to scale, "DrawNumber" to num.toInt().toString(), "DrawID" to drawId, "UpdateDate" to nowTs))
         for (sub in listOf("_CtrlPts", "_NewLayer", "_PlnCrdnt")) {
             val st = tbl(infoName + sub)
-            st.rows().filter { it.values["InfoID"] == likeInfoId }.forEach { st.insert(it.values + mapOf("InfoID" to infoId)) }
+            st.rows(includeDeleted = like.deleted).filter { it.values["InfoID"] == likeInfoId }.forEach { st.insert(it.values + mapOf("InfoID" to infoId)) }
         }
-        val fld = like.values["FldID"] as Int
+        val fld = fldId ?: like.values["FldID"] as Int
         val sort = (tbl("Docs").rows().filter { it.values["FldID"] == fld }.maxOfOrNull { it.values["SortOrder"] as Int? ?: 0 } ?: 0) + 1
-        tbl("Docs").insert(like.values + mapOf("DocID" to docId, "InfoID" to infoId, "SortOrder" to sort, "CreationDate" to nowTs, "UpdateDate" to nowTs))
+        tbl("Docs").insert(like.values + mapOf("DocID" to docId, "FldID" to fld, "InfoID" to infoId, "SortOrder" to sort, "CreationDate" to nowTs, "UpdateDate" to nowTs))
         tbl("Files").insert(likeFile.values + mapOf("FileID" to fileId, "DocID" to docId, "InfoID" to fileInfoId, "ThumbID" to thumbId,
             "FileName" to fileName, "SourceFileName" to sourcePath, "SortOrder" to 1, "UpdateDate" to Dns2Table.timestamp(mtime)))
 
@@ -139,8 +147,11 @@ object Dns2Register {
         val infoName = DOC_TABLE[docType] ?: error("フォルダ $fldId の種類 $docType は PDF の書類ではない(図面は register)")
         val folderInfo = tbl(infoName).rows().singleOrNull { it.values["InfoID"] == folder.values["InfoID"] }
             ?: error("フォルダ $fldId の既定の行($infoName ${folder.values["InfoID"]})が無い")
-        val likeDoc = tbl("Docs").rows().firstOrNull() ?: error("手本にする書類が 1 件も無い(最初の 1 件は人が取り込む)")
-        val likeFile = tbl("Files").rows().first { it.values["DocID"] == likeDoc.values["DocID"] }
+        // 手本は有効な書類を先に、全部消えていれば削除済みの行(Docs・Files は長い値を持たないので削除済みでも全部の項目が残る)
+        val allFiles = tbl("Files").rows(includeDeleted = true).sortedBy { it.deleted }
+        val likeDoc = tbl("Docs").rows(includeDeleted = true).sortedBy { it.deleted }.firstOrNull { d -> allFiles.any { it.values["DocID"] == d.values["DocID"] } }
+            ?: error("手本にする書類が 1 件も無い(最初の 1 件は人が取り込む)")
+        val likeFile = allFiles.first { it.values["DocID"] == likeDoc.values["DocID"] }
         require(tbl("Files").rows().none { (it.values["FileName"] as String?).equals(fileName, true) }) { "同じファイル名の書類がもうある: $fileName" }
 
         val indexTbl = tbl("IndexTbl")

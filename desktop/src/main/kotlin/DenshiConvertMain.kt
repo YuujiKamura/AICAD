@@ -39,7 +39,7 @@ fun main(args: Array<String>) {
         com.jpaver.trianglelist.agent.Dns2Diff.diff(File(args[1]), File(args[2])).forEach { println(it) }
         exitProcess(0)
     }
-    // 登録の台帳(読むだけ): --dns2-review <DSSnnn/DNS2> [--plan <登録予定表>] [--local-drive I:] --out <台帳.html>
+    // 登録の台帳(読むだけ): --dns2-review <DSSnnn/DNS2> [--plan <確定フォルダか登録予定表>] [--local-drive I:] --out <台帳.html>
     //   予定表と DB を突き合わせ、1 件ずつ状態と縮小画像を HTML に出す。食い違いがあれば終了コード 2。
     if (args.isNotEmpty() && args[0] == "--dns2-review") {
         fun opt(n: String) = args.indexOf(n).takeIf { it > 0 && it + 1 < args.size }?.let { args[it + 1] }
@@ -48,8 +48,8 @@ fun main(args: Array<String>) {
         if (!File(dns2, "DB").isDirectory || out == null) { System.err.println("usage: --dns2-review <DSSnnn/DNS2> [--plan <tsv>] [--local-drive I:] --out <html>"); exitProcess(64) }
         System.setProperty("java.awt.headless", "true")
         val planFile = opt("--plan")?.let(::File)
-        val plan = planFile?.let { com.jpaver.trianglelist.agent.Dns2Review.parsePlan(it.readText()) }
-        val es = com.jpaver.trianglelist.agent.Dns2Review.entries(dns2, plan, planFile?.absoluteFile?.parentFile ?: File("."), opt("--local-drive"))
+        val loaded = planFile?.let { com.jpaver.trianglelist.agent.Dns2Review.loadPlan(it, dns2) }
+        val es = com.jpaver.trianglelist.agent.Dns2Review.entries(dns2, loaded?.first, loaded?.second ?: File("."), opt("--local-drive"))
         out.writeText(com.jpaver.trianglelist.agent.Dns2Review.html(es, "電子納品 登録台帳 " + dns2.absoluteFile.parentFile.name))
         es.groupingBy { it.state.label }.eachCount().forEach { (k, v) -> println("$k: $v") }
         es.filter { !it.state.ok }.forEach { println("要確認: ${it.planLine?.let { l -> "$l 行目 " } ?: ""}${it.docsName} ${it.state.label}") }
@@ -76,7 +76,7 @@ fun main(args: Array<String>) {
         try {
             if (args[0] == "--dns2-apply") {
                 val plan = opt("--plan")?.let(::File) ?: run { System.err.println("--plan <登録予定表> が要る"); exitProcess(64) }
-                com.jpaver.trianglelist.agent.Dns2Review.apply(dns2, plan, opt("--local-drive"), opt("--drive")).forEach { println(it) }
+                com.jpaver.trianglelist.agent.Dns2Review.apply(dns2, plan, opt("--local-drive"), opt("--drive"), thumbnail = ::thumbnailJpeg).forEach { println(it) }
             } else if (args[0] == "--dns2-add") {
                 val fld = rest[0].toInt()
                 val drive = opt("--drive")

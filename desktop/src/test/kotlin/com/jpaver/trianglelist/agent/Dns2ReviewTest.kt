@@ -275,7 +275,7 @@ class Dns2ReviewTest {
             val html = Dns2Review.html(Dns2Review.entries(dns2, Dns2Review.parsePlan(plan.readText()), proj, null), "台帳", now)
             assertTrue("a&amp;b.PDF" in html && "a&b.PDF" !in html, "名前はエスケープ")
             assertTrue(html.contains("class=\"pend\"") && html.contains("class=\"ng\""))
-            assertTrue(html.contains("未登録 1 件") && html.contains("予定のファイルが無い 1 件") && html.contains("予定表に無い登録 1 件"))
+            assertTrue(html.contains("未登録 1 件") && html.contains("予定のファイルが無い 1 件") && html.contains("確定フォルダに無い登録 1 件"))
             assertTrue(html.contains("→ 反映すると: 登録する") && html.contains("→ 反映すると: 消す"), "黄には反映した時にすることを出す")
             assertTrue(html.contains("予定表 1 行目") && html.contains("元: "))
         } finally { dns2.deleteRecursively(); proj.deleteRecursively() }

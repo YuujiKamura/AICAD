@@ -23,7 +23,7 @@ import javax.imageio.ImageIO
 object Dns2Review {
 
     /** @param confirmed 人が「確定」した日時(分まで)。null = 作業中(登録しない) */
-    data class PlanItem(val line: Int, val folder: String, val path: String, val name: String?, val confirmed: LocalDateTime? = null)
+    data class PlanItem(val line: Int, val folder: String, val path: String, val name: String?, val confirmed: LocalDateTime? = null, val scale: String? = null)
 
     private val CONFIRM_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
     private fun parseConfirmed(s: String?, line: Int): LocalDateTime? {
@@ -42,14 +42,15 @@ object Dns2Review {
         RENAME("登録済み・名前が予定と違う", Kind.ACTION, "名前を変える"),
         CHANGED("登録済み・元ファイルが後から変わった", Kind.ACTION, "中身を差し替える"),
         WRONG_FOLDER("登録済み・予定と違うフォルダ", Kind.ACTION, "予定のフォルダへ移す"),
-        UNPLANNED("予定表に無い登録", Kind.ACTION, "消す"),
+        UNPLANNED("確定フォルダに無い登録", Kind.ACTION, "消す"),
         DRAFT("作業中(確定するまで登録しない)", Kind.DRAFT),
         DRAFT_REGISTERED("作業中なのに登録されている", Kind.ACTION, "確定するまで外す(消す)"),
         EDITED_AFTER_CONFIRM("確定した後に元ファイルが直された", Kind.ERROR),
         SOURCE_GONE("登録済み・元ファイルが無い", Kind.ERROR),
         NO_FILE("予定のファイルが無い", Kind.ERROR),
         NO_FOLDER("予定のフォルダが無い・特定できない", Kind.ERROR),
-        DUPLICATE("予定表で同じファイル名が重なっている", Kind.ERROR);
+        DUPLICATE("同じファイル名が 2 か所にある", Kind.ERROR),
+        NO_DRAWING_INFO("図面名・縮尺が分からない(同じフォルダの DRAWINGF.XML に載せる)", Kind.ERROR);
         val ok get() = kind != Kind.ERROR
     }
 
@@ -59,6 +60,7 @@ object Dns2Review {
         val source: File?,          // 元ファイル(手元のドライブで)
         val state: State, val planLine: Int?, val docId: Int?, val dbThumb: ByteArray?,
         val planFldId: Int? = null, // 予定表のフォルダ(移す先)
+        val scale: String? = null,  // 図面の縮尺(未登録の図面を登録する時に使う)
     )
 
     private val MS932: Charset = Charset.forName("MS932")
@@ -143,6 +145,7 @@ object Dns2Review {
                     reg != null && !file.isFile -> State.SOURCE_GONE
                     reg != null && !sameBytes(File(docsDir, reg.fileName), file) -> if (editedAfter) State.EDITED_AFTER_CONFIRM else State.CHANGED
                     reg == null && editedAfter -> State.EDITED_AFTER_CONFIRM
+                    reg == null && file.isFile && folder.docType in setOf(2, 6) && (p.name == null || p.scale == null) -> State.NO_DRAWING_INFO
                     reg != null && p.name != null && p.name != infoNames[reg.docId] -> State.RENAME
                     reg != null -> State.SAME
                     !file.isFile -> State.NO_FILE
@@ -152,7 +155,7 @@ object Dns2Review {
                 out += Entry(f?.path ?: p.folder, f?.fldId, f?.docType,
                     p.name ?: reg?.let { infoNames[it.docId] }?.takeIf { it.isNotEmpty() } ?: Dns2Register.docName(file.nameWithoutExtension),
                     docsName(file), reg?.let { File(docsDir, it.fileName) } ?: file.takeIf { it.isFile }, file,
-                    state, p.line, reg?.docId, reg?.thumbId?.let { thumbs[it] }, folder?.fldId)
+                    state, p.line, reg?.docId, reg?.thumbId?.let { thumbs[it] }, folder?.fldId, p.scale)
             }
         }
         for (r in regs) {
@@ -176,19 +179,22 @@ object Dns2Review {
      * 予定表どおりに DB を揃える: 未登録は登録、名前違いは名前を変え、元が変わったものは差し替え、フォルダ違いは移し、予定表に無い登録は消す。
      * ERROR が 1 件でもあれば何も書かない。1 回で揃わない組み合わせ(移して差し替え 等)があるので、揃うまで最大 4 回回す。戻り値 = 報告の行
      */
-    fun apply(dns2: File, planFile: File, localDrive: String?, sourceDrive: String?, now: LocalDateTime = LocalDateTime.now()): List<String> {
-        val plan = parsePlan(planFile.readText())
+    fun apply(dns2: File, source: File, localDrive: String?, sourceDrive: String?, now: LocalDateTime = LocalDateTime.now(),
+              thumbnail: ((File) -> ByteArray)? = null): List<String> {
+        val (plan, base) = loadPlan(source, dns2)
         val out = mutableListOf<String>()
         repeat(4) {
-            val es = entries(dns2, plan, planFile.parentFile, localDrive)
+            val es = entries(dns2, plan, base, localDrive)
             val bad = es.filter { !it.state.ok }
             require(bad.isEmpty()) { "予定表と DB が食い違うので書かない:\n" + bad.joinToString("\n") { "  ${it.planLine?.let { l -> "${l} 行目 " } ?: ""}${it.docsName}: ${it.state.label}" } }
             val todo = es.filter { it.state.kind == Kind.ACTION }
             if (todo.isEmpty()) { if (out.isEmpty()) out += "揃っている(予定表 ${plan.size} 件)"; return out }
-            todo.firstOrNull { it.state == State.PENDING && (it.docType == 6 || it.docType == 2) }?.let { error("${it.docsName}: 未登録の図面は --dns2-register で登録する(図面名・縮尺が要る)") }
+            if (thumbnail == null) todo.firstOrNull { it.state == State.PENDING && (it.docType == 6 || it.docType == 2) }?.let { error("${it.docsName}: 図面の登録には縮小画像を作る手段が要る(アプリか --dns2-register から)") }
             fun src(f: File) = f.absoluteFile.path.replace('/', '\\').let { s -> if (sourceDrive != null && s.length > 1 && s[1] == ':') sourceDrive + s.substring(2) else s }
             for (e in todo) out += when (e.state) {
-                State.PENDING -> Dns2Register.registerDoc(dns2, e.fldId!!, e.source!!.absoluteFile, e.name, src(e.source), now).lines
+                State.PENDING -> if (e.docType == 6 || e.docType == 2)
+                    Dns2Register.register(dns2, null, e.source!!.absoluteFile, e.name, e.scale!!, thumbnail!!(e.source.absoluteFile), src(e.source), now, e.fldId).lines
+                    else Dns2Register.registerDoc(dns2, e.fldId!!, e.source!!.absoluteFile, e.name, src(e.source), now).lines
                 State.RENAME -> Dns2Register.renameDoc(dns2, e.docId!!, e.name, now)
                 State.CHANGED -> Dns2Register.replaceFile(dns2, e.docId!!, e.source!!.absoluteFile, src(e.source), now)
                 State.WRONG_FOLDER -> Dns2Register.moveDoc(dns2, e.docId!!, e.planFldId!!, now)
@@ -197,6 +203,81 @@ object Dns2Review {
             }
         }
         error("4 回回しても揃わない(形式の読み違いの疑い)")
+    }
+
+    // ---- 確定フォルダ(人が確定した資料を置くフォルダ。置いてあるものだけを DB に入れる) ----
+    //   <確定フォルダ>/<種類>/<DSS のフォルダの道筋>/<ファイル>。例 3_打合せ簿/設計図書の照査確認資料/照査報告書.pdf
+    //   図面(SFC)の図面名・縮尺は、同じフォルダの DRAWINGF.XML から読む。
+
+    val TYPE_DIR = mapOf(6 to "1_完成図", 5 to "2_施工計画書", 4 to "3_打合せ簿", 7 to "4_その他", 2 to "5_発注・変更図面", 3 to "6_特記仕様書")
+
+    /** Windows のフォルダ名に使えない文字を全角に */
+    fun dirName(s: String) = s.map { c -> "\\/:*?\"<>|".indexOf(c).let { i -> if (i < 0) c else "＼／：＊？＂＜＞｜"[i] } }.joinToString("")
+
+    fun folderDir(root: File, f: Folder) = File(root, (listOf(TYPE_DIR[f.docType] ?: "${f.docType}_?") + f.path.split(" / ").map { dirName(it.trim()) }).joinToString("/"))
+
+    /** DSS のフォルダと同じ形のフォルダを確定フォルダの下に作る(あるものはそのまま) */
+    fun makeFolderTree(root: File, folders: List<Folder>) = folders.forEach { folderDir(root, it).mkdirs() }
+
+    private val SKIP = Regex("^(DRAWINGF\\.XML|desktop\\.ini|~\\$.*|\\..*|Thumbs\\.db)$", RegexOption.IGNORE_CASE)
+
+    /** DRAWINGF.XML の 図面ファイル名 → (図面名, 縮尺) */
+    fun drawingInfo(xml: File): Map<String, Pair<String, String>> {
+        if (!xml.isFile) return emptyMap()
+        val bytes = xml.readBytes()
+        val text = String(bytes, if (String(bytes, 0, minOf(200, bytes.size), Charsets.US_ASCII).contains("UTF-8", true)) Charsets.UTF_8 else MS932)
+        fun tag(block: String, t: String) = Regex("<$t>([^<]*)</$t>").find(block)?.groupValues?.get(1)?.trim()
+        return Regex("<図面情報>(.*?)</図面情報>", RegexOption.DOT_MATCHES_ALL).findAll(text).mapNotNull { m ->
+            val b = m.groupValues[1]
+            val f = tag(b, "図面ファイル名") ?: return@mapNotNull null
+            f.uppercase() to ((tag(b, "図面名") ?: "") to (tag(b, "縮尺") ?: ""))
+        }.toMap()
+    }
+
+    /** 確定フォルダの中身を予定の形にする(置いてある = 確定)。DSS に無いフォルダに置いたものは、フォルダ欄にその場所を入れる(→ 赤) */
+    fun planFromFolder(root: File, folders: List<Folder>): List<PlanItem> {
+        val byDir = folders.associateBy { folderDir(root, it).absoluteFile.normalize() }
+        val files = root.walkTopDown().onEnter { !it.name.startsWith("_") || it == root }.filter { it.isFile && !SKIP.matches(it.name) }
+            .sortedBy { it.absolutePath }.toList()
+        val draw = HashMap<File, Map<String, Pair<String, String>>>()
+        return files.mapIndexed { i, f ->
+            val dir = f.parentFile.absoluteFile.normalize()
+            val folder = byDir[dir]
+            val info = if (f.extension.equals("sfc", true)) draw.getOrPut(dir) { drawingInfo(File(dir, "DRAWINGF.XML")) }[f.name.uppercase()] else null
+            PlanItem(i + 1, folder?.path ?: "(DSS に無いフォルダ) " + dir.relativeTo(root.absoluteFile.normalize()).path, f.relativeTo(root).path.replace('\\', '/'),
+                info?.first?.takeIf { it.isNotEmpty() }, LocalDateTime.MAX, info?.second?.takeIf { it.isNotEmpty() })
+        }
+    }
+
+    /** 予定の元: フォルダなら確定フォルダ、ファイルなら予定表(TSV)。戻り値 = (予定, 相対パスの起点) */
+    fun loadPlan(source: File, dns2: File): Pair<List<PlanItem>, File> =
+        if (source.isDirectory) planFromFolder(source, folders(File(dns2, "DB"))) to source
+        else parsePlan(source.readText()) to source.absoluteFile.parentFile
+
+    /** 確定フォルダから外す(消さずに <確定フォルダ>/_外した/日付/ へ移す) */
+    fun folderRemove(root: File, file: File, now: LocalDateTime = LocalDateTime.now()): File {
+        val dest = File(root, "_外した/" + now.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")) + "/" + file.relativeTo(root).path)
+        dest.parentFile.mkdirs()
+        require(file.renameTo(dest)) { "移せない: $file" }
+        return dest
+    }
+
+    /** 確定フォルダの中で、別の DSS フォルダへ移す */
+    fun folderMove(root: File, file: File, to: Folder): File {
+        val dest = File(folderDir(root, to), file.name)
+        require(!dest.exists()) { "移す先に同じ名前がある: $dest" }
+        dest.parentFile.mkdirs()
+        require(file.renameTo(dest)) { "移せない: $file" }
+        return dest
+    }
+
+    /** DB にだけある書類を、確定フォルダに写して残す(DOCS の実物を写す) */
+    fun folderKeep(root: File, docsFile: File, to: Folder): File {
+        val dest = File(folderDir(root, to), docsFile.name)
+        require(!dest.exists()) { "同じ名前がある: $dest" }
+        dest.parentFile.mkdirs()
+        docsFile.copyTo(dest)
+        return dest
     }
 
     // ---- 予定表の書き換え(画面から使う。行番号は変えない: 外す行は # を付けて残し、足す行は最後に) ----
