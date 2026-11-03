@@ -1,0 +1,289 @@
+package com.jpaver.trianglelist.agent
+
+import com.jpaver.trianglelist.datamanager.sjisByteLength
+import com.jpaver.trianglelist.dxf.DxfParseResult
+import java.time.LocalDateTime
+import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * 内部形式(DxfParseResult: DXF / SFC / tfv の読み込み結果)を、CAD製図基準のレイヤ名で
+ * SXF(SFC, Ver.2 レベル2 feature_mode) に書き出す。
+ *
+ * 出力は [DenshiNohinSfcChecker] を通す前提。レイヤ対応・線幅は [DenshiLayerMap] のデータで決め、
+ * 対応表に無い元レイヤは [Result.unmapped] に必ず返す（黙って握りつぶさない）。
+ */
+object DenshiLayerMap {
+    /** 元レイヤ名 → 基準レイヤ名。国交省 CAD製図基準 令和7年12月 1-5-7 / 表1-4 */
+    val DEFAULT: Map<String, String> = mapOf(
+        // 外枠・表題欄
+        "FRAME" to "C-TTL-FRAM",
+        "TITLE_BLOCK" to "C-TTL",
+        // 現況・基準（道路境界、測点、測量点）
+        "ROAD_BOUNDARY" to "C-BGD",
+        "ROAD" to "C-BGD",
+        "BOUNDARY" to "C-BGD",
+        "SURVEY" to "C-BGD",
+        "SURVEY_POINT" to "C-BMK",
+        "STATION_LINE" to "C-BMK",
+        // 当該図面で表す構造物（舗装）
+        "PAVEMENT_BORDER" to "C-STR",
+        "PAVEMENT_HATCH" to "C-STR",
+        "STRUCTURE" to "C-STR",
+        "SUBROAD" to "C-STR",
+        "HATCH" to "C-STR",
+        "REDLINE" to "C-STR",
+        // 数量・寸法・記号・文章
+        "AREA_TABLE" to "C-MTR",
+        "DIMENSION" to "C-DCR",
+        "SYMBOL" to "C-DCR",
+        "TEXT" to "C-DOC",
+        "0" to "C-DOC",
+    )
+
+    /**
+     * 基準レイヤ → 線幅番号(1..9 = 0.13 0.18 0.25 0.35 0.5 0.7 1.0 1.4 2.0)。
+     * 過去の提出図面の使い分け(外枠 1.4 / 構造物 0.5 / 他 0.13)に合わせた暫定値。
+     */
+    fun widthIndexFor(layer: String): Int = when {
+        layer == "C-TTL" -> 8
+        layer.startsWith("C-TTL") -> 3
+        layer.startsWith("C-STR") -> 5
+        else -> 1
+    }
+}
+
+object DxfToSfc {
+
+    data class Result(
+        val sfc: String,
+        /** 対応表に無く既定レイヤ(C-DOC)に落とした元レイヤ名 */
+        val unmapped: Set<String>,
+        /** 出力に使った基準レイヤ（定義順） */
+        val layers: List<String>,
+        /** 紙(mm) / モデル の縮尺。紙座標 = モデル座標 × scale + offset */
+        val scale: Double,
+        val skipped: Map<String, Int>,
+    )
+
+    private val STANDARD_DENOMINATORS = listOf(1, 2, 5, 10, 20, 25, 30, 40, 50, 100, 150, 200, 250, 300, 500, 1000, 2000, 2500, 5000)
+    private const val SHEET_W = 841.0
+    private const val SHEET_H = 594.0
+    private const val MARGIN = 0.0 // 枠が紙いっぱい(841x594)の図面を 1/N で収めるため余白は取らない
+    private const val MIN_ITEMS_FOR_TRIM = 200
+    private const val TRIM = 0.005
+    private const val DEFAULT_LAYER = "C-DOC"
+
+    /** DXF の ACI 色 → SXF の定義済み色番号(1..16)。表に無い色は白(8)。 */
+    internal fun aciToSxf(aci: Int): Int = when (aci) {
+        1 -> 2   // 赤
+        2 -> 5   // 黄
+        3 -> 3   // 緑
+        4 -> 7   // シアン
+        5 -> 4   // 青
+        6 -> 6   // マジェンタ
+        else -> 8 // 白(紙では黒)
+    }
+
+    /**
+     * 用紙枠の矩形 [x0,y0,x1,y1] を探す。条件: 頂点4〜5点の閉じた折れ線で、全頂点が外接矩形の四隅にあり、
+     * 縦横比が A 判(√2)の ±1% 以内。複数あれば最大面積。無ければ null。
+     */
+    internal fun findSheetRect(src: DxfParseResult): DoubleArray? {
+        val ratio = Math.sqrt(2.0)
+        var best: DoubleArray? = null
+        var bestArea = 0.0
+        for (p in src.lwPolylines) {
+            if (p.vertices.size !in 4..5) continue
+            val xs = p.vertices.map { it.first }; val ys = p.vertices.map { it.second }
+            val x0 = xs.min(); val x1 = xs.max(); val y0 = ys.min(); val y1 = ys.max()
+            val w = x1 - x0; val h = y1 - y0
+            if (w <= 0.0 || h <= 0.0) continue
+            val eps = max(w, h) * 1e-6
+            val corners = p.vertices.all { (x, y) -> (Math.abs(x - x0) < eps || Math.abs(x - x1) < eps) && (Math.abs(y - y0) < eps || Math.abs(y - y1) < eps) }
+            if (!corners) continue
+            val r = w / h
+            if (Math.abs(r - ratio) / ratio > 0.01) continue
+            if (w * h > bestArea) { bestArea = w * h; best = doubleArrayOf(x0, y0, x1, y1) }
+        }
+        return best
+    }
+
+    /** DxfText の(水平0..2, 垂直0..3) → SXF の配置番号 1..9（テンキー配置、7-8-9 が上段）。 */
+    internal fun tenkey(alignH: Int, alignV: Int): Int {
+        val row = when (alignV) { 2 -> 1; 3 -> 2; else -> 0 }
+        return 1 + alignH.coerceIn(0, 2) + 3 * row
+    }
+
+    /** SFC の文字列は非 ASCII を \X2\UTF16HEX\X0\ で書く（FILE_NAME 用）。 */
+    internal fun x2(s: String): String {
+        val sb = StringBuilder()
+        var inWide = false
+        for (c in s) {
+            if (c.code in 0x20..0x7E && c != '\'' && c != '\\') {
+                if (inWide) { sb.append("\\X0\\"); inWide = false }
+                sb.append(c)
+            } else {
+                if (!inWide) { sb.append("\\X2\\"); inWide = true }
+                sb.append(String.format(Locale.ROOT, "%04X", c.code))
+            }
+        }
+        if (inWide) sb.append("\\X0\\")
+        return sb.toString()
+    }
+
+    private fun fmt(v: Double): String = String.format(Locale.ROOT, "%.6f", v)
+
+    fun convert(
+        src: DxfParseResult,
+        title: String,
+        fileName: String,
+        layerMap: Map<String, String> = DenshiLayerMap.DEFAULT,
+        now: LocalDateTime = LocalDateTime.now(),
+    ): Result {
+        val unmapped = sortedSetOf<String>()
+        fun std(layer: String): String = layerMap[layer] ?: layerMap[layer.uppercase()] ?: run {
+            unmapped += layer
+            DEFAULT_LAYER
+        }
+
+        // ---- 1. 図形を基準レイヤ付きに正規化し、範囲を測る -------------------------------
+        val skipped = mutableMapOf<String, Int>()
+        val used = linkedSetOf("C-TTL", "C-TTL-FRAM") // 先頭固定。実際に使われなかったものは後で外す
+
+        // 描画は「紙座標への写像 (s, ox, oy) とレイヤ番号表」が決まってから文字列化する
+        class Item(val layer: String, val x0: Double, val y0: Double, val x1: Double, val y1: Double, val build: (idx: Int, s: Double, ox: Double, oy: Double) -> String)
+        val items = mutableListOf<Item>()
+
+        for (l in src.lines) {
+            val layer = std(l.layer); used += layer
+            items += Item(layer, min(l.x1, l.x2), min(l.y1, l.y2), max(l.x1, l.x2), max(l.y1, l.y2)) { idx, s, ox, oy ->
+                "line_feature('$idx','${aciToSxf(l.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${fmt(l.x1)}','${fmt(l.y1)}','${fmt(l.x2)}','${fmt(l.y2)}')"
+            }
+        }
+        for (c in src.circles) {
+            val layer = std(c.layer); used += layer
+            items += Item(layer, c.centerX - c.radius, c.centerY - c.radius, c.centerX + c.radius, c.centerY + c.radius) { idx, _, _, _ ->
+                "circle_feature('$idx','${aciToSxf(c.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${fmt(c.centerX)}','${fmt(c.centerY)}','${fmt(c.radius)}')"
+            }
+        }
+        for (a in src.arcs) {
+            val layer = std(a.layer); used += layer
+            items += Item(layer, a.centerX - a.radius, a.centerY - a.radius, a.centerX + a.radius, a.centerY + a.radius) { idx, _, _, _ ->
+                "arc_feature('$idx','${aciToSxf(a.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${fmt(a.centerX)}','${fmt(a.centerY)}','${fmt(a.radius)}','1','${fmt(a.startAngle)}','${fmt(a.endAngle)}')"
+            }
+        }
+        for (p in src.lwPolylines) {
+            if (p.vertices.size < 2) { skipped.merge("polyline<2点", 1, Int::plus); continue }
+            val layer = std(p.layer); used += layer
+            val pts = if (p.isClosed) p.vertices + p.vertices.first() else p.vertices
+            items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }) { idx, _, _, _ ->
+                val xs = pts.joinToString(",") { fmt(it.first) }
+                val ys = pts.joinToString(",") { fmt(it.second) }
+                "polyline_feature('$idx','${aciToSxf(p.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${pts.size}','($xs)','($ys)')"
+            }
+        }
+        for (h in src.hatches) {
+            // ハッチは輪郭線として出す（塗りつぶしは未対応。件数を skipped に残す）
+            if (h.vertices.size < 3) { skipped.merge("hatch<3点", 1, Int::plus); continue }
+            val layer = std(h.layer); used += layer
+            skipped.merge("hatch塗り(輪郭のみ出力)", 1, Int::plus)
+            val pts = h.vertices + h.vertices.first()
+            items += Item(layer, h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }) { idx, _, _, _ ->
+                val xs = pts.joinToString(",") { fmt(it.first) }
+                val ys = pts.joinToString(",") { fmt(it.second) }
+                "polyline_feature('$idx','${aciToSxf(h.color)}','1','${DenshiLayerMap.widthIndexFor(layer)}','${pts.size}','($xs)','($ys)')"
+            }
+        }
+        for (t in src.texts) {
+            if (t.text.isEmpty()) continue
+            val layer = std(t.layer); used += layer
+            items += Item(layer, t.x, t.y, t.x, t.y) { idx, _, _, _ ->
+                val w = sjisByteLength(t.text) * t.height * (src.monospaceAdvance?.div(2.0) ?: 0.5)
+                val rot = if (t.rotation < 0) 360 + t.rotation else t.rotation
+                "text_string_feature('$idx','${aciToSxf(t.color)}','1',\\'${t.text}\\','${fmt(t.x)}','${fmt(t.y)}','${fmt(t.height)}','${fmt(w)}','0.00','${fmt(rot)}','0.00','${tenkey(t.alignH, t.alignV)}','1')"
+            }
+        }
+
+        if (items.isEmpty()) {
+            return Result("", unmapped, emptyList(), 1.0, skipped)
+        }
+
+        // ---- 2. 範囲・縮尺・原点 --------------------------------------------------------------------
+        // 用紙枠は「A 判の比率(√2)の軸平行な閉じた矩形」で探す（レイヤ名は当てにならない: tfv の FRAME は表題欄の線だけ）。
+        // 見つかれば紙外(枠の外)の図形を除外して件数を報告。見つからなければ図形の密集範囲を主領域とし、
+        // 離れた図形を除外する（図形が少ない・除外が5%超なら除外しない）。
+        var kept: List<Item> = items
+        val sheetRect = findSheetRect(src)
+        var fx0: Double; var fy0: Double; var fx1: Double; var fy1: Double
+        if (sheetRect != null) {
+            fx0 = sheetRect[0]; fy0 = sheetRect[1]; fx1 = sheetRect[2]; fy1 = sheetRect[3]
+            val tx = (fx1 - fx0) * 0.01; val ty = (fy1 - fy0) * 0.01
+            val inside = items.filter { it.x1 >= fx0 - tx && it.x0 <= fx1 + tx && it.y1 >= fy0 - ty && it.y0 <= fy1 + ty }
+            kept = inside
+            items.filter { it !in inside }.groupingBy { it.layer }.eachCount().forEach { (l, n) -> skipped["紙外の図形を除外($l)"] = n }
+        } else {
+            if (items.size >= MIN_ITEMS_FOR_TRIM) {
+                fun q(sorted: List<Double>, p: Double) = sorted[((sorted.size - 1) * p).toInt()]
+                val lowX = q(items.map { it.x0 }.sorted(), TRIM); val highX = q(items.map { it.x1 }.sorted(), 1 - TRIM)
+                val lowY = q(items.map { it.y0 }.sorted(), TRIM); val highY = q(items.map { it.y1 }.sorted(), 1 - TRIM)
+                val tx = (highX - lowX) * 0.02; val ty = (highY - lowY) * 0.02
+                val inside = items.filter { it.x1 >= lowX - tx && it.x0 <= highX + tx && it.y1 >= lowY - ty && it.y0 <= highY + ty }
+                val dropped = items.size - inside.size
+                if (dropped * 20 <= items.size) {
+                    kept = inside
+                    items.filter { it !in inside }.groupingBy { it.layer }.eachCount().forEach { (l, n) -> skipped["紙外の図形を除外($l)"] = n }
+                }
+            }
+            fx0 = kept.minOf { it.x0 }; fy0 = kept.minOf { it.y0 }; fx1 = kept.maxOf { it.x1 }; fy1 = kept.maxOf { it.y1 }
+        }
+        val w = fx1 - fx0; val h = fy1 - fy0
+        val fit = min((SHEET_W - 2 * MARGIN) / max(w, 1e-9), (SHEET_H - 2 * MARGIN) / max(h, 1e-9))
+        val declared = src.drawingScaleDenominator?.toDouble()?.takeIf { it > 0 }
+        val scale = if (declared != null && 1.0 / declared <= fit * 1.0001) 1.0 / declared
+        else (STANDARD_DENOMINATORS.map { 1.0 / it }.firstOrNull { it <= fit * 1.0001 } ?: fit)
+        val ox = SHEET_W / 2 - (fx0 + fx1) / 2 * scale
+        val oy = SHEET_H / 2 - (fy0 + fy1) / 2 * scale
+
+        // ---- 3. レイヤ表（使った物だけ。TTL・TTL-FRAM は枠が無くても先頭に確保しない） -----------
+        val usedByItems = kept.map { it.layer }.toSet()
+        val layers = used.filter { it in usedByItems }
+        val layerIdx = layers.withIndex().associate { it.value to it.index + 1 }
+
+        // ---- 4. 文字列化 ---------------------------------------------------------------------------
+        val sb = StringBuilder()
+        fun apnd(s: String) { sb.append(s).append("\r\n") }
+        var id = 10
+        fun ent(body: String) { sb.append("/*SXF\r\n#").append(id).append(" = ").append(body).append("\r\nSXF*/\r\n"); id += 10 }
+
+        apnd("ISO-10303-21;")
+        apnd("HEADER;")
+        apnd("FILE_DESCRIPTION(('SCADEC level2 feature_mode'),")
+        apnd("'2;1');")
+        apnd("FILE_NAME('${x2(fileName)}',")
+        apnd("'${now.year}-${now.monthValue}-${now.dayOfMonth}T${now.hour}:${now.minute}:${now.second}',")
+        apnd("(''),")
+        apnd("(''),")
+        apnd("'SCADEC_API_Ver3.30\$\$2.0',")
+        apnd("'AICAD',")
+        apnd("'');")
+        apnd("FILE_SCHEMA(('ASSOCIATIVE_DRAUGHTING'));")
+        apnd("ENDSEC;")
+        apnd("DATA;")
+        ent("pre_defined_colour_feature(\\'white\\')")
+        ent("pre_defined_colour_feature(\\'red\\')")
+        ent("pre_defined_font_feature(\\'continuous\\')")
+        for (wd in listOf("0.130000", "0.250000", "0.500000", "1.400000")) ent("width_feature('$wd')")
+        ent("text_font_feature(\\'ＭＳ ゴシック\\')")
+        for (it in kept) ent(it.build(layerIdx.getValue(it.layer), scale, ox, oy))
+        ent("sfig_org_feature(\\'ﾍﾞｰｽ\\','2')")
+        ent("sfig_locate_feature('0',\\'ﾍﾞｰｽ\\','${fmt(ox)}','${fmt(oy)}','0.00000000000000','${"%.14f".format(Locale.ROOT, scale)}','${"%.14f".format(Locale.ROOT, scale)}')")
+        ent("drawing_sheet_feature(\\'${title}\\','1','1','841','594')")
+        for (l in layers) ent("layer_feature(\\'$l\\','1')")
+        apnd("ENDSEC;")
+        apnd("END-ISO-10303-21;")
+
+        return Result(sb.toString(), unmapped, layers, scale, skipped)
+    }
+}

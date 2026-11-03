@@ -227,6 +227,25 @@ class SfcParser {
                         circles.add(DxfCircle(cx, cy, r, color = sfcColorToAci(sfcColor), layer = layer))
                     }
                 }
+                "arc_feature" -> {
+                    // 'layer','color','linetype','linewidth','x','y','r','direction(1=反時計 0=時計)','start','end'
+                    if (args.size >= 10) {
+                        val layer = args[0]
+                        if (layer in hiddenLayers) return@forEach
+                        val sfcColor = args[1].toIntOrNull() ?: 1
+                        val rawCx = args[4].toDoubleOrNull() ?: 0.0
+                        val rawCy = args[5].toDoubleOrNull() ?: 0.0
+                        val rawR = args[6].toDoubleOrNull() ?: 0.0
+                        val ccw = args[7] != "0"
+                        val a1 = args[8].toDoubleOrNull() ?: 0.0
+                        val a2 = args[9].toDoubleOrNull() ?: 0.0
+                        val (cx, cy) = transformPoint(rawCx, rawCy)
+                        val r = transformDim(rawR, rawCx, rawCy)
+                        if (sw != null && (!isPointInSheet(cx, cy) || r > 500.0)) return@forEach
+                        // DxfArc は反時計回りの start→end。時計回りは始終を入れ替える
+                        arcs.add(DxfArc(cx, cy, r, if (ccw) a1 else a2, if (ccw) a2 else a1, color = sfcColorToAci(sfcColor), layer = layer))
+                    }
+                }
                 "polyline_feature" -> {
                     // 'layer','color','linetype','linewidth','count','(x1,x2,...)','(y1,y2,...)'
                     if (args.size >= 7) {

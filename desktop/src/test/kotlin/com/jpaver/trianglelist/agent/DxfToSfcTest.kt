@@ -1,0 +1,168 @@
+package com.jpaver.trianglelist.agent
+
+import com.jpaver.trianglelist.dxf.*
+import java.time.LocalDateTime
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+
+class DxfToSfcTest {
+    private val fixed = LocalDateTime.of(2026, 11, 3, 12, 0, 0)
+
+    private fun sample(layer: String) = DxfParseResult(
+        lines = listOf(DxfLine(0.0, 0.0, 100000.0, 0.0, 7, layer)),
+        circles = listOf(DxfCircle(500.0, 500.0, 200.0, 1, layer)),
+        arcs = listOf(DxfArc(0.0, 0.0, 300.0, 0.0, 90.0, 7, layer)),
+        lwPolylines = listOf(DxfLwPolyline(listOf(0.0 to 0.0, 10.0 to 0.0, 10.0 to 10.0), true, 7, layer)),
+        texts = listOf(DxfText(50.0, 50.0, "測点 NO.1", 1000.0, 0.0, 7, 1, 2, layer)),
+        hatches = listOf(DxfHatch(listOf(0.0 to 0.0, 5.0 to 0.0, 5.0 to 5.0), 3, layer)),
+    )
+
+    private fun conv(layer: String) = DxfToSfc.convert(sample(layer), "テスト図", "テスト.sfc", now = fixed)
+
+    @Test
+    fun `対応表にある元レイヤは全て基準レイヤになり検査にエラーが出ない`() {
+        for ((src, std) in DenshiLayerMap.DEFAULT) {
+            val r = conv(src)
+            assertEquals(emptySet(), r.unmapped, "src=$src")
+            assertEquals(listOf(std), r.layers, "src=$src")
+            val errors = DenshiNohinSfcChecker.checkContent(r.sfc).filter { it.severity == Severity.ERROR }
+            // 単一レイヤ図面は TTL 不在なので E2 だけが出る。それ以外のエラーは無いこと
+            assertEquals(emptyList(), errors.filter { it.ruleId != "E2-LAYER-REQUIRED" }, "src=$src std=$std")
+        }
+    }
+
+    @Test
+    fun `枠を含む図面は検査に完全合格する`() {
+        val src = DxfParseResult(
+            lines = listOf(
+                DxfLine(0.0, 0.0, 420000.0, 0.0, 7, "FRAME"),
+                DxfLine(0.0, 0.0, 0.0, 297000.0, 7, "ROAD"),
+                DxfLine(0.0, 0.0, 1000.0, 1000.0, 7, "PAVEMENT_HATCH"),
+            ),
+            texts = listOf(DxfText(10.0, 10.0, "表題", 3000.0, 0.0, 7, 0, 0, "TITLE_BLOCK")),
+        )
+        val r = DxfToSfc.convert(src, "枠あり", "枠あり.sfc", now = fixed)
+        assertEquals(listOf("C-TTL", "C-TTL-FRAM", "C-BGD", "C-STR"), r.layers)
+        assertEquals(emptyList(), DenshiNohinSfcChecker.checkContent(r.sfc))
+    }
+
+    @Test
+    fun `対応表に無い元レイヤは C-DOC に落ち unmapped に必ず返る`() {
+        val r = conv("MY_ODD_LAYER")
+        assertEquals(setOf("MY_ODD_LAYER"), r.unmapped)
+        assertEquals(listOf("C-DOC"), r.layers)
+    }
+
+    @Test
+    fun `AICAD の SfcParser で読み戻して図形数が保たれる`() {
+        val r = conv("ROAD")
+        val back = SfcParser().parse(r.sfc)
+        assertTrue(back.lines.isNotEmpty(), "線が読み戻せる")
+        assertEquals(1, back.circles.size)
+        assertEquals(1, back.arcs.size)
+        assertEquals(0.0, back.arcs.single().startAngle, 1e-3)
+        assertEquals(90.0, back.arcs.single().endAngle, 1e-3)
+        assertEquals(1, back.texts.size)
+        assertEquals("測点 NO.1", back.texts.single().text)
+    }
+
+    @Test
+    fun `色は ACI から SXF 定義済み色へ`() {
+        val exp = mapOf(1 to 2, 2 to 5, 3 to 3, 4 to 7, 5 to 4, 6 to 6, 7 to 8, 0 to 8, 255 to 8)
+        for ((aci, sxf) in exp) assertEquals(sxf, DxfToSfc.aciToSxf(aci), "aci=$aci")
+    }
+
+    @Test
+    fun `文字配置は水平3 × 垂直4 の全組合せでテンキー1から9に収まる`() {
+        val seen = mutableSetOf<Int>()
+        for (h in 0..2) for (v in 0..3) {
+            val k = DxfToSfc.tenkey(h, v)
+            assertTrue(k in 1..9, "h=$h v=$v k=$k")
+            seen += k
+        }
+        assertEquals((1..9).toSet(), seen)
+    }
+
+    @Test
+    fun `FILE_NAME の日本語は X2 エンコードされ ASCII のみで始まる`() {
+        assertEquals("\\X2\\5B9F65BD\\X0\\1.sfc", DxfToSfc.x2("実施1.sfc"))
+        assertEquals("abc.sfc", DxfToSfc.x2("abc.sfc"))
+    }
+
+    @Test
+    fun `範囲が A1 に収まる縮尺が標準分母から選ばれる`() {
+        val r = DxfToSfc.convert(DxfParseResult(lines = listOf(DxfLine(0.0, 0.0, 300000.0, 100000.0, 7, "ROAD"))), "t", "t.sfc", now = fixed)
+        val denom = Math.round(1.0 / r.scale).toInt()
+        assertTrue(denom in listOf(300, 500), "denom=$denom")
+        assertTrue(300000.0 * r.scale <= 841.0 - 40.0)
+    }
+
+    @Test
+    fun `密集範囲から離れた飛び地図形は除外されて報告され 縮尺は本体で決まる`() {
+        for (outlier in listOf(1_000_000.0)) {
+            val fw = 420_500.0; val fh = 297_000.0
+            val inner = (0 until 400).map { i -> DxfLine(1000.0 + i * 900, 1000.0 + i * 600, 1500.0 + i * 900, 1500.0 + i * 600, 7, "ROAD") }
+            val frame = listOf(
+                DxfLine(0.0, 0.0, fw, 0.0, 7, "FRAME"), DxfLine(fw, 0.0, fw, fh, 7, "FRAME"),
+                DxfLine(fw, fh, 0.0, fh, 7, "FRAME"), DxfLine(0.0, fh, 0.0, 0.0, 7, "FRAME"),
+            )
+            val far = (0 until 3).map { DxfLine(outlier, outlier, outlier + 10, outlier + 10, 7, "ROAD") }
+            val r = DxfToSfc.convert(DxfParseResult(lines = inner + frame + far), "t", "t.sfc", now = fixed)
+            assertEquals(500L, Math.round(1.0 / r.scale), "outlier=$outlier")
+            assertEquals(3, r.skipped["紙外の図形を除外(C-BGD)"], "outlier=$outlier skipped=${r.skipped}")
+            assertEquals(404, SfcParser().parse(r.sfc).lines.size)
+        }
+    }
+
+    @Test
+    fun `飛び地が多く密集範囲を決められない時は図形を1件も失わない`() {
+        val inner = (0 until 300).map { i -> DxfLine(i * 100.0, 0.0, i * 100.0 + 50, 50.0, 7, "ROAD") }
+        val far = (0 until 300).map { i -> DxfLine(5_000_000.0 + i, 5_000_000.0, 5_000_010.0 + i, 5_000_010.0, 7, "ROAD") }
+        val r = DxfToSfc.convert(DxfParseResult(lines = inner + far), "t", "t.sfc", now = fixed)
+        assertEquals(600, SfcParser().parse(r.sfc).lines.size)
+    }
+
+    @Test
+    fun `A判比率の矩形が用紙枠として使われ 外の図形は数が多くても除外される`() {
+        val fw = 420_500.0; val fh = 297_000.0
+        val rect = DxfLwPolyline(listOf(0.0 to 0.0, fw to 0.0, fw to fh, 0.0 to fh, 0.0 to 0.0), true, 7, "0")
+        val inner = (0 until 50).map { i -> DxfLine(1000.0 + i * 900, 1000.0 + i * 600, 1500.0 + i * 900, 1500.0 + i * 600, 7, "ROAD") }
+        val far = (0 until 500).map { i -> DxfLine(3_000_000.0 + i, 3_000_000.0, 3_000_010.0 + i, 3_000_010.0, 7, "ROAD") }
+        val r = DxfToSfc.convert(DxfParseResult(lines = inner + far, lwPolylines = listOf(rect)), "t", "t.sfc", now = fixed)
+        assertEquals(500L, Math.round(1.0 / r.scale))
+        assertEquals(500, r.skipped["紙外の図形を除外(C-BGD)"])
+        assertEquals(50, SfcParser().parse(r.sfc).lines.size)
+    }
+
+    @Test
+    fun `用紙枠の判定は比率と形で決まり 全組合せで誤検出しない`() {
+        val ratios = listOf(1.0, 1.2, Math.sqrt(2.0), 1.43, 1.5, 2.0)
+        val shapes = listOf("rect4", "rect5closed", "triangle", "skewed")
+        for (ratio in ratios) for (shape in shapes) {
+            val w = 1000.0 * ratio; val h = 1000.0
+            val v = when (shape) {
+                "rect4" -> listOf(0.0 to 0.0, w to 0.0, w to h, 0.0 to h)
+                "rect5closed" -> listOf(0.0 to 0.0, w to 0.0, w to h, 0.0 to h, 0.0 to 0.0)
+                "triangle" -> listOf(0.0 to 0.0, w to 0.0, w to h)
+                else -> listOf(0.0 to 0.0, w to 0.0, w to h, 10.0 to h)
+            }
+            val found = DxfToSfc.findSheetRect(DxfParseResult(lwPolylines = listOf(DxfLwPolyline(v, true, 7, "0"))))
+            val expect = ratio == Math.sqrt(2.0) && (shape == "rect4" || shape == "rect5closed")
+            assertEquals(expect, found != null, "ratio=$ratio shape=$shape")
+        }
+    }
+
+    @Test
+    fun `枠が無ければ全図形の範囲で縮尺を決め 何も除外しない`() {
+        val src = DxfParseResult(lines = listOf(
+            DxfLine(0.0, 0.0, 100000.0, 0.0, 7, "ROAD"), DxfLine(900000.0, 900000.0, 900010.0, 900010.0, 7, "ROAD")))
+        val r = DxfToSfc.convert(src, "t", "t.sfc", now = fixed)
+        assertEquals(emptyMap(), r.skipped)
+    }
+
+    @Test
+    fun `空の図面は空文字を返す`() {
+        assertEquals("", DxfToSfc.convert(DxfParseResult(), "t", "t.sfc", now = fixed).sfc)
+    }
+}
