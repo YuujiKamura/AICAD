@@ -102,6 +102,7 @@ object DenshiNohinSfcChecker {
         checkSheet(ents, out)
         checkFrame(ents, layers, out)
         checkAttributes(ents, layers, out)
+        checkTextAndDuplicates(ents, out)
         return out
     }
 
@@ -289,6 +290,49 @@ object DenshiNohinSfcChecker {
         }
         if (badLayerRef.isNotEmpty()) {
             out += DenshiFinding("E4-LAYER-REF", Severity.ERROR, "図形", "未定義のレイヤ番号 $badLayerRef を参照", DenshiNohinRules.SRC_LAYER)
+        }
+    }
+
+    // ---- E8 文字高 / E9 重複図形 (A納図の図面チェックと同じ観点、2026-11-04) ---------------
+
+    private fun checkTextAndDuplicates(ents: List<Ent>, out: MutableList<DenshiFinding>) {
+        // 部分図の縮尺(sfig_locate)を掛けて紙の上の値にする。sfig_org の直前までの図形がその部分図に属する
+        val locate = HashMap<String, DoubleArray>()
+        for (e in ents) if (e.name == "sfig_locate_feature" && e.args.size >= 7) {
+            locate[e.args[1]] = doubleArrayOf(e.args[2].toDoubleOrNull() ?: 0.0, e.args[3].toDoubleOrNull() ?: 0.0, e.args[5].toDoubleOrNull() ?: 1.0, e.args[6].toDoubleOrNull() ?: 1.0)
+        }
+        val badHeights = sortedSetOf<Double>()
+        var badCount = 0
+        val seen = HashSet<List<Any>>()
+        val dups = mutableListOf<Int>()
+        var pending = mutableListOf<Ent>()
+        fun flush(tf: DoubleArray) {
+            for (e in pending) when (e.name) {
+                "text_string_feature" -> {
+                    val h = (e.args.getOrNull(6)?.toDoubleOrNull() ?: continue) * tf[3]
+                    if (DrawingNormalize.TEXT_HEIGHTS_MM.none { abs(it - h) < 1e-6 }) { badCount++; badHeights += Math.round(h * 1000) / 1000.0 }
+                }
+                "line_feature" -> {
+                    val v = e.args.drop(4).take(4).mapNotNull { it.toDoubleOrNull() }
+                    if (v.size < 4) continue
+                    fun r(x: Double) = Math.round(x * 1e6)
+                    val a = r(v[0] * tf[2] + tf[0]) to r(v[1] * tf[3] + tf[1]); val b = r(v[2] * tf[2] + tf[0]) to r(v[3] * tf[3] + tf[1])
+                    val (p, q) = if (a.first < b.first || (a.first == b.first && a.second <= b.second)) a to b else b to a
+                    if (!seen.add(listOf(e.args[0], p.first, p.second, q.first, q.second))) dups += e.id
+                }
+            }
+            pending = mutableListOf()
+        }
+        for (e in ents) when (e.name) {
+            "sfig_org_feature" -> { val tf = locate[e.args.getOrNull(0).orEmpty()]; if (tf != null) flush(tf) else pending = mutableListOf() }
+            "text_string_feature", "line_feature" -> pending += e
+        }
+        flush(doubleArrayOf(0.0, 0.0, 1.0, 1.0))
+        if (badCount > 0) {
+            out += DenshiFinding("E8-TEXT-HEIGHT", Severity.WARN, "文字", "文字高(紙mm) ${badHeights.take(12)} が基準系列 ${DrawingNormalize.TEXT_HEIGHTS_MM} に無い(${badCount}個)", "A納図 図面チェック(使用文字高)")
+        }
+        if (dups.isNotEmpty()) {
+            out += DenshiFinding("E9-DUPLICATE", Severity.WARN, "線", "同じレイヤ・同じ両端の線が重複 ${dups.size}本 (#${dups.take(5).joinToString(",#")})", "A納図 図面チェック(重複図形)")
         }
     }
 

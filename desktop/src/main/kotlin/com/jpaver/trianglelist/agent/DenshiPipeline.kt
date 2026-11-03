@@ -74,6 +74,11 @@ object DenshiPipeline {
                 notes += "frame margin: nothing to fix"
             }
         }
+        DrawingNormalize.apply(parsed).let { d ->
+            parsed = d.fixed
+            if (d.textHeights + d.duplicateLines + d.duplicateVertices > 0)
+                notes += "normalize: textHeights=%d duplicateLines=%d duplicateVertices=%d".format(d.textHeights, d.duplicateLines, d.duplicateVertices)
+        }
         FrameSnap.apply(parsed)?.let { s ->
             parsed = s.fixed
             if (s.snapped > 0 || s.outside > 0) notes += "frame snap: snapped=%d outside=%d".format(s.snapped, s.outside)

@@ -57,7 +57,7 @@ class DxfToSfcTest {
         val base = frameSource(20.0, "rect4")
         val src = base.copy(
             lines = base.lines + DxfLine(21000.0, 21000.0, 25000.0, 25000.0, 1, "PAVEMENT_HATCH"),
-            texts = listOf(DxfText(21000.0, 21000.0, "表題", 3000.0, 0.0, 7, 0, 0, "TITLE_BLOCK")),
+            texts = listOf(DxfText(21000.0, 21000.0, "表題", 2500.0, 0.0, 7, 0, 0, "TITLE_BLOCK")),
         )
         val r = DxfToSfc.convert(src, "枠あり", "枠あり.sfc", now = fixed)
         assertEquals(emptyList(), DenshiNohinSfcChecker.checkContent(r.sfc))
