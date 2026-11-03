@@ -29,6 +29,24 @@ fun main(args: Array<String>) {
         r.lines.forEach { println(it) }
         exitProcess(if (r.ok) 0 else 2)
     }
+    if (args.isNotEmpty() && args[0] == "--dns2") { // 電子納品支援の DB の中身: --dns2 <DSSnnn/DNS2/DB フォルダ> [--table <表名>]
+        if (args.size < 2) { System.err.println("usage: --dns2 <DNS2/DB> [--table <name>]"); exitProcess(64) }
+        val db = File(args[1])
+        val ti = args.indexOf("--table")
+        if (ti > 0 && ti + 1 < args.size) {
+            val t = com.jpaver.trianglelist.agent.Dns2Db.readTable(File(db, args[ti + 1] + ".DAT"), File(db, args[ti + 1] + ".BLB"))
+            if (t == null) { println("表が無い: ${args[ti + 1]}"); exitProcess(2) }
+            println("項目 ${t.fields.size} 行 ${t.rows.size} 行の大きさ ${t.rowSize}: " + t.fields.joinToString(", ") { "${it.name}(${it.type})" })
+            t.rows.forEach { r -> println(r.filterValues { it != null && it != "" }) }
+            exitProcess(0)
+        }
+        val docs = com.jpaver.trianglelist.agent.Dns2Db.documents(db)
+        println("書類 ${docs.size} 件 種類別 ${docs.groupingBy { it.type }.eachCount()}")
+        for (d in docs.sortedWith(compareBy({ it.type }, { it.folder }))) {
+            println("Doc ${d.docId} 種類=${d.type} [${d.folder}] ${d.info?.get("Name") ?: ""} ${d.files.joinToString { it.first }}")
+        }
+        exitProcess(0)
+    }
     val fix = "--fix-frame" in args
     val png = "--png" in args
     val rest = args.filter { it != "--fix-frame" && it != "--png" }
