@@ -1,0 +1,231 @@
+package com.jpaver.trianglelist.agent
+
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.charset.Charset
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Base64
+import javax.imageio.ImageIO
+
+/**
+ * 電子納品支援(DNS2)への登録を、デキスパートを開かずに人が確かめるための台帳。
+ *
+ * 登録予定表(タブ区切り、案件フォルダに置く。人が読み書きする):
+ *   フォルダ<TAB>ファイル(予定表のある場所からの相対パス)[<TAB>名前]
+ *   フォルダは DSS の道筋(「施工計画書 / 主要資材」)か、ほかと重ならない最後の名前(「主要資材」)。# から後と空行は飛ばす。名前を省くとファイル名から作る。
+ *
+ * 予定表と DB を突き合わせ、1 件ずつ状態を出す(entries)。それを縮小画像付きの HTML にする(html)。
+ * 登録(apply)は、予定表の「未登録」だけを入れる。予定表と DB が食い違う時(ファイルが無い・中身が変わった・フォルダ違い)は何も書かずに止める。
+ */
+object Dns2Review {
+
+    data class PlanItem(val line: Int, val folder: String, val path: String, val name: String?)
+    data class Folder(val fldId: Int, val docType: Int, val path: String)
+
+    enum class State(val label: String, val ok: Boolean) {
+        SAME("登録済み・元と同じ", true),
+        PENDING("未登録(予定)", true),
+        CHANGED("登録済み・元ファイルが後から変わった", false),
+        SOURCE_GONE("登録済み・元ファイルが無い", false),
+        WRONG_FOLDER("登録済み・予定と違うフォルダ", false),
+        NO_FILE("予定のファイルが無い", false),
+        NO_FOLDER("予定のフォルダが無い・特定できない", false),
+        DUPLICATE("予定表で同じファイル名が重なっている", false),
+        UNPLANNED("予定表に無い登録", false),
+    }
+
+    data class Entry(
+        val folder: String, val fldId: Int?, val docType: Int?, val name: String, val docsName: String,
+        val file: File?,            // 中身を見せるファイル(登録済みは DOCS の実物、未登録は予定のファイル)
+        val source: File?,          // 元ファイル(手元のドライブで)
+        val state: State, val planLine: Int?, val docId: Int?, val dbThumb: ByteArray?,
+    )
+
+    private val MS932: Charset = Charset.forName("MS932")
+
+    /** 種類の並び(デキスパートの画面の順) */
+    private val TYPE_ORDER = listOf(6, 5, 4, 7, 2, 3)
+    val TYPE_NAME = mapOf(2 to "発注・変更図面", 3 to "特記仕様書", 4 to "打合せ簿", 5 to "施工計画書", 6 to "完成図", 7 to "その他")
+
+    fun folders(db: File): List<Folder> {
+        val paths = Dns2Db.folderPaths(db)
+        return Dns2Table.open(db, "Folders").rows().map { r ->
+            val id = r.values["FldID"] as Int
+            Folder(id, r.values["DocType"] as Int, paths[id] ?: "($id)")
+        }
+    }
+
+    fun parsePlan(text: String): List<PlanItem> = text.lines().mapIndexedNotNull { i, raw ->
+        val s = raw.substringBefore('#').trimEnd()
+        if (s.isBlank()) return@mapIndexedNotNull null
+        val c = s.split('\t').map { it.trim() }
+        require(c.size >= 2 && c[0].isNotEmpty() && c[1].isNotEmpty()) { "予定表 ${i + 1} 行目: 「フォルダ<TAB>ファイル[<TAB>名前]」の形ではない: $raw" }
+        PlanItem(i + 1, c[0], c[1], c.getOrNull(2)?.takeIf { it.isNotEmpty() })
+    }
+
+    /** 道筋が一致するフォルダ。無ければ最後の名前が一致するもの(1 つに決まる時だけ) */
+    fun resolveFolder(folders: List<Folder>, key: String): Folder? {
+        val norm = key.split('/').joinToString(" / ") { it.trim() }
+        folders.singleOrNull { it.path == norm }?.let { return it }
+        return folders.filter { it.path.substringAfterLast(" / ") == norm }.singleOrNull()
+    }
+
+    fun docsName(f: File) = f.nameWithoutExtension + "." + f.extension.uppercase()
+
+    /** 記録された取り込み元(G:\…)を、このPCのドライブ(I: 等)に読み替える */
+    fun localPath(recorded: String?, localDrive: String?): File? {
+        if (recorded.isNullOrBlank()) return null
+        val s = if (localDrive != null && recorded.length > 1 && recorded[1] == ':') localDrive + recorded.substring(2) else recorded
+        return File(s.replace('\\', '/'))
+    }
+
+    private fun sameBytes(a: File, b: File) = a.isFile && b.isFile && a.length() == b.length() && a.readBytes().contentEquals(b.readBytes())
+
+    /**
+     * 予定表(plan、null なら DB だけ)と DB を突き合わせる。
+     * @param base 予定表のファイルの相対パスの起点 @param localDrive 取り込み元のパスを読み替えるドライブ(例 "I:")
+     */
+    fun entries(dns2: File, plan: List<PlanItem>?, base: File, localDrive: String?): List<Entry> {
+        val db = File(dns2, "DB"); val docsDir = File(dns2, "DOCS")
+        val folders = folders(db)
+        val folderById = folders.associateBy { it.fldId }
+        val docRows = Dns2Table.open(db, "Docs").rows().map { it.values }
+        val fileRows = Dns2Table.open(db, "Files").rows().map { it.values }.groupBy { it["DocID"] as Int }
+        val thumbs = Dns2Table.open(db, "Thumb").rows().associate { it.values["ThumbID"] as Int to it.values["ThumbNail"] as ByteArray? }
+        val infoNames = Dns2Db.documents(db).associate { it.docId to ((it.info?.get("Name") as String?)?.trim() ?: "") }
+
+        data class Reg(val docId: Int, val fld: Int, val type: Int, val fileName: String, val source: String?, val thumbId: Int?)
+        val regs = docRows.flatMap { d ->
+            val id = d["DocID"] as Int
+            fileRows[id].orEmpty().map { f -> Reg(id, d["FldID"] as Int, d["DocType"] as Int, f["FileName"] as String, f["SourceFileName"] as String?, f["ThumbID"] as Int?) }
+        }
+        val regByName = regs.groupBy { it.fileName.uppercase() }
+        val out = mutableListOf<Entry>()
+        val planned = HashSet<String>()
+
+        if (plan != null) {
+            val dupNames = plan.groupBy { docsName(File(it.path)).uppercase() }.filterValues { it.size > 1 }.keys
+            for (p in plan) {
+                val file = File(base, p.path)
+                val key = docsName(file).uppercase()
+                planned += key
+                val folder = resolveFolder(folders, p.folder)
+                val reg = regByName[key]?.firstOrNull()
+                val state = when {
+                    key in dupNames -> State.DUPLICATE
+                    reg != null && folder != null && reg.fld != folder.fldId -> State.WRONG_FOLDER
+                    reg != null && !file.isFile -> State.SOURCE_GONE
+                    reg != null -> if (sameBytes(File(docsDir, reg.fileName), file)) State.SAME else State.CHANGED
+                    folder == null -> State.NO_FOLDER
+                    !file.isFile -> State.NO_FILE
+                    else -> State.PENDING
+                }
+                val f = reg?.let { folderById[it.fld] } ?: folder
+                out += Entry(f?.path ?: p.folder, f?.fldId, f?.docType,
+                    reg?.let { infoNames[it.docId] }?.takeIf { it.isNotEmpty() } ?: p.name ?: Dns2Register.docName(file.nameWithoutExtension),
+                    docsName(file), reg?.let { File(docsDir, it.fileName) } ?: file.takeIf { it.isFile }, file,
+                    state, p.line, reg?.docId, reg?.thumbId?.let { thumbs[it] })
+            }
+        }
+        for (r in regs) {
+            if (r.fileName.uppercase() in planned) continue
+            val src = localPath(r.source, localDrive)
+            val docsFile = File(docsDir, r.fileName)
+            val state = when {
+                plan != null -> State.UNPLANNED
+                src == null || !src.isFile -> State.SOURCE_GONE
+                sameBytes(docsFile, src) -> State.SAME
+                else -> State.CHANGED
+            }
+            val f = folderById[r.fld]
+            out += Entry(f?.path ?: "(${r.fld})", r.fld, r.type, infoNames[r.docId] ?: "", r.fileName, docsFile, src, state, null, r.docId, r.thumbId?.let { thumbs[it] })
+        }
+        val order = folders.sortedWith(compareBy({ TYPE_ORDER.indexOf(it.docType).let { i -> if (i < 0) 99 else i } }, { it.fldId })).map { it.fldId }
+        return out.sortedWith(compareBy({ e -> e.fldId?.let { order.indexOf(it) } ?: 999 }, { it.planLine ?: Int.MAX_VALUE }, { it.docId ?: 0 }))
+    }
+
+    /** 予定表の「未登録」を登録する。食い違いが 1 件でもあれば何も書かない。戻り値 = 報告の行 */
+    fun apply(dns2: File, planFile: File, localDrive: String?, sourceDrive: String?, now: LocalDateTime = LocalDateTime.now()): List<String> {
+        val plan = parsePlan(planFile.readText())
+        val es = entries(dns2, plan, planFile.parentFile, localDrive)
+        val bad = es.filter { !it.state.ok }
+        require(bad.isEmpty()) { "予定表と DB が食い違うので書かない:\n" + bad.joinToString("\n") { "  ${it.planLine?.let { l -> "${l} 行目 " } ?: ""}${it.docsName}: ${it.state.label}" } }
+        val pending = es.filter { it.state == State.PENDING }
+        pending.firstOrNull { it.docType == 6 || it.docType == 2 }?.let { error("${it.docsName}: 図面は --dns2-register で登録する(図面名・縮尺が要る)") }
+        val out = mutableListOf<String>()
+        for (e in pending) {
+            val f = e.source!!.absoluteFile
+            val src = f.path.replace('/', '\\').let { s -> if (sourceDrive != null && s.length > 1 && s[1] == ':') sourceDrive + s.substring(2) else s }
+            out += Dns2Register.registerDoc(dns2, e.fldId!!, f, e.name, src, now).lines
+        }
+        if (pending.isEmpty()) out += "未登録は無い(予定表 ${plan.size} 件はすべて登録済み)"
+        return out
+    }
+
+    // ---- HTML ----
+
+    private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+
+    /** PDF の 1 ページ目を縮小画像に(JPEG)。ページ数も返す */
+    fun pdfThumb(f: File, width: Int = 180): Pair<ByteArray?, Int> = try {
+        org.apache.pdfbox.Loader.loadPDF(f).use { doc ->
+            val img = org.apache.pdfbox.rendering.PDFRenderer(doc).renderImageWithDPI(0, 40f)
+            val h = img.height * width / img.width
+            val small = java.awt.image.BufferedImage(width, h, java.awt.image.BufferedImage.TYPE_INT_RGB)
+            small.createGraphics().apply {
+                setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                drawImage(img, 0, 0, width, h, null); dispose()
+            }
+            ByteArrayOutputStream().also { ImageIO.write(small, "jpg", it) }.toByteArray() to doc.numberOfPages
+        }
+    } catch (e: Exception) { null to -1 }
+
+    fun html(entries: List<Entry>, title: String, generatedAt: LocalDateTime = LocalDateTime.now()): String {
+        val fmt = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
+        fun mtime(f: File?) = f?.takeIf { it.isFile }?.let { LocalDateTime.ofInstant(Instant.ofEpochMilli(it.lastModified()), ZoneId.systemDefault()).format(fmt) } ?: ""
+        val sb = StringBuilder()
+        sb.append("<!DOCTYPE html><html lang=\"ja\"><head><meta charset=\"utf-8\"><title>").append(esc(title)).append("</title><style>")
+        sb.append("body{font-family:'Yu Gothic UI','Meiryo',sans-serif;margin:16px;color:#222}h1{font-size:20px}h2{font-size:16px;margin:20px 0 6px;border-bottom:2px solid #888}")
+        sb.append("table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:4px 6px;vertical-align:top;font-size:13px}th{background:#eee;text-align:left}")
+        sb.append(".ok{background:#e7f5e7}.pend{background:#eef3fb}.ng{background:#fde8e8;font-weight:bold}img{border:1px solid #999;max-width:180px;max-height:130px}.path{color:#666;font-size:11px;word-break:break-all}")
+        sb.append(".sum span{display:inline-block;margin-right:14px}</style></head><body>")
+        sb.append("<h1>").append(esc(title)).append("</h1><p>作成 ").append(generatedAt.format(fmt)).append("。縮小画像を押すと実物が開く。登録済みの縮小画像は DNS2/DOCS の実物から作っている。</p>")
+        sb.append("<p class=\"sum\">")
+        entries.groupingBy { it.state }.eachCount().toSortedMap().forEach { (s, n) -> sb.append("<span class=\"").append(cls(s)).append("\">").append(esc(s.label)).append(" ").append(n).append(" 件</span>") }
+        sb.append("</p>")
+        var current: String? = null
+        for (e in entries) {
+            val head = "${TYPE_NAME[e.docType] ?: "?"} ／ ${e.folder}"
+            if (head != current) {
+                if (current != null) sb.append("</table>")
+                sb.append("<h2>").append(esc(head)).append("</h2><table><tr><th>中身</th><th>名前</th><th>状態</th><th>ファイル</th></tr>")
+                current = head
+            }
+            val (thumb, pages) = when {
+                e.file != null && e.file.extension.equals("pdf", true) -> pdfThumb(e.file)
+                else -> e.dbThumb to 1
+            }
+            sb.append("<tr class=\"").append(cls(e.state)).append("\"><td>")
+            if (thumb != null) {
+                val link = (e.file ?: e.source)?.toURI()?.toString() ?: "#"
+                sb.append("<a href=\"").append(esc(link)).append("\" target=\"_blank\"><img src=\"data:image/jpeg;base64,").append(Base64.getEncoder().encodeToString(thumb)).append("\"></a>")
+            } else sb.append("(画像なし)")
+            sb.append("</td><td>").append(esc(e.name))
+            if (pages > 1) sb.append("<br><span class=\"path\">").append(pages).append(" ページ</span>")
+            sb.append("</td><td>").append(esc(e.state.label))
+            e.planLine?.let { sb.append("<br><span class=\"path\">予定表 ").append(it).append(" 行目</span>") }
+            e.docId?.let { sb.append("<br><span class=\"path\">書類番号 ").append(it).append("</span>") }
+            sb.append("</td><td>").append(esc(e.docsName))
+            e.source?.let { sb.append("<div class=\"path\">元: ").append(esc(it.path)).append(" (").append(mtime(it)).append(")</div>") }
+            sb.append("</td></tr>")
+        }
+        if (current != null) sb.append("</table>")
+        sb.append("</body></html>")
+        return sb.toString()
+    }
+
+    private fun cls(s: State) = when { !s.ok -> "ng"; s == State.PENDING -> "pend"; else -> "ok" }
+}

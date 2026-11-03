@@ -108,14 +108,21 @@ object Dns2Db {
     val INFO_TABLE = mapOf(2 to "DrawS02", 4 to "Meet02", 5 to "Plan02", 6 to "DrawF02", 7 to "Othrs02")
 
     /** 書類の一覧(種類・フォルダの道筋・情報の表の行・取り込んだファイル)。DB フォルダ = `DSSnnn/DNS2/DB` */
-    fun documents(db: File): List<Doc> {
-        fun t(name: String) = readTable(File(db, "$name.DAT"), File(db, "$name.BLB"))
-        val folders = t("Folders")?.rows?.associateBy { it["FldID"] as Int } ?: emptyMap()
+    /** フォルダの道筋(FldID → 「施工計画書 / 主要資材」)。種類の一番上(ParentID 2〜7)は行が無いので含まない */
+    fun folderPaths(db: File): Map<Int, String> {
+        val folders = readTable(File(db, "Folders.DAT"), File(db, "Folders.BLB"))?.rows?.associateBy { it["FldID"] as Int } ?: emptyMap()
         fun path(fid: Int): String {
             val names = mutableListOf<String>(); var id: Int? = fid; val seen = HashSet<Int>()
-            while (id != null && id in folders && seen.add(id)) { val f = folders.getValue(id); names += (f["Name"] as String?) ?: "($id)"; id = f["ParentID"] as Int? }
+            while (id != null && id in folders && seen.add(id)) { val f = folders.getValue(id); names += (f["Name"] as String?)?.trim() ?: "($id)"; id = f["ParentID"] as Int? }
             return if (names.isEmpty()) "($fid)" else names.reversed().joinToString(" / ")
         }
+        return folders.keys.associateWith { path(it) }
+    }
+
+    fun documents(db: File): List<Doc> {
+        fun t(name: String) = readTable(File(db, "$name.DAT"), File(db, "$name.BLB"))
+        val paths = folderPaths(db)
+        fun path(fid: Int) = paths[fid] ?: "($fid)"
         val files = t("Files")?.rows?.groupBy { it["DocID"] as Int? } ?: emptyMap()
         val infoCache = HashMap<String, Map<Int, Map<String, Any?>>>()
         fun info(type: Int, id: Int?): Map<String, Any?>? {

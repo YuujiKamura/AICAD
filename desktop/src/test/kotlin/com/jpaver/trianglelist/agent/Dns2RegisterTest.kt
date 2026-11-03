@@ -20,7 +20,7 @@ class Dns2RegisterTest {
     private val now = LocalDateTime.of(2026, 11, 3, 18, 0, 0)
 
     /** 正規の取り込み 1 件(C0PL001Z, 完成図)を終えた状態の DNS2 */
-    private fun dns2(): File {
+    internal fun dns2(): File {
         val root = Dns2TableTest.tmp(); val db = File(root, "DB").also { it.mkdirs() }; File(root, "DOCS").mkdirs()
         val pk = { f: String -> listOf(Ix("", listOf(f), true)) }
         val bySort = { a: String, b: String -> Ix("SortIndex", listOf(a, b), false) }

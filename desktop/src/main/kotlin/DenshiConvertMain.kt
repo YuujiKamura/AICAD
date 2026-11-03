@@ -39,17 +39,34 @@ fun main(args: Array<String>) {
         com.jpaver.trianglelist.agent.Dns2Diff.diff(File(args[1]), File(args[2])).forEach { println(it) }
         exitProcess(0)
     }
+    // 登録の台帳(読むだけ): --dns2-review <DSSnnn/DNS2> [--plan <登録予定表>] [--local-drive I:] --out <台帳.html>
+    //   予定表と DB を突き合わせ、1 件ずつ状態と縮小画像を HTML に出す。食い違いがあれば終了コード 2。
+    if (args.isNotEmpty() && args[0] == "--dns2-review") {
+        fun opt(n: String) = args.indexOf(n).takeIf { it > 0 && it + 1 < args.size }?.let { args[it + 1] }
+        val dns2 = File(args.getOrNull(1) ?: "")
+        val out = opt("--out")?.let(::File)
+        if (!File(dns2, "DB").isDirectory || out == null) { System.err.println("usage: --dns2-review <DSSnnn/DNS2> [--plan <tsv>] [--local-drive I:] --out <html>"); exitProcess(64) }
+        System.setProperty("java.awt.headless", "true")
+        val planFile = opt("--plan")?.let(::File)
+        val plan = planFile?.let { com.jpaver.trianglelist.agent.Dns2Review.parsePlan(it.readText()) }
+        val es = com.jpaver.trianglelist.agent.Dns2Review.entries(dns2, plan, planFile?.absoluteFile?.parentFile ?: File("."), opt("--local-drive"))
+        out.writeText(com.jpaver.trianglelist.agent.Dns2Review.html(es, "電子納品 登録台帳 " + dns2.absoluteFile.parentFile.name))
+        es.groupingBy { it.state.label }.eachCount().forEach { (k, v) -> println("$k: $v") }
+        es.filter { !it.state.ok }.forEach { println("要確認: ${it.planLine?.let { l -> "$l 行目 " } ?: ""}${it.docsName} ${it.state.label}") }
+        println("台帳: $out")
+        exitProcess(if (es.all { it.state.ok }) 0 else 2)
+    }
     // 書き込み 2 種。どちらも先に DNS2 フォルダ全体を --backup <フォルダ> へ複製し、中身が一致するのを確かめてから書く。
     //   --dns2-register <DSSnnn/DNS2> --like <手本の DocID> --backup <dir> <file.SFC> <図面名> <縮尺> [取り込み元として記録するパス]
     //   --dns2-set <DSSnnn/DNS2> --backup <dir> <DocID> 項目=値 ...
     //   --dns2-add <DSSnnn/DNS2> --backup <dir> [--drive G:] <FldID> <file.pdf> ...   (PDF などを打合せ簿・施工計画書・その他のフォルダへ。
     //       --drive: 取り込み元として記録するパスのドライブ名を差し替える。デキスパートの PC では同じ Google ドライブが G:)
-    if (args.isNotEmpty() && (args[0] == "--dns2-register" || args[0] == "--dns2-set" || args[0] == "--dns2-add")) {
+    if (args.isNotEmpty() && (args[0] == "--dns2-register" || args[0] == "--dns2-set" || args[0] == "--dns2-add" || args[0] == "--dns2-apply")) {
         fun opt(n: String) = args.indexOf(n).takeIf { it > 0 && it + 1 < args.size }?.let { args[it + 1] }
         val dns2 = File(args.getOrNull(1) ?: "")
         val backup = opt("--backup")?.let(::File)
         if (!File(dns2, "DB").isDirectory || backup == null) { System.err.println("usage: ${args[0]} <DSSnnn/DNS2> --backup <dir> ..."); exitProcess(64) }
-        val skip = setOf("--like", "--backup", "--drive")
+        val skip = setOf("--like", "--backup", "--drive", "--plan", "--local-drive")
         val rest = args.drop(2).filterIndexed { i, a -> a !in skip && args.drop(2).getOrNull(i - 1) !in skip }
         val dest = File(backup, "DNS2_" + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")))
         dns2.copyRecursively(dest)
@@ -57,7 +74,10 @@ fun main(args: Array<String>) {
         if (bad > 0) { System.err.println("バックアップが一致しない($bad 件)。書かずに止める"); exitProcess(2) }
         println("バックアップ: $dest")
         try {
-            if (args[0] == "--dns2-add") {
+            if (args[0] == "--dns2-apply") {
+                val plan = opt("--plan")?.let(::File) ?: run { System.err.println("--plan <登録予定表> が要る"); exitProcess(64) }
+                com.jpaver.trianglelist.agent.Dns2Review.apply(dns2, plan, opt("--local-drive"), opt("--drive")).forEach { println(it) }
+            } else if (args[0] == "--dns2-add") {
                 val fld = rest[0].toInt()
                 val drive = opt("--drive")
                 for (p in rest.drop(1)) {
