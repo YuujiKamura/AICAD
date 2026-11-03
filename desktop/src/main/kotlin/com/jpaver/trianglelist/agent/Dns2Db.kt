@@ -17,7 +17,7 @@ import java.nio.charset.Charset
  * - 長い値(.BLB): 512 バイトの区画。行の参照 8 バイト = (区画番号 int, 値の番号 int)。区画の +14 に長さ(4)、+18 から値。
  * - 主な表: `Docs`(DocID, FldID, InfoID, DocType) / `Folders`(FldID, ParentID, Name[BLOB]) / `Files`(FileID, DocID, FileName, SourceFileName) /
  *   `DrawS02`・`DrawF02`(図面情報: 図面名・ライフサイクル・整理番号・番号・改訂・作成者・縮尺 …) / `Plan02` `Meet02` `Othrs02` / `IndexTbl`(表ごとの番号の最大値)。
- *   DocType: 2=図面, 4=その他, 5=施工計画書, 7=打合せ簿(週報)。取り込んだファイルの実体は `DNS2/DOCS/<FileName>`。
+ *   DocType: 2=発注・変更図面(DRAWINGS), 4=打合せ簿(MEET, Meet02), 5=施工計画書(PLAN), 6=完成図(DRAWINGF), 7=その他(OTHRS, Othrs02。熊本市では週報)。取り込んだファイルの実体は `DNS2/DOCS/<FileName>`。
  *
  * 書き込みは Dns2Table / Dns2Register(この読み手は読むだけ)。削除済みの行は飛ばす。
  */
@@ -105,7 +105,7 @@ object Dns2Db {
     data class Doc(val docId: Int, val type: Int, val folder: String, val infoId: Int?, val files: List<Pair<String, String?>>, val info: Map<String, Any?>?)
 
     /** DocType → その種類の情報の表。上古閑(DSS014)で確認できた分のみ(6=完成図 DrawF02 は 2026-11-03 の DSS017 への取り込みで確認) */
-    val INFO_TABLE = mapOf(2 to "DrawS02", 4 to "Othrs02", 5 to "Plan02", 6 to "DrawF02", 7 to "Meet02")
+    val INFO_TABLE = mapOf(2 to "DrawS02", 4 to "Meet02", 5 to "Plan02", 6 to "DrawF02", 7 to "Othrs02")
 
     /** 書類の一覧(種類・フォルダの道筋・情報の表の行・取り込んだファイル)。DB フォルダ = `DSSnnn/DNS2/DB` */
     fun documents(db: File): List<Doc> {
