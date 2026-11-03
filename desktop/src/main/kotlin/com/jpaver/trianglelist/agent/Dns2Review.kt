@@ -37,20 +37,20 @@ object Dns2Review {
 
     /** 状態と、apply を掛けた時にすること(action)。ERROR が 1 件でもあれば apply は何も書かない */
     enum class State(val label: String, val kind: Kind, val action: String = "") {
-        SAME("登録済み・元と同じ", Kind.OK),
-        PENDING("未登録", Kind.ACTION, "登録する"),
-        RENAME("登録済み・名前が予定と違う", Kind.ACTION, "名前を変える"),
-        CHANGED("登録済み・元ファイルが後から変わった", Kind.ACTION, "中身を差し替える"),
-        WRONG_FOLDER("登録済み・予定と違うフォルダ", Kind.ACTION, "予定のフォルダへ移す"),
-        UNPLANNED("確定フォルダに無い登録", Kind.ACTION, "消す"),
-        DRAFT("作業中(確定するまで登録しない)", Kind.DRAFT),
-        DRAFT_REGISTERED("作業中なのに登録されている", Kind.ACTION, "確定するまで外す(消す)"),
+        SAME("そろっている", Kind.OK),
+        PENDING("確定フォルダにあるが、デキスパートにまだ無い", Kind.ACTION, "デキスパートに入る"),
+        RENAME("デキスパートでの名前が違う", Kind.ACTION, "デキスパートの名前が直る"),
+        CHANGED("確定フォルダの方が新しい版", Kind.ACTION, "デキスパートの中身が新しい版に入れ替わる"),
+        WRONG_FOLDER("デキスパートでは別のフォルダに入っている", Kind.ACTION, "デキスパートで確定フォルダと同じフォルダへ移る"),
+        UNPLANNED("確定フォルダに無い(デキスパートにだけある)", Kind.ACTION, "デキスパートから消える"),
+        DRAFT("作業中(確定するまで入れない)", Kind.DRAFT),
+        DRAFT_REGISTERED("作業中なのにデキスパートに入っている", Kind.ACTION, "デキスパートから消える"),
         EDITED_AFTER_CONFIRM("確定した後に元ファイルが直された", Kind.ERROR),
-        SOURCE_GONE("登録済み・元ファイルが無い", Kind.ERROR),
-        NO_FILE("予定のファイルが無い", Kind.ERROR),
-        NO_FOLDER("予定のフォルダが無い・特定できない", Kind.ERROR),
+        SOURCE_GONE("元のファイルが見つからない", Kind.ERROR),
+        NO_FILE("書いてあるファイルが無い", Kind.ERROR),
+        NO_FOLDER("置き場所がデキスパートのフォルダと合わない", Kind.ERROR),
         DUPLICATE("同じファイル名が 2 か所にある", Kind.ERROR),
-        NO_DRAWING_INFO("図面名・縮尺が分からない(同じフォルダの DRAWINGF.XML に載せる)", Kind.ERROR);
+        NO_DRAWING_INFO("図面名・縮尺が分からない(同じフォルダの DRAWINGF.XML に載っていない)", Kind.ERROR);
         val ok get() = kind != Kind.ERROR
     }
 
@@ -388,7 +388,7 @@ object Dns2Review {
             sb.append("</td><td>").append(esc(e.name))
             if (pages > 1) sb.append("<br><span class=\"path\">").append(pages).append(" ページ</span>")
             sb.append("</td><td>").append(esc(e.state.label))
-            if (e.state.action.isNotEmpty()) sb.append("<br><b>→ 反映すると: ").append(esc(e.state.action)).append("</b>")
+            if (e.state.action.isNotEmpty()) sb.append("<br><b>→ 反映すると").append(esc(e.state.action)).append("</b>")
             e.planLine?.let { sb.append("<br><span class=\"path\">予定表 ").append(it).append(" 行目</span>") }
             e.docId?.let { sb.append("<br><span class=\"path\">書類番号 ").append(it).append("</span>") }
             sb.append("</td><td>").append(esc(e.docsName))

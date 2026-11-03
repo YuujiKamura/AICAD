@@ -68,87 +68,90 @@ object Dns2App {
         }
     }
 
-    private fun color(k: Kind) = when (k) { Kind.OK -> Color(0xFFE7F5E7); Kind.DRAFT -> Color(0xFFEEEEEE); Kind.ACTION -> Color(0xFFFFF6D6); Kind.ERROR -> Color(0xFFFDE8E8) }
-
     private fun open(f: File?) { f?.let { runCatching { java.awt.Desktop.getDesktop().open(it) } } }
+
+    /** 1 行ぶんの結果を、短いことばと色で */
+    private fun say(s: Dns2Review.State): Pair<String, Color> = when (s) {
+        Dns2Review.State.SAME -> "OK" to Color(0xFF2E7D32)
+        Dns2Review.State.PENDING -> "→ 入る" to Color(0xFF1565C0)
+        Dns2Review.State.RENAME -> "→ 名前が直る" to Color(0xFF1565C0)
+        Dns2Review.State.CHANGED -> "→ 新しい版になる" to Color(0xFF1565C0)
+        Dns2Review.State.WRONG_FOLDER -> "→ 場所が移る" to Color(0xFF1565C0)
+        Dns2Review.State.UNPLANNED, Dns2Review.State.DRAFT_REGISTERED -> "→ 消える" to Color(0xFFE65100)
+        Dns2Review.State.DRAFT -> "作業中" to Color.Gray
+        Dns2Review.State.NO_FOLDER -> "✕ 置き場所がちがう" to Color(0xFFC62828)
+        Dns2Review.State.DUPLICATE -> "✕ 同じ名前が2つ" to Color(0xFFC62828)
+        Dns2Review.State.NO_DRAWING_INFO -> "✕ 図面名と縮尺が無い" to Color(0xFFC62828)
+        Dns2Review.State.EDITED_AFTER_CONFIRM -> "✕ 確定のあと直された" to Color(0xFFC62828)
+        Dns2Review.State.SOURCE_GONE, Dns2Review.State.NO_FILE -> "✕ ファイルが無い" to Color(0xFFC62828)
+    }
+
+    /** 確定フォルダと DB の中身の目印(変わったら読み直す) */
+    private fun signature(cfg: Config): Long =
+        cfg.root.walkTopDown().filter { it.isFile }.sumOf { it.lastModified() xor it.length() xor it.path.hashCode().toLong() } +
+            File(cfg.dns2, "DB/Docs.DAT").lastModified()
 
     @Composable
     fun Screen(cfg: Config) {
         var entries by remember { mutableStateOf<List<Entry>>(emptyList()) }
-        var folders by remember { mutableStateOf<List<Dns2Review.Folder>>(emptyList()) }
-        var log by remember { mutableStateOf("") }
+        var msg by remember { mutableStateOf("") }
         var busy by remember { mutableStateOf(false) }
-        var filter by remember { mutableStateOf<Kind?>(null) }
         val scope = rememberCoroutineScope()
 
-        fun reload() {
-            scope.launch {
-                busy = true
-                try {
-                    val (es, fs) = withContext(Dispatchers.IO) {
-                        val fs = Dns2Review.folders(File(cfg.dns2, "DB"))
-                        Dns2Review.makeFolderTree(cfg.root, fs)
-                        val (plan, base) = Dns2Review.loadPlan(cfg.root, cfg.dns2)
-                        Dns2Review.entries(cfg.dns2, plan, base, cfg.localDrive) to fs
-                    }
-                    entries = es; folders = fs
-                } catch (ex: Exception) { log = "読めない: ${ex.message}" }
-                busy = false
+        suspend fun load() {
+            try {
+                entries = withContext(Dispatchers.IO) {
+                    val fs = Dns2Review.folders(File(cfg.dns2, "DB"))
+                    Dns2Review.makeFolderTree(cfg.root, fs)
+                    val (plan, base) = Dns2Review.loadPlan(cfg.root, cfg.dns2)
+                    Dns2Review.entries(cfg.dns2, plan, base, cfg.localDrive)
+                }
+            } catch (ex: Exception) { msg = "読めない: ${ex.message}" }
+        }
+        // 確定フォルダにファイルを入れたり出したりしたら、自分で読み直す
+        LaunchedEffect(Unit) {
+            var last = -1L
+            while (true) {
+                val sig = withContext(Dispatchers.IO) { runCatching { signature(cfg) }.getOrDefault(0L) }
+                if (sig != last && !busy) { last = sig; load() }
+                kotlinx.coroutines.delay(2000)
             }
         }
-        fun fileOp(what: String, f: () -> Any) {
-            try { f(); log = what; reload() } catch (ex: Exception) { log = "できない: ${ex.message}" }
-        }
-        LaunchedEffect(Unit) { reload() }
+        fun fileOp(f: () -> Any) { try { f() } catch (ex: Exception) { msg = "できない: ${ex.message}" } }
 
-        val counts = entries.groupingBy { it.state.kind }.eachCount()
-        val canApply = !busy && entries.isNotEmpty() && (counts[Kind.ERROR] ?: 0) == 0 && (counts[Kind.ACTION] ?: 0) > 0
+        val changes = entries.count { it.state.kind == Kind.ACTION }
+        val errors = entries.count { it.state.kind == Kind.ERROR }
 
-        Column(Modifier.fillMaxSize().padding(8.dp)) {
+        Column(Modifier.fillMaxSize().padding(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("DB: ${cfg.dns2.path}", fontSize = 12.sp)
-                    Text("確定フォルダ: ${cfg.root.path}　（ここに置いたものだけが DB に入る）", fontSize = 12.sp)
-                }
-                Button(onClick = { reload() }, enabled = !busy) { Text("読み直す") }
+                Text("確定フォルダに入れたものだけが、デキスパートに入る", fontSize = 16.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                OutlinedButton(onClick = { open(cfg.root) }) { Text("確定フォルダ") }
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { open(cfg.root) }) { Text("確定フォルダを開く") }
-                Spacer(Modifier.width(8.dp))
-                Button(enabled = canApply, colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFFE0A800)), onClick = {
+                Button(enabled = !busy && changes > 0 && errors == 0, onClick = {
                     scope.launch {
                         busy = true
-                        log = try {
+                        msg = try {
                             withContext(Dispatchers.IO) {
-                                val bk = Dns2Review.backup(cfg.dns2, cfg.backupDir)
-                                (listOf("バックアップ: $bk") + Dns2Review.apply(cfg.dns2, cfg.root, cfg.localDrive, cfg.sourceDrive, thumbnail = ::thumbnailJpeg)).joinToString("\n")
+                                Dns2Review.backup(cfg.dns2, cfg.backupDir)
+                                val r = Dns2Review.apply(cfg.dns2, cfg.root, cfg.localDrive, cfg.sourceDrive, thumbnail = ::thumbnailJpeg)
+                                "合わせた（入れた ${r.count { it.startsWith("登録") }}・消した ${r.count { it.startsWith("削除") }}・直した ${r.count { !it.startsWith("登録") && !it.startsWith("削除") && !it.startsWith("揃") }}）"
                             }
-                        } catch (ex: Exception) { "反映できない: ${ex.message}" }
-                        busy = false; reload()
+                        } catch (ex: Exception) { "合わせられない: ${ex.message}" }
+                        load(); busy = false
                     }
-                }) { Text("反映（黄を揃える）") }
+                }) { Text(if (errors > 0) "✕ を直すと押せる" else "デキスパートを合わせる（$changes）") }
             }
-            Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Chip("全部 ${entries.size}", filter == null, Color.White) { filter = null }
-                Chip("確定・登録済み ${counts[Kind.OK] ?: 0}", filter == Kind.OK, color(Kind.OK)) { filter = Kind.OK }
-                Chip("反映で直る ${counts[Kind.ACTION] ?: 0}", filter == Kind.ACTION, color(Kind.ACTION)) { filter = Kind.ACTION }
-                Chip("要修正 ${counts[Kind.ERROR] ?: 0}", filter == Kind.ERROR, color(Kind.ERROR)) { filter = Kind.ERROR }
-                if (busy) { Spacer(Modifier.width(12.dp)); CircularProgressIndicator(Modifier.size(20.dp)) }
-            }
-            if (log.isNotEmpty()) SelectionContainer { Text(log, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().background(Color(0xFFF2F2F2)).padding(6.dp)) }
-            if (entries.isEmpty() && !busy) Text("確定フォルダにも DB にも書類が無い。確定した資料を確定フォルダの該当する場所に置いて「読み直す」。", modifier = Modifier.padding(12.dp))
+            if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, modifier = Modifier.padding(vertical = 4.dp))
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
 
-            val shown = entries.filter { filter == null || it.state.kind == filter }
-            val groups = shown.groupBy { (Dns2Review.TYPE_NAME[it.docType] ?: "?") + " ／ " + it.folder }
             LazyColumn(Modifier.fillMaxSize()) {
-                for ((head, list) in groups) {
-                    item(key = "h:$head") { Text(head, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp)) }
+                for ((head, list) in entries.groupBy { it.folder }) {
+                    item(key = "h:$head") { Text(head, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.DarkGray, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)) }
                     items(list, key = { "${it.docsName}:${it.planLine}:${it.docId}" }) { e ->
-                        val inRoot = e.planLine != null
-                        EntryRow(e, folders.filter { it.docType == e.docType && it.fldId != e.fldId },
-                            onMove = { f -> fileOp("${e.docsName} を「${f.path}」へ移した") { Dns2Review.folderMove(cfg.root, e.source!!, f) } },
-                            onRemove = { fileOp("${e.docsName} を確定フォルダから外した(_外した へ移動)") { Dns2Review.folderRemove(cfg.root, e.source!!) } }.takeIf { inRoot },
-                            onKeep = { fileOp("${e.docsName} を確定フォルダに写した") { Dns2Review.folderKeep(cfg.root, e.file!!, folders.first { it.fldId == e.fldId }) } }
-                                .takeIf { !inRoot && e.file?.isFile == true && e.fldId != null })
+                        Line(e,
+                            onKeep = { fileOp { Dns2Review.folderKeep(cfg.root, e.file!!, Dns2Review.Folder(e.fldId!!, e.docType!!, e.folder)) } }
+                                .takeIf { e.planLine == null && e.file?.isFile == true && e.fldId != null },
+                            onDrop = { fileOp { Dns2Review.folderRemove(cfg.root, e.source!!) } }.takeIf { e.planLine != null })
                     }
                 }
             }
@@ -156,54 +159,30 @@ object Dns2App {
     }
 
     @Composable
-    private fun Chip(label: String, selected: Boolean, bg: Color, onClick: () -> Unit) {
-        Box(Modifier.padding(end = 8.dp).background(bg).border(if (selected) 2.dp else 1.dp, if (selected) Color.Black else Color.Gray)
-            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 4.dp)) { Text(label, fontSize = 13.sp) }
-    }
-
-    @Composable
-    private fun EntryRow(e: Entry, otherFolders: List<Dns2Review.Folder>, onMove: (Dns2Review.Folder) -> Unit, onRemove: (() -> Unit)?, onKeep: (() -> Unit)?) {
-        var thumb by remember(e.file?.path, e.docId) { mutableStateOf<Pair<ImageBitmap?, Int>?>(null) }
-        LaunchedEffect(e.file?.path, e.file?.lastModified(), e.docId) { thumb = withContext(Dispatchers.IO) { thumbOf(e) } }
-        var menu by remember { mutableStateOf(false) }
-        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).background(color(e.state.kind)).border(1.dp, Color(0xFFCCCCCC)).padding(6.dp)) {
-            Box(Modifier.size(170.dp, 120.dp).border(1.dp, Color.Gray).background(Color.White).clickable { open(e.file ?: e.source) }, contentAlignment = Alignment.Center) {
-                val t = thumb
+    private fun Line(e: Entry, onKeep: (() -> Unit)?, onDrop: (() -> Unit)?) {
+        var thumb by remember(e.file?.path, e.docId) { mutableStateOf<ImageBitmap?>(null) }
+        LaunchedEffect(e.file?.path, e.file?.lastModified(), e.docId) { thumb = withContext(Dispatchers.IO) { thumbOf(e).first } }
+        val (word, c) = say(e.state)
+        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp).border(1.dp, Color(0xFFDDDDDD)).padding(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(120.dp, 85.dp).border(1.dp, Color.LightGray).background(Color.White).clickable { open(e.file ?: e.source) }, contentAlignment = Alignment.Center) {
+                thumb?.let { Image(it, contentDescription = e.name, modifier = Modifier.fillMaxSize()) }
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(e.name, fontSize = 15.sp, modifier = Modifier.weight(1f))
+            Mark("確定フォルダ", e.planLine != null)
+            Mark("デキスパート", e.docId != null)
+            Text(word, color = c, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.width(190.dp))
+            Box(Modifier.width(110.dp)) {
                 when {
-                    t == null -> CircularProgressIndicator(Modifier.size(20.dp))
-                    t.first != null -> Image(t.first!!, contentDescription = e.docsName, modifier = Modifier.fillMaxSize())
-                    else -> Text("画像なし", fontSize = 11.sp)
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(e.name, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    e.scale?.let { Text("   縮尺 $it", fontSize = 13.sp) }
-                    (thumb?.second ?: 0).takeIf { it > 1 }?.let { Text("   $it ページ", fontSize = 12.sp) }
-                }
-                Text(e.state.label + if (e.state.action.isNotEmpty()) "  → 反映すると: ${e.state.action}" else "",
-                    fontWeight = if (e.state.kind == Kind.OK) FontWeight.Normal else FontWeight.Bold, fontSize = 13.sp)
-                SelectionContainer {
-                    Column {
-                        Text(e.docsName + (e.docId?.let { "   書類番号 $it" } ?: ""), fontSize = 12.sp)
-                        e.source?.let { Text((if (e.planLine != null) "確定フォルダ: " else "元: ") + it.path, fontSize = 11.sp, color = Color.DarkGray) }
-                    }
-                }
-                Row {
-                    TextButton(onClick = { open(e.file ?: e.source) }) { Text("開く") }
-                    if (onRemove != null) {
-                        if (otherFolders.isNotEmpty()) Box {
-                            TextButton(onClick = { menu = true }) { Text("別のフォルダへ移す") }
-                            DropdownMenu(menu, onDismissRequest = { menu = false }) {
-                                otherFolders.forEach { f -> DropdownMenuItem(onClick = { menu = false; onMove(f) }) { Text(f.path) } }
-                            }
-                        }
-                        TextButton(onClick = onRemove) { Text("確定から外す") }
-                    }
-                    if (onKeep != null) TextButton(onClick = onKeep) { Text("確定フォルダに残す（DB の実物を写す）") }
+                    onKeep != null -> OutlinedButton(onClick = onKeep) { Text("確定する") }
+                    onDrop != null -> TextButton(onClick = onDrop) { Text("やめる", color = Color.Gray) }
                 }
             }
         }
+    }
+
+    @Composable
+    private fun Mark(label: String, has: Boolean) {
+        Text((if (has) "● " else "○ ") + label, color = if (has) Color(0xFF2E7D32) else Color(0xFFBBBBBB), fontSize = 14.sp, modifier = Modifier.width(130.dp))
     }
 }
