@@ -16,6 +16,13 @@ object DenshiNohinRules {
     const val STANDARD = "国土交通省 CAD製図基準 令和7年12月"
     const val CITY_GUIDE = "熊本市電子納品運用ガイドライン(案)土木編 令和7年4月"
 
+    /**
+     * 実務で使われているユーザ定義領域(`-` 以降)。基準はユーザ定義領域の自由記述を認めるが、実際には自由記述は通らない扱いで、
+     * 過去の提出図面(2021-2025 熊本市 16本)で使われていたのはこの3つだけ(他は付き名なし)。ユーザー指示 2026-11-03。
+     * 基準が改訂された・発注者が別の名称を指定した時は、ここだけ直す。
+     */
+    val ACCEPTED_USER_DEFINED = setOf("FRAM", "TXT", "SRVR")
+
     /** 責任主体 S:測量 D:設計 C:施工 M:維持管理 */
     val RESPONSIBLE = setOf('S', 'D', 'C', 'M')
     const val LAYER_MAX_CHARS = 256
@@ -122,6 +129,14 @@ object DenshiNohinSfcChecker {
             }
             if (name.length > DenshiNohinRules.LAYER_MAX_CHARS) {
                 out += DenshiFinding("E1-LAYER-LEN", Severity.ERROR, "レイヤ「${name.take(20)}…」", "${name.length}文字(上限${DenshiNohinRules.LAYER_MAX_CHARS})", DenshiNohinRules.SRC_LAYER)
+            }
+            if (name.any { it.code > 0x7E || it.code < 0x20 }) {
+                out += DenshiFinding("E1-LAYER-NONASCII", Severity.WARN, "レイヤ「$name」", "半角英数以外の文字を含む（基準上は全角可だが、過去の提出図面は全て半角英数。使用文字規定・チェックソフトの扱いに依存）", DenshiNohinRules.SRC_LAYER)
+            }
+            Regex("^[SDCM]-[A-Z]{3}-(.+)$").find(name)?.groupValues?.get(1)?.let { user ->
+                if (user !in DenshiNohinRules.ACCEPTED_USER_DEFINED) {
+                    out += DenshiFinding("E1-LAYER-FREEFORM", Severity.WARN, "レイヤ「$name」", "ユーザ定義領域「$user」は実務で使われている名称(${DenshiNohinRules.ACCEPTED_USER_DEFINED.sorted().joinToString("/")})以外。自由記述は付けない", DenshiNohinRules.SRC_LAYER)
+                }
             }
             val parsed = parseLayerName(name)
             if (parsed == null) {

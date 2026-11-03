@@ -17,7 +17,7 @@ import kotlin.math.min
 object DenshiLayerMap {
     /** 元レイヤ名 → 基準レイヤ名。国交省 CAD製図基準 令和7年12月 1-5-7 / 表1-4 */
     val DEFAULT: Map<String, String> = mapOf(
-        // 外枠・表題欄
+        // 外枠・表題欄（過去の提出図面と同じ C-TTL-FRAM / C-TTL）
         "FRAME" to "C-TTL-FRAM",
         "TITLE_BLOCK" to "C-TTL",
         // 現況・基準（道路境界、測点、測量点）
@@ -41,6 +41,8 @@ object DenshiLayerMap {
         "TEXT" to "C-DOC",
         "0" to "C-DOC",
     )
+    // レイヤ名は半角英数のみ。日本語(全角)は基準上は可だが使用文字規定・チェックソフトの扱いに依存するため入れない
+    // (過去の提出図面 16 本は全て半角英数。ユーザー指示 2026-11-03)。
 
     /**
      * 基準レイヤ → 線幅番号(1..9 = 0.13 0.18 0.25 0.35 0.5 0.7 1.0 1.4 2.0)。

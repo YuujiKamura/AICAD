@@ -206,6 +206,15 @@ class DxfToSfcTest {
     }
 
     @Test
+    fun `変換が出すレイヤ名は全て半角英数で 基準の形式に合う`() {
+        val form = Regex("^[SDCM]-[A-Z]{3}(-[A-Z0-9]+)?$")
+        for ((src, std) in DenshiLayerMap.DEFAULT) {
+            assertTrue(std.all { it.code in 0x21..0x7E }, "src=$src std=$std")
+            assertTrue(form.matches(std), "src=$src std=$std")
+        }
+    }
+
+    @Test
     fun `空の図面は空文字を返す`() {
         assertEquals("", DxfToSfc.convert(DxfParseResult(), "t", "t.sfc", now = fixed).sfc)
     }

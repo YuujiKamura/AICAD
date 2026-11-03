@@ -95,6 +95,28 @@ class DenshiNohinSfcCheckerTest {
         assertTrue("E1-LAYER-DUP" in rules(f))
     }
 
+    @Test
+    fun `レイヤ名に半角英数以外の文字があれば E1-LAYER-NONASCII の警告`() {
+        val names = mapOf("C-BGD" to false, "C-BGD-ROAD" to false, "C-BGD-A1" to false, "C-BGD-道路" to true, "C-STR-舗装ハッチ" to true, "C-DOC-Ａ" to true)
+        for ((n, bad) in names) {
+            val f = DenshiNohinSfcChecker.checkContent(sfc(goodLayers + n))
+            assertEquals(bad, "E1-LAYER-NONASCII" in rules(f), "name=$n $f")
+        }
+    }
+
+    @Test
+    fun `ユーザ定義領域は実務で使われている名称以外なら E1-LAYER-FREEFORM の警告`() {
+        val obj = listOf("BGD", "BMK", "STR", "TTL")
+        val suffix = listOf("", "FRAM", "TXT", "SRVR", "ROAD", "A1", "TEST", "道路")
+        for (o in obj) for (sfx in suffix) {
+            val name = if (sfx.isEmpty()) "C-$o" else "C-$o-$sfx"
+            val f = DenshiNohinSfcChecker.checkContent(sfc(goodLayers + name))
+            val expectWarn = sfx.isNotEmpty() && sfx !in DenshiNohinRules.ACCEPTED_USER_DEFINED
+            val dup = name in goodLayers // 既存と同名は重複で別の指摘になるので対象外
+            if (!dup) assertEquals(expectWarn, "E1-LAYER-FREEFORM" in rules(f), "name=$name $f")
+        }
+    }
+
     // ---- E2 必須レイヤ -----------------------------------------------------------------
 
     @Test

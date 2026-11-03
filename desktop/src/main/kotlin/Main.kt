@@ -675,6 +675,24 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                     out.write(("ok delete " + i + "\n").toByteArray(Charsets.UTF_8))
                                 }
                             }
+                            line.startsWith("denshi_check ") -> {
+                                // 電子納品検査: denshi_check <abs.sfc> → "ok|ng <ファイル: error=N warn=M> | [規則ID] ..."
+                                val o = com.jpaver.trianglelist.agent.DenshiPipeline.check(line.removePrefix("denshi_check ").trim())
+                                out.write((o.oneLine() + "\n").toByteArray(Charsets.UTF_8))
+                            }
+                            line.startsWith("denshi_convert ") -> {
+                                // denshi_convert <入力.tfv|dxf> => <出力.sfc> [fixframe]
+                                var rest = line.removePrefix("denshi_convert ").trim()
+                                val fix = rest.endsWith(" fixframe")
+                                if (fix) rest = rest.removeSuffix(" fixframe").trim()
+                                val parts = rest.split(" => ")
+                                if (parts.size != 2) {
+                                    out.write("error: usage: denshi_convert <in.tfv|in.dxf> => <out.sfc> [fixframe]\n".toByteArray(Charsets.UTF_8))
+                                } else {
+                                    val o = com.jpaver.trianglelist.agent.DenshiPipeline.convert(parts[0].trim(), parts[1].trim(), fix)
+                                    out.write((o.oneLine() + "\n").toByteArray(Charsets.UTF_8))
+                                }
+                            }
                             line == "layers" -> {
                                 out.write((AgentLayers.listing() + "\n").toByteArray(Charsets.UTF_8))
                             }

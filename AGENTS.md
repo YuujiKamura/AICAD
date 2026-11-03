@@ -34,6 +34,8 @@ AIは **`.\cad-cp.cmd "<コマンド>"`**（または `pwsh -File .\cad-cp.ps1 "
 | **`inspector`** | - | 図面内のテキスト数、文字高分布（min/avg/max）を高速プロファイリング | `texts_count=379 ...` |
 | **`pick`** | `<i>` | 指定インデックスのエンティティを青マーカーでハイライト表示（指差し） | `selected index=0` |
 | **`capture`** | `<abs-path>` | 現在の画面描画結果を指定パスのPNG画像として保存 | `ok C:\...\preview.png` |
+| **`denshi_check`** | `<abs.sfc>` | 電子納品の SFC 検査(レイヤ名・用紙・輪郭の余白と線幅・色・破損)。ERROR があれば ng、WARN だけなら ok | `ok 実施_第4号.sfc: error=0 warn=0` |
+| **`denshi_convert`** | `<in.tfv\|in.dxf> => <out.sfc> [fixframe]` | tfv/DXF を基準レイヤの SFC にして検査まで。出力先が既にあれば上書きしない。`fixframe` は輪郭の余白を A1 の 20mm に直す。納品用は CADWe'll の SXF 保存を正とする(編集の正本は tfv) | `ok frame margin 10.0mm -> 20.0mm (moved=27 ...) \| ...` |
 | **`view`** | `<scale> <ox> <oy>` | 絶対値でスケールと表示位置を指定（ズームイン・パン） | `ok` |
 | **`part`** | `<layer> <kind> ...` | 部品（コーン、看板、矢印等）をエージェントレイヤに配置 | `ok` |
 
