@@ -19,7 +19,7 @@ import java.nio.charset.Charset
  *   `DrawS02`・`DrawF02`(図面情報: 図面名・ライフサイクル・整理番号・番号・改訂・作成者・縮尺 …) / `Plan02` `Meet02` `Othrs02` / `IndexTbl`(表ごとの番号の最大値)。
  *   DocType: 2=図面, 4=その他, 5=施工計画書, 7=打合せ簿(週報)。取り込んだファイルの実体は `DNS2/DOCS/<FileName>`。
  *
- * 書き込みはしない。索引(.IDX)の作りが未解読で、壊すと工事データ全体が開けなくなるため。
+ * 書き込みは Dns2Table / Dns2Register(この読み手は読むだけ)。削除済みの行は飛ばす。
  */
 object Dns2Db {
 
@@ -82,6 +82,7 @@ object Dns2Db {
         val rows = mutableListOf<Map<String, Any?>>()
         var o = start
         while (o + size <= b.size) {
+            if (b[o - 1].toInt() == 1) { o += size; continue } // 行の先頭 1 バイト(= ここでの o-1)が 1 なら削除済み(Dns2Table 参照)
             val row = linkedMapOf<String, Any?>()
             for (f in fs) {
                 val has = b[o + f.off - 1].toInt() != 0
@@ -103,8 +104,8 @@ object Dns2Db {
 
     data class Doc(val docId: Int, val type: Int, val folder: String, val infoId: Int?, val files: List<Pair<String, String?>>, val info: Map<String, Any?>?)
 
-    /** DocType → その種類の情報の表。上古閑(DSS014)で確認できた分のみ(完成図 DrawF02 の DocType は未確認) */
-    val INFO_TABLE = mapOf(2 to "DrawS02", 4 to "Othrs02", 5 to "Plan02", 7 to "Meet02")
+    /** DocType → その種類の情報の表。上古閑(DSS014)で確認できた分のみ(6=完成図 DrawF02 は 2026-11-03 の DSS017 への取り込みで確認) */
+    val INFO_TABLE = mapOf(2 to "DrawS02", 4 to "Othrs02", 5 to "Plan02", 6 to "DrawF02", 7 to "Meet02")
 
     /** 書類の一覧(種類・フォルダの道筋・情報の表の行・取り込んだファイル)。DB フォルダ = `DSSnnn/DNS2/DB` */
     fun documents(db: File): List<Doc> {

@@ -309,6 +309,9 @@ class AwtCadPanel : JPanel() {
         )
     }
 
+    /** 方眼と原点の十字を描くか(縮小画像など、図面だけを描きたい時は false) */
+    var showGuides = true
+
     init {
         background = Color.WHITE
         isFocusable = true
@@ -401,10 +404,10 @@ class AwtCadPanel : JPanel() {
         g2d.transform(viewTransform)
 
         // グリッド描画
-        drawGrid(g2d)
+        if (showGuides) drawGrid(g2d)
 
         // 原点十字
-        drawOriginCross(g2d)
+        if (showGuides) drawOriginCross(g2d)
 
         // エンティティ描画
         drawHatches(g2d, data.hatches)

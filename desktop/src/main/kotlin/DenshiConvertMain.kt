@@ -29,6 +29,44 @@ fun main(args: Array<String>) {
         r.lines.forEach { println(it) }
         exitProcess(if (r.ok) 0 else 2)
     }
+    if (args.isNotEmpty() && args[0] == "--dns2-show") { // 表 1 つの見出し・索引・行(削除済みも): --dns2-show <DB> <表名>
+        if (args.size != 3) { System.err.println("usage: --dns2-show <DNS2/DB> <table>"); exitProcess(64) }
+        com.jpaver.trianglelist.agent.Dns2Table.open(File(args[1]), args[2]).describe().forEach { println(it) }
+        exitProcess(0)
+    }
+    if (args.isNotEmpty() && args[0] == "--dns2-diff") { // 2 つの DB の違いを表ごとに: --dns2-diff <前の DB> <後の DB>
+        if (args.size != 3) { System.err.println("usage: --dns2-diff <before DB> <after DB>"); exitProcess(64) }
+        com.jpaver.trianglelist.agent.Dns2Diff.diff(File(args[1]), File(args[2])).forEach { println(it) }
+        exitProcess(0)
+    }
+    // 書き込み 2 種。どちらも先に DNS2 フォルダ全体を --backup <フォルダ> へ複製し、中身が一致するのを確かめてから書く。
+    //   --dns2-register <DSSnnn/DNS2> --like <手本の DocID> --backup <dir> <file.SFC> <図面名> <縮尺> [取り込み元として記録するパス]
+    //   --dns2-set <DSSnnn/DNS2> --backup <dir> <DocID> 項目=値 ...
+    if (args.isNotEmpty() && (args[0] == "--dns2-register" || args[0] == "--dns2-set")) {
+        fun opt(n: String) = args.indexOf(n).takeIf { it > 0 && it + 1 < args.size }?.let { args[it + 1] }
+        val dns2 = File(args.getOrNull(1) ?: "")
+        val backup = opt("--backup")?.let(::File)
+        if (!File(dns2, "DB").isDirectory || backup == null) { System.err.println("usage: ${args[0]} <DSSnnn/DNS2> --backup <dir> ..."); exitProcess(64) }
+        val skip = setOf("--like", "--backup")
+        val rest = args.drop(2).filterIndexed { i, a -> a !in skip && args.drop(2).getOrNull(i - 1) !in skip }
+        val dest = File(backup, "DNS2_" + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")))
+        dns2.copyRecursively(dest)
+        val bad = dns2.walkTopDown().filter { it.isFile }.count { f -> !File(dest, f.relativeTo(dns2).path).readBytes().contentEquals(f.readBytes()) }
+        if (bad > 0) { System.err.println("バックアップが一致しない($bad 件)。書かずに止める"); exitProcess(2) }
+        println("バックアップ: $dest")
+        try {
+            if (args[0] == "--dns2-set") {
+                val changes = rest.drop(1).associate { it.substringBefore('=') to it.substringAfter('=') }
+                com.jpaver.trianglelist.agent.Dns2Register.setInfo(dns2, rest[0].toInt(), changes).forEach { println(it) }
+            } else {
+                val like = opt("--like")?.toIntOrNull() ?: run { System.err.println("--like <DocID> が要る"); exitProcess(64) }
+                val sfc = File(rest[0])
+                val r = com.jpaver.trianglelist.agent.Dns2Register.register(dns2, like, sfc, rest[1], rest[2], thumbnailJpeg(sfc), rest.getOrNull(3) ?: sfc.absolutePath)
+                r.lines.forEach { println(it) }
+            }
+        } catch (e: Exception) { System.err.println("止めた: ${e.message}"); exitProcess(2) }
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && args[0] == "--dns2") { // 電子納品支援の DB の中身: --dns2 <DSSnnn/DNS2/DB フォルダ> [--table <表名>]
         if (args.size < 2) { System.err.println("usage: --dns2 <DNS2/DB> [--table <name>]"); exitProcess(64) }
         val db = File(args[1])
@@ -64,4 +102,17 @@ fun main(args: Array<String>) {
         ImageIO.write(img, "png", File(rest[1].removeSuffix(".sfc").removeSuffix(".SFC") + ".png"))
     }
     exitProcess(if (o.ok) 0 else 2)
+}
+
+/** 電子納品支援の縮小画像: SFC を 200x200 の白地に描いて JPEG にする(手本の取り込みの縮小画像も 200x200 JPEG) */
+fun thumbnailJpeg(sfc: File): ByteArray {
+    System.setProperty("java.awt.headless", "true")
+    val back = SfcParser().parse(sfc.readText(Charset.forName("MS932")))
+    val panel = AwtCadPanel()
+    panel.setBounds(0, 0, 200, 200)
+    panel.showGuides = false
+    panel.setParseResult(back.copy(texts = back.texts.filter { it.text.isNotEmpty() }))
+    val img = BufferedImage(200, 200, BufferedImage.TYPE_INT_RGB)
+    img.createGraphics().also { g -> g.color = java.awt.Color.WHITE; g.fillRect(0, 0, 200, 200); panel.paint(g); g.dispose() }
+    return java.io.ByteArrayOutputStream().also { ImageIO.write(img, "jpg", it) }.toByteArray()
 }
