@@ -73,6 +73,7 @@ object DxfToSfc {
     private const val MARGIN = 0.0 // 枠が紙いっぱい(841x594)の図面を 1/N で収めるため余白は取らない
     private const val MIN_ITEMS_FOR_TRIM = 200
     private const val TRIM = 0.005
+    internal val SXF_COLOUR_NAMES = listOf("black", "red", "green", "blue", "yellow", "magenta", "cyan", "white")
     private const val DEFAULT_LAYER = "C-DOC"
 
     /** DXF の ACI 色 → SXF の定義済み色番号(1..16)。表に無い色は白(8)。 */
@@ -271,8 +272,9 @@ object DxfToSfc {
         apnd("FILE_SCHEMA(('ASSOCIATIVE_DRAUGHTING'));")
         apnd("ENDSEC;")
         apnd("DATA;")
-        ent("pre_defined_colour_feature(\\'white\\')")
-        ent("pre_defined_colour_feature(\\'red\\')")
+        // 使う色は全て宣言する。宣言の無い色番号は CADWe'll が描かない(水色の線と文字が消えた実例 2026-11-03)。
+        // 番号は SXF の定義済み色番号 1..8 と対応: 黒 赤 緑 青 黄 マジェンタ シアン 白
+        for (name in SXF_COLOUR_NAMES) ent("pre_defined_colour_feature(\\'$name\\')")
         ent("pre_defined_font_feature(\\'continuous\\')")
         for (wd in listOf("0.130000", "0.250000", "0.500000", "1.400000")) ent("width_feature('$wd')")
         ent("text_font_feature(\\'ＭＳ ゴシック\\')")

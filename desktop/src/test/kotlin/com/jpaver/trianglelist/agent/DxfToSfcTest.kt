@@ -162,6 +162,18 @@ class DxfToSfcTest {
     }
 
     @Test
+    fun `図形が使う色番号は全て色定義で宣言されている(CADWell は未宣言の色を描かない)`() {
+        for (aci in listOf(1, 2, 3, 4, 5, 6, 7, 0, 255)) {
+            val src = DxfParseResult(lines = listOf(DxfLine(0.0, 0.0, 10.0, 10.0, aci, "ROAD")))
+            val sfc = DxfToSfc.convert(src, "t", "t.sfc", now = fixed).sfc
+            val declared = Regex("""pre_defined_colour_feature\(\\'(\w+)\\'\)""").findAll(sfc).map { it.groupValues[1] }.toList()
+            assertEquals(DxfToSfc.SXF_COLOUR_NAMES, declared, "aci=$aci")
+            val used = Regex("""line_feature\('\d+','(\d+)'""").find(sfc)!!.groupValues[1].toInt()
+            assertTrue(used in 1..declared.size, "aci=$aci used=$used")
+        }
+    }
+
+    @Test
     fun `空の図面は空文字を返す`() {
         assertEquals("", DxfToSfc.convert(DxfParseResult(), "t", "t.sfc", now = fixed).sfc)
     }
