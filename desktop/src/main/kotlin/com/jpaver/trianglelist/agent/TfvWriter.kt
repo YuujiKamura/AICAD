@@ -56,7 +56,8 @@ object TfvWriter {
         return listOf(delivered.replaceFirst("C-", "D-"), delivered, "D-BGD").firstOrNull { it in names }
     }
 
-    fun write(template: ByteArray, src: DxfParseResult): Result {
+    /** [keepTemplate]: 試験用。ひな形の図形を消さずに足す */
+    fun write(template: ByteArray, src: DxfParseResult, keepTemplate: Boolean = false): Result {
         val c = TfvContainer.read(template) ?: error("template is not a readable tfv")
         val layers = TfvDecoder().layersOf(template)
         val layerId = layers.associate { it.name to it.id }
@@ -73,7 +74,8 @@ object TfvWriter {
         require(sheets.isNotEmpty()) { "template has no drawing sheet" }
         val samples = HashMap<Int, ByteArray>()
         var maxId = 0
-        for (sh in sheets) sh.inner.forEachIndexed { j, ch ->
+        // 見本は図形が最も多い用紙(本図面)から先に取る。別の用紙の文字は枠幅(+56)を持ち、写すと CADWe'll で折り返される
+        for (sh in sheets.sortedByDescending { s -> s.inner.count { it.tag == 2 } }) sh.inner.forEachIndexed { j, ch ->
             if (ch.tag == 2 && ch.data.size >= 8) {
                 maxId = maxOf(maxId, i32(ch.data, 0))
                 val ty = i32(ch.data, 4)
@@ -86,13 +88,16 @@ object TfvWriter {
             }
         }
         val main = sheets.maxBy { sh -> sh.inner.count { it.tag == 2 } }
+        // 次に使う図形番号: 図形のある区画の先頭の塊(種類 1)の最初の値
+        val counter = c.sections[main.si]?.firstOrNull { it.tag == 1 && !it.compressed && it.data.size >= 8 }?.let { i32(it.data, 0) }
+            ?: error("template has no next-id counter")
         val sec = main.inner.first { it.tag == 0x1003 }.section
 
         val written = LinkedHashMap<String, Int>(); val skipped = LinkedHashMap<String, Int>()
         val fallbacks = LinkedHashMap<String, MutableSet<Int>>()
         fun colour(aci: Int): Int { val sxf = DxfToSfc.aciToSxf(aci); if (TfvCodes.COLOUR_TO_SXF.values.none { it == sxf }) fallbacks.getOrPut("colour") { mutableSetOf() } += sxf; return colourCode(sxf) }
         val ents = mutableListOf<TfvContainer.Chunk>()
-        var id = maxId + 1
+        var id = maxOf(maxId + 1, counter)
         fun add(kind: String, type: Int, body: ByteArray?) {
             if (body == null) { skipped.merge(kind, 1, Int::plus); return }
             ents += TfvContainer.Chunk(2, sec, le(8).putInt(id++).putInt(type).array())
@@ -149,7 +154,7 @@ object TfvWriter {
             var j = 0
             while (j < sh.inner.size) {
                 val x = sh.inner[j]
-                if (x.tag == 2 && x.data.size >= 8 && i32(x.data, 4) in CONTENT_TYPES) {
+                if (!keepTemplate && x.tag == 2 && x.data.size >= 8 && i32(x.data, 4) in CONTENT_TYPES) {
                     j++ // 0002 の後ろ、次の 0002 か見出しまで(0003/0004/0005)を外す
                     while (j < sh.inner.size && sh.inner[j].tag in setOf(3, 4, 5)) j++
                     continue
@@ -158,7 +163,17 @@ object TfvWriter {
             }
             ch.withPayload(TfvContainer.joinChunks(if (sh === main) kept + ents else kept))
         } }
-        return Result(TfvContainer(c.header, newSections).write(), written, skipped, fallbacks)
+        // 次に使う図形番号を進める。図形のある区画の先頭の塊(種類 1: 次の番号, 別の番号)と、区画 0 の種類 0x000c に同じ値がある。
+        // 進めないと CADWe'll は番号がそれ以上の図形を表示しない(CADWe'll で円を 1 つ足して保存した前後の差分で確認、2026-11-04)
+        val patched = newSections.map { s -> s?.map { ch ->
+            if (ch.compressed || ch.data.size < 4 || i32(ch.data, 0) != counter) ch
+            else TfvContainer.Chunk(ch.tag, ch.section, ch.data.copyOf().also { d ->
+                val bb = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN)
+                bb.putInt(0, id)
+                if (ch.tag == 1 && d.size >= 8) bb.putInt(4, i32(d, 4) + (id - counter))
+            })
+        } }
+        return Result(TfvContainer(c.header, patched).write(), written, skipped, fallbacks)
     }
 
     /** 文字: 見本の前半(座標・高さ・幅)を差し替え、配置・フォント・文字列を作り直し、見本の後半を写す */
@@ -175,6 +190,10 @@ object TfvWriter {
             putShort(4, lid.toShort())
             putInt(8, colourCode)
             putDouble(16, t.x); putDouble(24, t.y); putDouble(32, t.rotation); putDouble(40, t.height); putDouble(48, t.height)
+            // +56 は文字枠の幅(0 = 折り返さない)。値があると CADWe'll はその幅で折り返す(2026-11-04 画面で確認)
+            putDouble(56, 0.0); putDouble(64, 0.0)
+            // +72 は 1 行の文字数(半角単位)。これを超えると CADWe'll は折り返す。見本の値(例 7)のままだと長い文字が 2 行になる(画面で確認)
+            if (limit() >= 74) putShort(72, (t.text.toByteArray(MS932).size + 2).coerceAtMost(Short.MAX_VALUE.toInt()).toShort())
         }
         val out = ByteArrayOutputStream()
         out.write(head); out.write(alignCode(t.alignH, t.alignV)); out.write(sample, fp, e - fp + 1)

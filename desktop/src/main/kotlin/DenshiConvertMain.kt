@@ -24,7 +24,7 @@ fun main(args: Array<String>) {
         exitProcess(if (bad > 0) 2 else 0)
     }
     if (args.isNotEmpty() && args[0] == "--to-tfv") { // 図面(tfv/dxf/sfc 以外は不可)を CADWe'll の tfv に: --to-tfv <ひな形.tfv> <入力.dxf|.tfv> <出力.tfv> [--normalize]
-        if (args.size !in 4..5) { System.err.println("usage: --to-tfv <template.tfv> <in.dxf|in.tfv> <out.tfv> [--normalize]"); exitProcess(64) }
+        if (args.size !in 4..6) { System.err.println("usage: --to-tfv <template.tfv> <in.dxf|in.tfv> <out.tfv> [--normalize] [--keep-template]"); exitProcess(64) }
         val out = File(args[3]); if (out.exists()) { System.err.println("output exists: ${args[3]}"); exitProcess(2) }
         var parsed = DenshiPipeline.load(File(args[2])) ?: run { System.err.println("unsupported input: ${args[2]}"); exitProcess(2) }
         if ("--normalize" in args) {
@@ -32,9 +32,40 @@ fun main(args: Array<String>) {
             parsed = com.jpaver.trianglelist.agent.DrawingNormalize.apply(parsed).fixed
             com.jpaver.trianglelist.agent.FrameSnap.apply(parsed)?.let { parsed = it.fixed }
         }
-        val r = com.jpaver.trianglelist.agent.TfvWriter.write(File(args[1]).readBytes(), parsed)
+        val r = com.jpaver.trianglelist.agent.TfvWriter.write(File(args[1]).readBytes(), parsed, keepTemplate = "--keep-template" in args)
         out.writeBytes(r.bytes)
         println("wrote ${out.path}: ${r.written} skipped=${r.skipped} fallbacks=${r.fallbacks}")
+        exitProcess(0)
+    }
+    if (args.isNotEmpty() && args[0] == "--tfv-diff") { // 2 つの tfv の違いを塊ごとに: --tfv-diff <a.tfv> <b.tfv>
+        if (args.size != 3) { System.err.println("usage: --tfv-diff <a.tfv> <b.tfv>"); exitProcess(64) }
+        val ca = com.jpaver.trianglelist.dxf.TfvContainer.read(File(args[1]).readBytes()) ?: run { System.err.println("bad a"); exitProcess(2) }
+        val cb = com.jpaver.trianglelist.dxf.TfvContainer.read(File(args[2]).readBytes()) ?: run { System.err.println("bad b"); exitProcess(2) }
+        fun hex(b: ByteArray, n: Int = 120) = b.take(n).joinToString("") { "%02x".format(it) }
+        println("header diff bytes: " + ca.header.indices.filter { ca.header[it] != cb.header[it] }.joinToString(",") { "0x%x".format(it) })
+        for (i in 0 until com.jpaver.trianglelist.dxf.TfvContainer.SECTION_COUNT) {
+            val sa = ca.sections[i]; val sb = cb.sections[i]
+            if (sa == null && sb == null) continue
+            if (sa == null || sb == null || sa.size != sb.size) { println("section $i: chunk count ${sa?.size} vs ${sb?.size}"); continue }
+            sa.zip(sb).forEachIndexed { k, (x, y) ->
+                val px = x.payload(); val py = y.payload()
+                if (x.tag == y.tag && px.contentEquals(py)) return@forEachIndexed
+                println("section $i chunk $k tag %04x/%04x payload ${px.size} vs ${py.size}".format(x.tag, y.tag))
+                val ix = if (x.compressed) com.jpaver.trianglelist.dxf.TfvContainer.innerChunks(px) else null
+                val iy = if (y.compressed) com.jpaver.trianglelist.dxf.TfvContainer.innerChunks(py) else null
+                if (ix != null && iy != null) {
+                    // 先頭から一致する所、末尾から一致する所を除いた真ん中を出す
+                    var s = 0; while (s < ix.size && s < iy.size && ix[s].tag == iy[s].tag && ix[s].data.contentEquals(iy[s].data)) s++
+                    var e = 0; while (e < ix.size - s && e < iy.size - s && ix[ix.size - 1 - e].tag == iy[iy.size - 1 - e].tag && ix[ix.size - 1 - e].data.contentEquals(iy[iy.size - 1 - e].data)) e++
+                    println("  inner: same head $s, same tail $e, a middle ${ix.size - s - e}, b middle ${iy.size - s - e}")
+                    ix.subList(s, ix.size - e).take(12).forEach { println("   a %04x %d: %s".format(it.tag, it.data.size, hex(it.data))) }
+                    iy.subList(s, iy.size - e).take(12).forEach { println("   b %04x %d: %s".format(it.tag, it.data.size, hex(it.data))) }
+                } else {
+                    val d = px.indices.firstOrNull { it >= py.size || px[it] != py[it] } ?: px.size
+                    println("  first diff at $d: a=${hex(px.copyOfRange(d, minOf(px.size, d + 48)))} b=${hex(py.copyOfRange(minOf(d, py.size), minOf(py.size, d + 48)))}")
+                }
+            }
+        }
         exitProcess(0)
     }
     if (args.isNotEmpty() && args[0] == "--tfv-dump") { // 塊ごとに中身(展開済み)をファイルへ: --tfv-dump <in.tfv> <outDir>  名前は s<区画>_<順>_<種類>.bin

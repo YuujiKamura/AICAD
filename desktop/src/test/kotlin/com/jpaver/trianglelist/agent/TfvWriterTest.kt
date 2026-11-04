@@ -23,6 +23,8 @@ import kotlin.test.assertTrue
 class TfvWriterTest {
     private val ms932 = Charset.forName("MS932")
     private val layers = listOf("D-BGD", "D-STR", "D-TTL", "D-TTL-FRAM", "MY-LAYER")
+    /** ひな形の「次に使う図形番号」。見本の図形の番号(40..)より大きい */
+    private val COUNTER = 300
 
     private fun le(n: Int) = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN)
     private fun dbl(vararg v: Double) = le(8 * v.size).apply { v.forEach { putDouble(it) } }.array()
@@ -63,7 +65,8 @@ class TfvWriterTest {
         val sections = (0 until TfvContainer.SECTION_COUNT).map { i ->
             when (i) {
                 1 -> listOf(TfvContainer.Chunk(0x2001, 2, TfvContainer.deflate(layerTable())))
-                4 -> listOf(TfvContainer.Chunk(0x2001, 5, TfvContainer.deflate(TfvContainer.joinChunks(sheet))))
+                0 -> listOf(TfvContainer.Chunk(0x000c, 1, le(24).putInt(COUNTER).array()))
+                4 -> listOf(TfvContainer.Chunk(0x0001, 5, le(8).putInt(COUNTER).putInt(COUNTER + 21).array()), TfvContainer.Chunk(0x2001, 5, TfvContainer.deflate(TfvContainer.joinChunks(sheet))))
                 else -> null
             }
         }
@@ -141,6 +144,20 @@ class TfvWriterTest {
         assertEquals("D-STR", TfvWriter.layerFor("ROAD", 1, names)) // 赤 → C-STR → D-STR
         assertEquals("D-BGD", TfvWriter.layerFor("ROAD", 7, names))
         assertEquals("D-TTL", TfvWriter.layerFor("TITLE_BLOCK", 7, names))
+    }
+
+    @Test
+    fun `次に使う図形番号は 書いた件数だけ進み 図形の番号はその手前で重ならない`() {
+        for (n in listOf(0, 1, 7)) {
+            val src = DxfParseResult(lines = (0 until n).map { DxfLine(0.0, it.toDouble(), 5.0, it + 3.0, 7, "MY-LAYER") })
+            val c = TfvContainer.read(TfvWriter.write(template(), src).bytes)!!
+            val next = ByteBuffer.wrap(c.sections[4]!!.first().data).order(ByteOrder.LITTLE_ENDIAN)
+            assertEquals(COUNTER + n, next.getInt(0), "n=$n")
+            assertEquals(COUNTER + 21 + n, next.getInt(4), "n=$n")
+            assertEquals(COUNTER + n, ByteBuffer.wrap(c.sections[0]!!.first().data).order(ByteOrder.LITTLE_ENDIAN).getInt(0), "n=$n 区画0")
+            val ids = TfvContainer.innerChunks(c.sections[4]!![1].payload())!!.filter { it.tag == 2 }.map { ByteBuffer.wrap(it.data).order(ByteOrder.LITTLE_ENDIAN).getInt(0) }
+            assertEquals((COUNTER until COUNTER + n).toList(), ids, "n=$n")
+        }
     }
 
     @Test
