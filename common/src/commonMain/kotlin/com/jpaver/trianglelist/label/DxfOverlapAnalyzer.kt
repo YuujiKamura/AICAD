@@ -39,6 +39,11 @@ object DxfOverlapAnalyzer {
                 circle.radius,
             )
         }
+        // 折れ線の辺も線と同じ障害物(舗装展開図の帯・枠は折れ線、2026-11-04)
+        parseResult.lwPolylines.forEachIndexed { pi, p ->
+            val v = if (p.isClosed && p.vertices.size > 2) p.vertices + p.vertices.first() else p.vertices
+            for (k in 0 until v.size - 1) field.addEdge("poly:$pi:$k", PointXY(v[k].first, v[k].second), PointXY(v[k + 1].first, v[k + 1].second))
+        }
         val world = textWorld(parseResult, textWidthFactor, metrics)
         for ((id, box) in world.active) {
             field.addBox(id, box)
@@ -61,6 +66,7 @@ object DxfOverlapAnalyzer {
             overlappingTexts = overlappingTexts,
             pairs = pairs,
             circledNumbers = world.circledNumbers,
+            textHeightMm = world.active.associate { (id, box) -> id to minOf(box.widthMm, box.heightMm) },
         )
     }
 

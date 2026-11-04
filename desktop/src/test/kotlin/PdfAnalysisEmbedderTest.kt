@@ -1,4 +1,4 @@
-import com.jpaver.trianglelist.dxf.TfvParser
+import com.jpaver.trianglelist.dxf.TfvDecoder
 import com.jpaver.trianglelist.pdf.PdfAnalysisEmbedder
 import com.jpaver.trianglelist.pdf.PdfCadAligner
 import org.apache.pdfbox.Loader
@@ -107,8 +107,8 @@ class PdfAnalysisEmbedderTest {
         println("=== AIプロンプト向け凝縮コンテキスト (${compactPrompt.length} chars) ===\n$compactPrompt")
 
         // 3. TFVパース結果と突合 (PdfCadAligner)
-        val parser = TfvParser()
-        val cadResult = parser.parse(realTfvFile)
+        val parser = TfvDecoder()
+        val cadResult = parser.decode(realTfvFile).parse
 
         val aligner = PdfCadAligner()
         val matchResult = aligner.verifyKeywords(cachedAnalysis, cadResult)
@@ -147,8 +147,8 @@ class PdfAnalysisEmbedderTest {
         assertTrue(cached.groups.isNotEmpty(), "05 drawing must have semantic groups")
         println("05_区画線平面図 Token Savings: ${"%.1f".format(cached.tokenSavingsPercent)}% (${cached.totalRawTokensEstimate} -> ${cached.totalGroupedTokensEstimate})")
 
-        val parser = TfvParser()
-        val tfvResult = parser.parse(tfv05)
+        val parser = TfvDecoder()
+        val tfvResult = parser.decode(tfv05).parse
 
         val aligner = PdfCadAligner()
         val customKeywords = listOf(

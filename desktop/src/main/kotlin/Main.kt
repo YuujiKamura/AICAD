@@ -25,7 +25,6 @@ import com.jpaver.trianglelist.agent.parseArgs
 import com.jpaver.trianglelist.agent.exportDxf
 import com.jpaver.trianglelist.dxf.DxfParser
 import com.jpaver.trianglelist.dxf.SfcParser
-import com.jpaver.trianglelist.dxf.TfvParser
 import com.jpaver.trianglelist.dxf.CrosswalkGenerator
 import com.jpaver.trianglelist.dxf.DxfText
 import com.jpaver.trianglelist.dxf.MarkingCommand
@@ -205,7 +204,8 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
     fun loadCadFile(file: File): DxfParseResult? {
         return try {
             val result = if (file.extension.equals("tfv", ignoreCase = true)) {
-                TfvParser().parse(file)
+                // tfv は実際の値(レイヤ・色・線種・線幅)で読む。旧 TfvParser は色を推測で塗り替えていたので廃止(2026-11-04)
+                com.jpaver.trianglelist.dxf.TfvDecoder().decode(file).parse
             } else if (file.extension.equals("sfc", ignoreCase = true)) {
                 val content = readCadText(file)
                 SfcParser().parse(content)
@@ -1172,6 +1172,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                 }
                 val labelN = kinds.count { it.value == com.jpaver.trianglelist.label.ObstacleKind.LABEL }
                 val circleN = kinds.count { it.value == com.jpaver.trianglelist.label.ObstacleKind.CIRCLE }
+                val edgeN = kinds.count { it.value == com.jpaver.trianglelist.label.ObstacleKind.EDGE }
                 val total = com.jpaver.trianglelist.label.DxfOverlapAnalyzer
                     .textBoxes(result, metrics = cpLabelMetrics).size
                 Row(
@@ -1191,6 +1192,11 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                         text = "  ■ 番号サークル $circleN",
                         style = MaterialTheme.typography.caption,
                         color = androidx.compose.ui.graphics.Color(0xFF8E24AA)
+                    )
+                    Text(
+                        text = "  ■ 線が通る $edgeN",
+                        style = MaterialTheme.typography.caption,
+                        color = androidx.compose.ui.graphics.Color(0xFFFB8C00)
                     )
                     Text(
                         text = "  ■ 衝突なし ${total - kinds.size}",

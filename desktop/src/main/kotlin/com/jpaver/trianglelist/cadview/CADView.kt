@@ -404,5 +404,6 @@ fun CADView(
 private fun collisionColor(kind: com.jpaver.trianglelist.label.ObstacleKind?): Color = when (kind) {
     com.jpaver.trianglelist.label.ObstacleKind.LABEL -> Color(0xFFE53935)
     com.jpaver.trianglelist.label.ObstacleKind.CIRCLE -> Color(0xFF8E24AA)
+    com.jpaver.trianglelist.label.ObstacleKind.EDGE -> Color(0xFFFB8C00) // 線が文字の中を通る
     else -> Color.Blue
 }

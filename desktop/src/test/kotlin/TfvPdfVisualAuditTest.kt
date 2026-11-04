@@ -1,5 +1,5 @@
 import com.jpaver.trianglelist.cadview.AwtCadPanel
-import com.jpaver.trianglelist.dxf.TfvParser
+import com.jpaver.trianglelist.dxf.TfvDecoder
 import org.apache.pdfbox.Loader
 import org.apache.pdfbox.rendering.PDFRenderer
 import org.apache.pdfbox.text.PDFTextStripper
@@ -56,8 +56,8 @@ class TfvPdfVisualAuditTest {
         doc.close()
 
         // 3. TFV レンダリング (TfvParser + AwtCadPanel)
-        val parser = TfvParser()
-        val tfvResult = parser.parse(tfvFile)
+        val parser = TfvDecoder()
+        val tfvResult = parser.decode(tfvFile).parse
 
         val panel = AwtCadPanel()
         panel.setBounds(0, 0, w, h)

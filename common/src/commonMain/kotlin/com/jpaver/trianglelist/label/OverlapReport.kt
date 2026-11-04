@@ -34,6 +34,8 @@ data class OverlapReport(
     val pairs: List<OverlapPair>,
     /** ペアリング結果 (観測の透明性のため、どの TEXT がどの円の番号と認識されたか)。 */
     val circledNumbers: List<CircledNumber> = emptyList(),
+    /** TEXT id → 判定 box の短辺(model mm、文字高の目安)。辺の「文字の中を通る」判定に使う。空なら辺は色分けしない */
+    val textHeightMm: Map<String, Double> = emptyMap(),
 ) {
     /**
      * 寸法値が自分の辺に寄り添う正常配置 (depthMm ≤ EPS)。問題ではない ── ここだけを
@@ -59,7 +61,7 @@ data class OverlapReport(
      *
      * 衝突していない TEXT は入らない (= 枠は無彩色のまま)。決め方は 3 つ:
      *
-     * 1. **辺 (EDGE) は見ない**。寸法値の判定 box は縦アライメントのパディング分
+     * 1. **辺 (EDGE) は余白の接触を見ない**(2026-11-04 改: めり込みが文字高の 35% を超え、線が文字の中を通るものは数える)。寸法値の判定 box は縦アライメントのパディング分
      *    (ascent/descent の余白) だけ実際のグリフより大きく、辺に沿って置かれる
      *    寸法値はほぼ必ず辺に当たる ── 深さがあっても「読めない」の証拠にならない。
      *    それを塗ると図面が埋まって本当に読めない箇所が隠れる (user 2026-08-27
@@ -85,7 +87,13 @@ data class OverlapReport(
                 if (cur == null || kind.legibilityCost > cur.legibilityCost) worst[id] = kind
             }
             for (hit in pairs) {
-                if (hit.otherKind == ObstacleKind.EDGE) continue
+                // 辺は「余白に触れただけ」を除き、文字の中を通るもの(めり込みが文字高の [EDGE_THROUGH_RATIO] 超)だけ数える
+                // (2026-11-04 ユーザー「エンティティ同士の当たり判定がまず要る」。舗装展開図で測点線・帯の縁が文字を貫く)
+                if (hit.otherKind == ObstacleKind.EDGE) {
+                    val h = textHeightMm[hit.textId] ?: continue
+                    if (hit.depthMm > EDGE_THROUGH_RATIO * h) mark(hit.textId, ObstacleKind.EDGE)
+                    continue
+                }
                 mark(hit.textId, hit.otherKind)
                 if (hit.otherKind == ObstacleKind.LABEL) mark(hit.otherId, ObstacleKind.LABEL)
             }
@@ -98,5 +106,8 @@ val ObstacleKind.legibilityCost: Int
     get() = when (this) {
         ObstacleKind.LABEL -> 3 // 寸法値どうしが重なる = 数字が判読不能、最悪
         ObstacleKind.CIRCLE -> 2 // 番号サークルに食い込む
-        ObstacleKind.EDGE -> 0 // 辺: 色分けしない (パディング由来の接触が支配的)
+        ObstacleKind.EDGE -> 1 // 辺が文字の中を通る(余白に触れるだけのものは数えない)
     }
+
+/** 辺のめり込みがこの割合(判定 box の短辺に対して)を超えたら「線が文字を通っている」。余白(上下のパディング)だけの接触はこれ未満 */
+const val EDGE_THROUGH_RATIO = 0.35
