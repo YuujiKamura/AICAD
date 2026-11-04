@@ -37,19 +37,72 @@ fun main(args: Array<String>) {
         println("wrote ${out.path}: ${r.written} skipped=${r.skipped} fallbacks=${r.fallbacks}")
         exitProcess(0)
     }
+    if (args.isNotEmpty() && args[0] == "--render") { // 紙の範囲を画像に(目視用): --render <in.tfv|dxf|sfc> <out.png> [x0 y0 x1 y1 (紙mm)] [px/mm]
+        if (args.size != 3 && args.size !in 7..8) { System.err.println("usage: --render <in> <out.png> [x0 y0 x1 y1 mm] [px/mm]"); exitProcess(64) }
+        System.setProperty("java.awt.headless", "true")
+        val inF = File(args[1])
+        val p = if (inF.extension.equals("sfc", true)) SfcParser().parse(inF.readText(Charset.forName("MS932")))
+            else DenshiPipeline.load(inF) ?: run { System.err.println("unsupported input"); exitProcess(2) }
+        val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheetRect(p)
+        val k = sheet?.let { (it[2] - it[0]) / 841.0 } ?: 1.0 // モデル / 紙mm
+        val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0
+        val r = if (args.size >= 7) args.slice(3 until 7).map { it.toDouble() } else listOf(0.0, 0.0, 841.0, 594.0)
+        val ppm = if (args.size == 8) args[7].toDouble() else 2.0
+        val w = ((r[2] - r[0]) * ppm).toInt(); val h = ((r[3] - r[1]) * ppm).toInt()
+        val panel = AwtCadPanel()
+        panel.setBounds(0, 0, w, h)
+        panel.showGuides = false
+        panel.setParseResult(p.copy(texts = p.texts.filter { it.text.isNotEmpty() }))
+        val scale = ppm / k
+        panel.setView(scale, -(ox + r[0] * k) * scale, (oy + r[3] * k) * scale)
+        val img = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+        img.createGraphics().also { g -> panel.paint(g); g.dispose() }
+        ImageIO.write(img, "png", File(args[2]))
+        println("wrote ${args[2]} ${w}x$h")
+        exitProcess(0)
+    }
+    if (args.isNotEmpty() && args[0] == "--declutter") { // ぶつかる文字を空いている位置へずらして tfv に書き直す: --declutter <in.tfv> <out.tfv> [最大mm]
+        if (args.size !in 3..4) { System.err.println("usage: --declutter <in.tfv> <out.tfv> [maxMm]"); exitProcess(64) }
+        val inF = File(args[1]); val out = File(args[2])
+        if (out.exists()) { System.err.println("output exists: ${args[2]}"); exitProcess(2) }
+        val p = DenshiPipeline.load(inF) ?: run { System.err.println("unsupported input"); exitProcess(2) }
+        val r = com.jpaver.trianglelist.agent.TextDeclutter.apply(p, maxMm = args.getOrNull(3)?.toDouble() ?: 4.0)
+        r.moved.forEach { println("  moved 「${it.before.text}」 %.2f,%.2f mm".format(it.dxMm, it.dyMm)) }
+        r.unresolved.forEach { println("  UNRESOLVED 「${it.text}」") }
+        val w = com.jpaver.trianglelist.agent.TfvWriter.write(inF.readBytes(), r.fixed)
+        out.writeBytes(w.bytes)
+        println("moved=${r.moved.size} unresolved=${r.unresolved.size} wrote ${out.path} ${w.written} skipped=${w.skipped} fallbacks=${w.fallbacks}")
+        exitProcess(0)
+    }
+    if (args.isNotEmpty() && args[0] == "--text-overlaps") { // 紙の上で重なる文字の組: --text-overlaps <in.tfv|in.dxf>
+        if (args.size != 2) { System.err.println("usage: --text-overlaps <in.tfv|in.dxf>"); exitProcess(64) }
+        val p = DenshiPipeline.load(File(args[1])) ?: run { System.err.println("unsupported input"); exitProcess(2) }
+        val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheetRect(p)
+        val sx = sheet?.let { 841.0 / (it[2] - it[0]) } ?: 1.0
+        fun mm(t: com.jpaver.trianglelist.dxf.DxfText) = "(%.0f,%.0f)".format((t.x - (sheet?.get(0) ?: 0.0)) * sx, (t.y - (sheet?.get(1) ?: 0.0)) * sx)
+        val pairs = com.jpaver.trianglelist.agent.TextOverlap.find(p)
+        println("texts=${p.texts.size} overlapping pairs=${pairs.size} (紙mm, 文字高mm, 角度)")
+        pairs.forEach { (a, b) -> println("  「${a.text}」${mm(a)} h=%.1f r=%.0f  ×  「${b.text}」${mm(b)} h=%.1f r=%.0f".format(a.height * sx, a.rotation, b.height * sx, b.rotation)) }
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && args[0] == "--tfv-align-match") { // tfv の文字の配置コードを、同じ図面の DXF の配置と突き合わせて数える: --tfv-align-match <a.tfv> <a.dxf>
         if (args.size != 3) { System.err.println("usage: --tfv-align-match <a.tfv> <a.dxf>"); exitProcess(64) }
         val r = com.jpaver.trianglelist.dxf.TfvDecoder().decode(File(args[1]))
         val dxf = DenshiPipeline.load(File(args[2])) ?: run { System.err.println("bad dxf"); exitProcess(2) }
         val byText = dxf.texts.groupBy { it.text.trim() }
         val tally = sortedMapOf<Int, MutableMap<Pair<Int, Int>, Int>>()
+        val rot = linkedMapOf<String, Int>(); val pos = linkedMapOf<String, Int>()
         r.parse.texts.forEachIndexed { i, t ->
             val code = r.textAlignCodes.getOrNull(i) ?: return@forEachIndexed
             val cands = byText[t.text.trim()] ?: return@forEachIndexed
             // DXF の文字は配置点が違うので、同じ文字列で最も近いものを取る
             val d = cands.minBy { (it.x - t.x) * (it.x - t.x) + (it.y - t.y) * (it.y - t.y) }
             tally.getOrPut(code) { mutableMapOf() }.merge(d.alignH to d.alignV, 1, Int::plus)
+            if (t.rotation != 0.0 || d.rotation != 0.0) rot.merge("%.2f -> %.2f".format(d.rotation, t.rotation), 1, Int::plus)
+            pos.merge("%s dx=%.0f dy=%.0f".format(code, t.x - d.x, t.y - d.y), 1, Int::plus)
         }
+        println("rotation dxf -> tfv: ${rot.entries.take(12)}")
+        println("insert offset tfv - dxf: ${pos.entries.sortedByDescending { it.value }.take(12)}")
         tally.forEach { (code, m) -> println("tfv align $code -> dxf (h,v): $m") }
         exitProcess(0)
     }
