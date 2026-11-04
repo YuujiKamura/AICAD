@@ -368,6 +368,15 @@ fun CADView(
                         )
                     )
                 }
+                for ((id, _) in labelBoxes) {
+                    val srcIndex = id.split(':').getOrNull(1)?.toIntOrNull() ?: continue
+                    val t = parseResult.texts.getOrNull(srcIndex) ?: continue
+                    drawCircle(
+                        color = collisionColor(collisionKinds[id]),
+                        radius = 2.5f / scale,
+                        center = Offset(t.x.toFloat(), (-t.y).toFloat())
+                    )
+                }
             }
 
             drawContext.canvas.restore()

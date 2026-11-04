@@ -51,20 +51,47 @@ fun main(args: Array<String>) = application {
         ?: args.firstOrNull { !it.startsWith("-") && it.endsWith(".csv", ignoreCase = true) }
             ?.let { csvToDxfForViewer(it, dimTextPaperMm, escapeNumbers) }
 
-    // デスクトップサイズを取得して左下1/4に配置
+    // 前回起動時のウィンドウサイズ・位置を復元し、無ければデスクトップ左下1/4に配置
     val screenSize = Toolkit.getDefaultToolkit().screenSize
     val windowWidth = screenSize.width / 2
     val windowHeight = screenSize.height / 2
     val windowX = 0
     val windowY = screenSize.height / 2
+    val viewStateManager = remember { ViewStateManager() }
+    val savedBounds = remember { viewStateManager.loadWindowBounds() }
 
     val windowState = rememberWindowState(
-        size = DpSize(windowWidth.dp, windowHeight.dp),
-        position = WindowPosition(windowX.dp, windowY.dp)
+        size = DpSize((savedBounds?.width ?: windowWidth).dp, (savedBounds?.height ?: windowHeight).dp),
+        position = if (savedBounds != null) WindowPosition(savedBounds.x.dp, savedBounds.y.dp)
+                   else WindowPosition(windowX.dp, windowY.dp)
     )
 
+    LaunchedEffect(windowState.size, windowState.position) {
+        delay(200)
+        val pos = windowState.position
+        if (pos.isSpecified) {
+            viewStateManager.saveWindowBounds(
+                x = pos.x.value.toInt(),
+                y = pos.y.value.toInt(),
+                width = windowState.size.width.value.toInt(),
+                height = windowState.size.height.value.toInt()
+            )
+        }
+    }
+
     Window(
-        onCloseRequest = ::exitApplication,
+        onCloseRequest = {
+            val pos = windowState.position
+            if (pos.isSpecified) {
+                viewStateManager.saveWindowBounds(
+                    x = pos.x.value.toInt(),
+                    y = pos.y.value.toInt(),
+                    width = windowState.size.width.value.toInt(),
+                    height = windowState.size.height.value.toInt()
+                )
+            }
+            exitApplication()
+        },
         title = if (isTestMode) "テキストジオメトリテスト" else "CAD Viewer",
         state = windowState
     ) {
@@ -75,7 +102,7 @@ fun main(args: Array<String>) = application {
             // 通常のCADビューアモード
             // window (= ComposeWindow / extends JFrame) を CP の capture コマンドに渡す。
             // contentPane を BufferedImage に paintAll するための AWT 参照。
-            CADViewerApp(initialFilePath = dxfFilePath, initialDebugMode = isDebugMode, useAwtViewer = useAwtViewer, awtWindow = window)
+            CADViewerApp(initialFilePath = dxfFilePath, initialDebugMode = isDebugMode, useAwtViewer = useAwtViewer, awtWindow = window, viewStateManager = viewStateManager)
         }
     }
 }
@@ -112,7 +139,13 @@ private fun csvToDxfForViewer(
 
 
 @Composable
-private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFilePath: String? = null, initialDebugMode: Boolean = false, useAwtViewer: Boolean = false, awtWindow: java.awt.Window? = null) {
+private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
+    initialFilePath: String? = null,
+    initialDebugMode: Boolean = false,
+    useAwtViewer: Boolean = false,
+    awtWindow: java.awt.Window? = null,
+    viewStateManager: ViewStateManager = remember { ViewStateManager() }
+) {
     var parseResult by remember { mutableStateOf<DxfParseResult?>(null) }
     // エージェント作図の下敷き (ファイル由来の解析結果)。part/clear の度にこれへ重ねて parseResult を作る。
     var baseParseResult by remember { mutableStateOf<DxfParseResult?>(null) }
@@ -154,7 +187,6 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
     var paperMm by remember { mutableStateOf(com.jpaver.trianglelist.scale.TextSizePolicy.DIMENSION_PAPER_MM) }
 
     // ビューステート管理
-    val viewStateManager = remember { ViewStateManager() }
     var initialScale by remember { mutableStateOf<Float?>(null) }
     var initialOffset by remember { mutableStateOf<Offset?>(null) }
 
@@ -171,6 +203,15 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                 }
             }
         }
+    }
+
+    // ズーム・パンが変化したら随時保存する(強制終了や再起動でも失われないように)
+    LaunchedEffect(currentFile, currentScale, currentOffset) {
+        val file = currentFile ?: return@LaunchedEffect
+        val scale = currentScale ?: return@LaunchedEffect
+        val offset = currentOffset ?: return@LaunchedEffect
+        delay(150)
+        viewStateManager.saveViewState(file.absolutePath, scale, offset)
     }
 
     // コンポーネント破棄時に保存
@@ -267,6 +308,8 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                 viewStateManager.loadViewState(path)?.let { (scale, offset) ->
                     initialScale = scale
                     initialOffset = offset
+                    currentScale = scale
+                    currentOffset = offset
                 }
 
                 loadCadFile(file)?.let { result ->
@@ -371,7 +414,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                     out.write("error: file not found\n".toByteArray(Charsets.UTF_8))
                                 }
                             }
-                            line.startsWith("movetext ") || line.startsWith("undotext ") || line.startsWith("settextat ") || line.startsWith("deltext ") || line.startsWith("cleartext ") || line.startsWith("centertext ") -> {
+                            line.startsWith("movetext ") || line.startsWith("undotext ") || line.startsWith("settextat ") || line.startsWith("deltext ") || line.startsWith("cleartext ") || line.startsWith("centertext ") || line.startsWith("stationrow ") -> {
                                 // 文字を 1 つ動かして tfv をその場で書き直し、表示範囲を保ったまま描き直す(JVM を起動し直さない軽い経路)
                                 //   movetext <tfv>|<文字列>|<x紙mm>|<y紙mm>|<dx紙mm>|<dy紙mm>|<引出線 0/1>
                                 //   settextat <tfv>|<文字列>|<x>|<y>|<新しい文字列>   deltext <tfv>|<文字列>|<x>|<y>
@@ -393,6 +436,19 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                             // cleartext <tfv>|<文字列>|<x>|<y>|<離す mm>|<向き -1/1>: 読む向きに沿って、交差する線から離れるまで動かす
                                             // centertext <tfv>|<正規表現>[|<向き度>]: 合う文字を「沿う線の前後で交わる 2 本の線の真ん中」へ(基線に対してセンター)
                                             line.startsWith("centertext ") -> com.jpaver.trianglelist.agent.TextEdit.centerBetween(p, Regex(a[1]), rotationDeg = a.getOrNull(2)?.trim()?.toDoubleOrNull()).let { (r2, res) -> centerReport = "centered=${res.count { it.fits }} notfit=${res.filter { !it.fits }.joinToString(",") { it.text.text }}"; r2 }
+                                            // stationrow <tfv>|<正規表現>[|<gapMm>]: 測点名を横断方向に回し、中心から同じ距離にそろえる(正規表現内の | を壊さないよう末尾数値のみ gapMm 扱い)
+                                            line.startsWith("stationrow ") -> {
+                                                val raw = line.substringAfter(" ").substringAfter("|", "")
+                                                val maybeGap = raw.substringAfterLast("|", "").trim().toDoubleOrNull()
+                                                val pat = if (maybeGap != null && raw.contains("|")) raw.substringBeforeLast("|") else raw
+                                                val gap = maybeGap ?: 2.0
+                                                com.jpaver.trianglelist.agent.TextEdit.stationRowWithGuides(p, Regex(pat), gapMm = gap).let { res ->
+                                                    AgentLayers.clear("_GUIDE")
+                                                    AgentLayers.add("_GUIDE", res.guides)
+                                                    centerReport = "stations=${res.moved}" + (if (res.unmatched.isNotEmpty()) " unmatched=${res.unmatched.joinToString(",") { it.text }}" else "")
+                                                    res.parsed
+                                                }
+                                            }
                                             line.startsWith("cleartext ") -> com.jpaver.trianglelist.agent.TextEdit.clearAlong(p, a[1], a[2].toDouble(), a[3].toDouble(), a.getOrNull(4)?.toDoubleOrNull() ?: 1.0, a.getOrNull(5)?.trim()?.toIntOrNull() ?: -1)?.first
                                             else -> com.jpaver.trianglelist.agent.TextEdit.move(p, a[1], a[2].toDouble(), a[3].toDouble(), a[4].toDouble(), a[5].toDouble(), leader = a.getOrNull(6)?.trim() == "1")
                                         }
@@ -402,7 +458,9 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                         f.writeBytes(bytes)
                                     }
                                     loadCadFile(f)?.let { result ->
-                                        parseResult = result; baseParseResult = result
+                                        baseParseResult = result
+                                        parseResult = AgentLayers.merge(result)
+                                        agentRev++
                                         currentFile = f; lastModified = f.lastModified()
                                     }
                                     out.write(("ok ${if (undo) "undo" else "moved"} ${f.name} $centerReport\n").toByteArray(Charsets.UTF_8))
@@ -444,6 +502,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                         val ns = base * factor
                                         initialScale = ns
                                         currentScale = ns
+                                        saveCurrentViewState()
                                     }
                                     out.write("ok scale=${currentScale}\n".toByteArray(Charsets.UTF_8))
                                 } else {
@@ -459,6 +518,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                         val no = Offset(base.x + parts[0], base.y + parts[1])
                                         initialOffset = no
                                         currentOffset = no
+                                        saveCurrentViewState()
                                     }
                                     out.write("ok offset=${currentOffset}\n".toByteArray(Charsets.UTF_8))
                                 } else {
@@ -474,6 +534,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                         initialOffset = Offset(parts[1], parts[2])
                                         currentScale = parts[0]
                                         currentOffset = Offset(parts[1], parts[2])
+                                        saveCurrentViewState()
                                     }
                                     out.write("ok scale=${parts[0]} offset=(${parts[1]},${parts[2]})\n".toByteArray(Charsets.UTF_8))
                                 } else {
@@ -774,7 +835,8 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                 out.write("ok fit\n".toByteArray(Charsets.UTF_8))
                             }
                             line == "state" -> {
-                                out.write("scale=${currentScale ?: initialScale} offset=${currentOffset ?: initialOffset}\n".toByteArray(Charsets.UTF_8))
+                                val wb = awtWindow?.let { "${it.x},${it.y},${it.width},${it.height}" } ?: "null"
+                                out.write("scale=${currentScale ?: initialScale} offset=${currentOffset ?: initialOffset} window=$wb\n".toByteArray(Charsets.UTF_8))
                             }
                             line == "inspector" -> {
                                 // 画面に頼らず Inspector 数値を CP 越しに text で取る。
@@ -913,6 +975,8 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                         val rFiltered = r.copy(texts = r.texts.filter { it.text.isNotEmpty() })
                                         val panel = com.jpaver.trianglelist.cadview.AwtCadPanel()
                                         panel.setBounds(0, 0, w, h)
+                                        panel.showLabelBoxes = showLabelBoxes
+                                        panel.labelMetrics = cpLabelMetrics
                                         panel.setParseResult(rFiltered)
                                         val customScale = args.getOrNull(3)?.toDoubleOrNull()
                                         val customOx = args.getOrNull(4)?.toDoubleOrNull()

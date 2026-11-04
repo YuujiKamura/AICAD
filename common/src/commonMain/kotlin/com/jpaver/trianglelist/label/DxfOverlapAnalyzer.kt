@@ -26,6 +26,7 @@ object DxfOverlapAnalyzer {
         val field = CollisionField()
 
         parseResult.lines.forEachIndexed { index, line ->
+            if (line.layer == "_GUIDE") return@forEachIndexed
             field.addEdge(
                 "line:$index",
                 PointXY(line.x1, line.y1),
@@ -33,6 +34,7 @@ object DxfOverlapAnalyzer {
             )
         }
         parseResult.circles.forEachIndexed { index, circle ->
+            if (circle.layer == "_GUIDE") return@forEachIndexed
             field.addCircle(
                 "circle:$index",
                 PointXY(circle.centerX, circle.centerY),
@@ -41,6 +43,7 @@ object DxfOverlapAnalyzer {
         }
         // 折れ線の辺も線と同じ障害物(舗装展開図の帯・枠は折れ線、2026-11-04)
         parseResult.lwPolylines.forEachIndexed { pi, p ->
+            if (p.layer == "_GUIDE") return@forEachIndexed
             val v = if (p.isClosed && p.vertices.size > 2) p.vertices + p.vertices.first() else p.vertices
             for (k in 0 until v.size - 1) field.addEdge("poly:$pi:$k", PointXY(v[k].first, v[k].second), PointXY(v[k + 1].first, v[k + 1].second))
         }

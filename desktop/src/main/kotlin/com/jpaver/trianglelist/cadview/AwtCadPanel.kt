@@ -311,6 +311,9 @@ class AwtCadPanel : JPanel() {
 
     /** 方眼と原点の十字を描くか(縮小画像など、図面だけを描きたい時は false) */
     var showGuides = true
+    /** 判定枠(LabelBox)と文字の基準点アンカーを重ねて描くか(boxes on 連動) */
+    var showLabelBoxes = false
+    var labelMetrics: com.jpaver.trianglelist.label.LabelMetrics = com.jpaver.trianglelist.label.LabelMetrics.Approximate
 
     init {
         background = Color.WHITE
@@ -416,6 +419,9 @@ class AwtCadPanel : JPanel() {
         drawArcs(g2d, data.arcs)
         drawPolylines(g2d, data.lwPolylines)
         drawTexts(g2d, data.texts, data.monospaceAdvance)
+        if (showLabelBoxes) {
+            parseResult?.let { drawLabelBoxes(g2d, it) }
+        }
     }
 
     private fun fitToView(data: DxfParseResult) {
@@ -711,6 +717,39 @@ class AwtCadPanel : JPanel() {
             path.closePath()
 
             g2d.fill(path)
+        }
+    }
+
+    private fun drawLabelBoxes(g2d: Graphics2D, pr: DxfParseResult) {
+        val boxes = com.jpaver.trianglelist.label.DxfOverlapAnalyzer.textBoxes(pr, metrics = labelMetrics)
+        val kinds = com.jpaver.trianglelist.label.DxfOverlapAnalyzer.analyze(pr, metrics = labelMetrics).collisionKindByText
+        for ((id, box) in boxes.sortedBy { (id, _) -> if (kinds[id] == null) 0 else 1 }) {
+            val kind = kinds[id]
+            val col = when (kind) {
+                com.jpaver.trianglelist.label.ObstacleKind.LABEL -> Color(0xE5, 0x39, 0x35)
+                com.jpaver.trianglelist.label.ObstacleKind.CIRCLE -> Color(0x8E, 0x24, 0xAA)
+                com.jpaver.trianglelist.label.ObstacleKind.EDGE -> Color(0xFB, 0x8C, 0x00)
+                else -> Color(0x00, 0x00, 0xFF)
+            }
+            val corners = box.corners()
+            val path = GeneralPath().apply {
+                moveTo(corners[0].x.toFloat(), (-corners[0].y).toFloat())
+                for (i in 1 until corners.size) lineTo(corners[i].x.toFloat(), (-corners[i].y).toFloat())
+                closePath()
+            }
+            if (kind != null) {
+                g2d.color = Color(col.red, col.green, col.blue, 56)
+                g2d.fill(path)
+            }
+            g2d.color = col
+            g2d.stroke = BasicStroke(((if (kind != null) 2.5 else 1.5) / scale).toFloat())
+            g2d.draw(path)
+            val srcIndex = id.split(':').getOrNull(1)?.toIntOrNull()
+            val t = srcIndex?.let { pr.texts.getOrNull(it) }
+            if (t != null) {
+                val r = 2.5 / scale
+                g2d.fill(Ellipse2D.Double(t.x - r, -t.y - r, r * 2, r * 2))
+            }
         }
     }
 }

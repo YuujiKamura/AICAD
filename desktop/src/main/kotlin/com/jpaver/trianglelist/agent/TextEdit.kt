@@ -114,6 +114,99 @@ object TextEdit {
         return p.copy(texts = texts) to out
     }
 
+    data class StationRowResult(
+        val parsed: DxfParseResult,
+        val moved: Int,
+        val unmatched: List<DxfText>,
+        val guides: List<Any>,
+    )
+
+    /**
+     * 測点名を横断方向(赤の横断線の向き)に回し、センターラインとの交点(横断線と [edgeColor] の縁が交わる上下端の中点)を起点に
+     * 同じオフセット距離で書き出して、道路の軸と平行な 1 列にそろえる(2026-11-04 ユーザー「赤の横断線を基準にセンターラインとの交点を起点にしてそろえたら全部の測点が揃う」「幅員テキストと同じにしたらいい」)。
+     * 距離 = 全測点で一番広い所の半幅 + [gapMm]。横位置は幅員テキストと同じ側(横断線の右側 +[sideMm])に統一する。
+     */
+    fun stationRow(p: DxfParseResult, pattern: Regex, edgeColor: Int = 1, nearMm: Double = 6.0, gapMm: Double = 2.0, sideMm: Double = 0.5, reachMm: Double = 25.0): Pair<DxfParseResult, Int> =
+        stationRowWithGuides(p, pattern, edgeColor, nearMm, gapMm, sideMm, reachMm).let { it.parsed to it.moved }
+
+    fun stationRowWithGuides(p: DxfParseResult, pattern: Regex, edgeColor: Int = 1, nearMm: Double = 6.0, gapMm: Double = 2.0, sideMm: Double = 0.5, reachMm: Double = 25.0): StationRowResult {
+        val k = k(p)
+        data class Seg(val x1: Double, val y1: Double, val x2: Double, val y2: Double, val color: Int)
+        // 帯の縁は折れ線で描かれていることがあるので折れ線の辺も入れる(入れないと下の縁を拾えず中心が上にずれた、2026-11-04)
+        val segs = p.lines.map { Seg(it.x1, it.y1, it.x2, it.y2, it.color) } + p.lwPolylines.flatMap { pl ->
+            val v = if (pl.isClosed && pl.vertices.size > 2) pl.vertices + pl.vertices.first() else pl.vertices
+            (0 until (v.size - 1).coerceAtLeast(0)).map { j -> Seg(v[j].first, v[j].second, v[j + 1].first, v[j + 1].second, pl.color) }
+        }
+        // 背景の黒線(D-BGD)を誤って拾わないよう、まず赤の横断線(edgeColor)から探す
+        val candidateLines = p.lines.filter { it.color == edgeColor }.ifEmpty { p.lines }.map { Seg(it.x1, it.y1, it.x2, it.y2, it.color) }
+        data class Plan(val i: Int, val ox: Double, val oy: Double, val ux: Double, val uy: Double, val sc: Double, val half: Double)
+        val plans = mutableListOf<Plan>()
+        val unmatched = mutableListOf<DxfText>()
+        for ((i, t) in p.texts.withIndex()) {
+            if (!pattern.matches(t.text)) continue
+            // 表の中の水平文字(0度)は除外し、横断方向(250..300度 または 70..120度)の測点文字だけを対象にする
+            val normRot = ((t.rotation % 360) + 360) % 360
+            if (normRot !in 70.0..120.0 && normRot !in 250.0..300.0) continue
+            val a = Math.toRadians(t.rotation); val tx = Math.cos(a); val ty = Math.sin(a)
+            // 沿う赤の横断線: 文字の向きと 15 度以内、文字の位置から nearMm 以内(同一直線上に短い目盛線がある場合は長い横断本線を優先)
+            val line = candidateLines.filter { s ->
+                val dx = s.x2 - s.x1; val dy = s.y2 - s.y1; val l = hypot(dx, dy)
+                l > 0 && Math.abs((dx * tx + dy * ty) / l) > Math.cos(Math.toRadians(15.0)) &&
+                    Math.abs((t.x - s.x1) * (-dy / l) + (t.y - s.y1) * (dx / l)) <= nearMm * k
+            }.minWithOrNull(
+                compareBy<Seg> { s ->
+                    val dx = s.x2 - s.x1; val dy = s.y2 - s.y1; val l = hypot(dx, dy)
+                    (Math.abs((t.x - s.x1) * (-dy / l) + (t.y - s.y1) * (dx / l)) / (0.1 * k)).toInt()
+                }.thenByDescending { s -> hypot(s.x2 - s.x1, s.y2 - s.y1) }
+            )
+            if (line == null) { unmatched += t; continue }
+            var ux = line.x2 - line.x1; var uy = line.y2 - line.y1; val l = hypot(ux, uy); ux /= l; uy /= l
+            val flip = ux * tx + uy * ty < 0
+            if (flip) { ux = -ux; uy = -uy } // 文字を読む向き(下向き 279.69度)にそろえる
+            val ss = segs.filter { it.color == edgeColor }.mapNotNull { s ->
+                val dx = s.x2 - s.x1; val dy = s.y2 - s.y1; val sl = hypot(dx, dy)
+                val den = ux * dy - uy * dx
+                // 斜めハッチ線(45度)を除き、横断線とほぼ直交する舗装縁(角度差60〜120度)との交点だけを拾う
+                if (sl < 1e-9 || Math.abs(dx * ux + dy * uy) > 0.5 * sl || Math.abs(den) < 1e-9 * sl) return@mapNotNull null
+                val wx = s.x1 - line.x1; val wy = s.y1 - line.y1
+                val sp = (wx * dy - wy * dx) / den; val q = (wx * uy - wy * ux) / den
+                // 測点線の範囲(前後 [reachMm] まで)で交わるものだけ。延長の遠くで別の赤い線(表の罫線など)を拾わないため
+                val lo = if (flip) -l else 0.0; val hi = if (flip) 0.0 else l
+                if (q < -1e-9 || q > 1 + 1e-9 || sp < lo - reachMm * k || sp > hi + reachMm * k) null else sp
+            }
+            if (ss.size < 2) { unmatched += t; continue }
+            val sc = (ss.min() + ss.max()) / 2
+            plans += Plan(i, line.x1, line.y1, ux, uy, sc, ss.max() - sc)
+        }
+        if (plans.isEmpty()) return StationRowResult(p, 0, unmatched, emptyList())
+        val off = plans.maxOf { it.half } + gapMm * k
+        val texts = p.texts.toMutableList()
+        val guides = mutableListOf<Any>()
+        val centerPts = mutableListOf<Pair<Double, Double>>()
+        val offsetPts = mutableListOf<Pair<Double, Double>>()
+        for (pl in plans.sortedBy { it.ox }) {
+            val t = texts[pl.i]
+            // 幅員テキストと同じ側(+v = 右側/終点側)に統一して沿わせる(符号が ±0 誤差で反転しないように)
+            val lat = +(t.height / 2 + sideMm * k)
+            val sc = pl.sc
+            val s = sc + off
+            val cx = pl.ox + sc * pl.ux; val cy = pl.oy + sc * pl.uy
+            val bx = pl.ox + s * pl.ux; val by = pl.oy + s * pl.uy
+            centerPts += cx to cy
+            offsetPts += bx to by
+            guides += com.jpaver.trianglelist.dxf.DxfCircle(cx, cy, 0.8 * k, 4, "_GUIDE")
+            guides += DxfLine(cx, cy, bx, by, 4, "_GUIDE")
+            texts[pl.i] = t.copy(
+                x = bx - lat * pl.uy, y = by + lat * pl.ux,
+                rotation = Math.toDegrees(Math.atan2(pl.uy, pl.ux)).let { if (it < 0) it + 360 else it },
+                alignH = 0, alignV = 2,
+            )
+        }
+        if (centerPts.size >= 2) guides += com.jpaver.trianglelist.dxf.DxfLwPolyline(centerPts, false, 4, "_GUIDE")
+        if (offsetPts.size >= 2) guides += com.jpaver.trianglelist.dxf.DxfLwPolyline(offsetPts, false, 3, "_GUIDE")
+        return StationRowResult(p.copy(texts = texts), plans.size, unmatched, guides)
+    }
+
     /** 文字の中身を書き換える(位置・大きさ・向きはそのまま)。見つからなければ null */
     fun setText(p: DxfParseResult, text: String, xMm: Double, yMm: Double, newText: String): DxfParseResult? {
         val i = indexOf(p, text, xMm, yMm) ?: return null
