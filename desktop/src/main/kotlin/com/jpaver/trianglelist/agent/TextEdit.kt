@@ -126,10 +126,10 @@ object TextEdit {
      * 同じオフセット距離で書き出して、道路の軸と平行な 1 列にそろえる(2026-11-04 ユーザー「赤の横断線を基準にセンターラインとの交点を起点にしてそろえたら全部の測点が揃う」「幅員テキストと同じにしたらいい」)。
      * 距離 = 全測点で一番広い所の半幅 + [gapMm]。横位置は幅員テキストと同じ側(横断線の右側 +[sideMm])に統一する。
      */
-    fun stationRow(p: DxfParseResult, pattern: Regex, edgeColor: Int = 1, nearMm: Double = 6.0, gapMm: Double = 2.0, sideMm: Double = 0.5, reachMm: Double = 25.0): Pair<DxfParseResult, Int> =
-        stationRowWithGuides(p, pattern, edgeColor, nearMm, gapMm, sideMm, reachMm).let { it.parsed to it.moved }
+    fun stationRow(p: DxfParseResult, pattern: Regex, edgeColor: Int = 1, nearMm: Double = 6.0, gapMm: Double = 2.0, sideMm: Double = 0.5, reachMm: Double = 25.0, textGapMm: Double = 0.8): Pair<DxfParseResult, Int> =
+        stationRowWithGuides(p, pattern, edgeColor, nearMm, gapMm, sideMm, reachMm, textGapMm).let { it.parsed to it.moved }
 
-    fun stationRowWithGuides(p: DxfParseResult, pattern: Regex, edgeColor: Int = 1, nearMm: Double = 6.0, gapMm: Double = 2.0, sideMm: Double = 0.5, reachMm: Double = 25.0): StationRowResult {
+    fun stationRowWithGuides(p: DxfParseResult, pattern: Regex, edgeColor: Int = 1, nearMm: Double = 6.0, gapMm: Double = 2.0, sideMm: Double = 0.5, reachMm: Double = 25.0, textGapMm: Double = 0.8): StationRowResult {
         val k = k(p)
         data class Seg(val x1: Double, val y1: Double, val x2: Double, val y2: Double, val color: Int)
         // 帯の縁は折れ線で描かれていることがあるので折れ線の辺も入れる(入れないと下の縁を拾えず中心が上にずれた、2026-11-04)
@@ -184,14 +184,43 @@ object TextEdit {
         val guides = mutableListOf<Any>()
         val centerPts = mutableListOf<Pair<Double, Double>>()
         val offsetPts = mutableListOf<Pair<Double, Double>>()
-        for (pl in plans.sortedBy { it.ox }) {
+        val sorted = plans.sortedBy { it.ox }
+        val basePts = sorted.map { pl ->
+            val s = pl.sc + off
+            (pl.ox + s * pl.ux) to (pl.oy + s * pl.uy)
+        }
+        val vx0 = -sorted.first().uy; val vy0 = sorted.first().ux
+        val bx0 = basePts.first().first; val by0 = basePts.first().second
+        val vLine = basePts.map { (bx, by) -> (bx - bx0) * vx0 + (by - by0) * vy0 }
+        val lat0 = sorted.map { pl -> texts[pl.i].height / 2 + sideMm * k }
+        val vPos = DoubleArray(sorted.size) { m -> vLine[m] + lat0[m] }
+        fun minDist(m: Int): Double = (texts[sorted[m].i].height + texts[sorted[m + 1].i].height) / 2 + textGapMm * k
+        // 測点同士が重なる箇所(1mピッチの端など)はお互いの間を空けて重ならないように広げる(2026-11-04 ユーザー指示)
+        var aIdx = 0
+        while (aIdx < sorted.size) {
+            var bIdx = aIdx
+            while (bIdx + 1 < sorted.size && vPos[bIdx + 1] - vPos[bIdx] < minDist(bIdx)) {
+                bIdx++
+            }
+            if (bIdx > aIdx) {
+                val lo0 = vLine[aIdx] - lat0[aIdx]
+                val hi0 = vLine[bIdx] + lat0[bIdx]
+                val reqSpan = (aIdx until bIdx).sumOf { m -> minDist(m) }
+                val span = maxOf(hi0 - lo0, reqSpan)
+                val mid = (lo0 + hi0) / 2.0
+                val start = mid - span / 2.0
+                for (m in aIdx..bIdx) {
+                    vPos[m] = start + span * (m - aIdx).toDouble() / (bIdx - aIdx).toDouble()
+                }
+            }
+            aIdx = bIdx + 1
+        }
+        for ((m, pl) in sorted.withIndex()) {
             val t = texts[pl.i]
-            // 幅員テキストと同じ側(+v = 右側/終点側)に統一して沿わせる(符号が ±0 誤差で反転しないように)
-            val lat = +(t.height / 2 + sideMm * k)
+            val lat = vPos[m] - vLine[m]
             val sc = pl.sc
-            val s = sc + off
             val cx = pl.ox + sc * pl.ux; val cy = pl.oy + sc * pl.uy
-            val bx = pl.ox + s * pl.ux; val by = pl.oy + s * pl.uy
+            val (bx, by) = basePts[m]
             centerPts += cx to cy
             offsetPts += bx to by
             guides += com.jpaver.trianglelist.dxf.DxfCircle(cx, cy, 0.8 * k, 4, "_GUIDE")

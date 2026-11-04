@@ -79,6 +79,12 @@ object DenshiLayerMap {
     val DELIVERED_LAYERS: Set<String> = setOf("C-TTL", "C-TTL-FRAM", "C-BGD", "C-STR")
 
     /** 名前規則で決まった基準レイヤ [std] を、図形の色(SXF 番号 2=赤)で納品済みの 4 種に畳む。 */
+    /**
+     * 納品の色: 赤(C-STR)だけ色を残し、それ以外のレイヤの図形は白(8 = 紙では黒)。
+     * A納図の図面チェックが C0PL004Z の C-BGD の青(線 106・円 31・文字 131)と C-TTL の赤文字を全部白に直した(2026-11-04、279 件の差分)。
+     */
+    fun colourFor(layer: String, sxfColour: Int): Int = if (layer.startsWith("C-STR")) sxfColour else 8
+
     fun fold(std: String, sxfColour: Int): String = when {
         std == "C-TTL" || std == "C-TTL-FRAM" -> std
         sxfColour == 2 -> "C-STR"
@@ -226,41 +232,42 @@ object DxfToSfc {
             val colour: Int, val lineType: Int, widthOverride: Int, val build: (idx: Int, wi: Int) -> String,
         ) {
             /** 図形自身の線幅があればそれ、無ければレイヤごとの既定 */
-            var width: Int = if (widthOverride in 1..9) widthOverride else DenshiLayerMap.widthIndexFor(layer)
+            // 表題欄・輪郭(C-TTL)は 1.4mm 固定: A納図の図面チェックが C0PL004Z の C-TTL の線を全部 1.4mm に直した(2026-11-04)
+            var width: Int = if (layer == "C-TTL") 8 else if (widthOverride in 1..9) widthOverride else DenshiLayerMap.widthIndexFor(layer)
         }
         val items = mutableListOf<Item>()
 
         for (l in src.lines) {
             val col = aciToSxf(l.color); val lt = sxfLineType(l.lineType)
-            val layer = DenshiLayerMap.fold(std(l.layer), col); used += layer
+            val layer = DenshiLayerMap.fold(std(l.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             items += Item(layer, min(l.x1, l.x2), min(l.y1, l.y2), max(l.x1, l.x2), max(l.y1, l.y2), 1, col, lt, l.lineWidth) { idx, wi ->
-                "line_feature('$idx','$col','$lt','$wi','${fmt(l.x1)}','${fmt(l.y1)}','${fmt(l.x2)}','${fmt(l.y2)}')"
+                "line_feature('$idx','$dc','$lt','$wi','${fmt(l.x1)}','${fmt(l.y1)}','${fmt(l.x2)}','${fmt(l.y2)}')"
             }
         }
         for (c in src.circles) {
             val col = aciToSxf(c.color); val lt = sxfLineType(c.lineType)
-            val layer = DenshiLayerMap.fold(std(c.layer), col); used += layer
+            val layer = DenshiLayerMap.fold(std(c.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             items += Item(layer, c.centerX - c.radius, c.centerY - c.radius, c.centerX + c.radius, c.centerY + c.radius, 0, col, lt, c.lineWidth) { idx, wi ->
-                "circle_feature('$idx','$col','$lt','$wi','${fmt(c.centerX)}','${fmt(c.centerY)}','${fmt(c.radius)}')"
+                "circle_feature('$idx','$dc','$lt','$wi','${fmt(c.centerX)}','${fmt(c.centerY)}','${fmt(c.radius)}')"
             }
         }
         for (a in src.arcs) {
             val col = aciToSxf(a.color); val lt = sxfLineType(a.lineType)
-            val layer = DenshiLayerMap.fold(std(a.layer), col); used += layer
+            val layer = DenshiLayerMap.fold(std(a.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             // 向きの印: 0 = 反時計回り(始角→終角)、1 = 時計回り。CADWe'll の出力で確認(2026-11-03)
             items += Item(layer, a.centerX - a.radius, a.centerY - a.radius, a.centerX + a.radius, a.centerY + a.radius, 0, col, lt, a.lineWidth) { idx, wi ->
-                "arc_feature('$idx','$col','$lt','$wi','${fmt(a.centerX)}','${fmt(a.centerY)}','${fmt(a.radius)}','0','${fmt(a.startAngle)}','${fmt(a.endAngle)}')"
+                "arc_feature('$idx','$dc','$lt','$wi','${fmt(a.centerX)}','${fmt(a.centerY)}','${fmt(a.radius)}','0','${fmt(a.startAngle)}','${fmt(a.endAngle)}')"
             }
         }
         for (p in src.lwPolylines) {
             if (p.vertices.size < 2) { skipped.merge("polyline<2点", 1, Int::plus); continue }
             val col = aciToSxf(p.color); val lt = sxfLineType(p.lineType)
-            val layer = DenshiLayerMap.fold(std(p.layer), col); used += layer
+            val layer = DenshiLayerMap.fold(std(p.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             val pts = if (p.isClosed) p.vertices + p.vertices.first() else p.vertices
             items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices), col, lt, p.lineWidth) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
-                "polyline_feature('$idx','$col','$lt','$wi','${pts.size}','($xs)','($ys)')"
+                "polyline_feature('$idx','$dc','$lt','$wi','${pts.size}','($xs)','($ys)')"
             }
         }
         for (h in src.hatches) {
@@ -268,22 +275,22 @@ object DxfToSfc {
             if (h.vertices.size < 3) { skipped.merge("hatch<3点", 1, Int::plus); continue }
             skipped.merge("hatch塗り(輪郭のみ出力)", 1, Int::plus)
             val col = aciToSxf(h.color)
-            val layer = DenshiLayerMap.fold(std(h.layer), col); used += layer
+            val layer = DenshiLayerMap.fold(std(h.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             val pts = h.vertices + h.vertices.first()
             items += Item(layer, h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }, 0, col, 1, 0) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
-                "polyline_feature('$idx','$col','1','$wi','${pts.size}','($xs)','($ys)')"
+                "polyline_feature('$idx','$dc','1','$wi','${pts.size}','($xs)','($ys)')"
             }
         }
         for (t in src.texts) {
             if (t.text.isEmpty()) continue
             val col = aciToSxf(t.color)
-            val layer = DenshiLayerMap.fold(std(t.layer), col); used += layer
+            val layer = DenshiLayerMap.fold(std(t.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             items += Item(layer, t.x, t.y, t.x, t.y, 0, col, 1, 0) { idx, _ ->
                 val w = sjisByteLength(t.text) * t.height * (src.monospaceAdvance?.div(2.0) ?: 0.5)
                 val rot = if (t.rotation < 0) 360 + t.rotation else t.rotation
-                "text_string_feature('$idx','$col','1',\\'${t.text}\\','${fmt(t.x)}','${fmt(t.y)}','${fmt(t.height)}','${fmt(w)}','0.00','${fmt(rot)}','0.00','${tenkey(t.alignH, t.alignV)}','1')"
+                "text_string_feature('$idx','$dc','1',\\'${t.text}\\','${fmt(t.x)}','${fmt(t.y)}','${fmt(t.height)}','${fmt(w)}','0.00','${fmt(rot)}','0.00','${tenkey(t.alignH, t.alignV)}','1')"
             }
         }
 

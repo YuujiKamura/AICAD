@@ -184,7 +184,8 @@ class DxfToSfcTest {
             val sfc = DxfToSfc.convert(src, "t", "t.sfc", now = fixed).sfc
             val declared = Regex("""pre_defined_colour_feature\(\\'(\w+)\\'\)""").findAll(sfc).map { it.groupValues[1] }.toSet()
             val used = Regex("""line_feature\('\d+','(\d+)'""").find(sfc)!!.groupValues[1].toInt()
-            assertEquals(DxfToSfc.aciToSxf(aci), used, "aci=$aci")
+            // 納品の色: 赤(C-STR に畳まれる)だけ残り、他は白(A納図の自動修正と同じ、2026-11-04)
+            assertEquals(if (DxfToSfc.aciToSxf(aci) == 2) 2 else 8, used, "aci=$aci")
             assertTrue(DxfToSfc.SXF_COLOUR_NAMES.getValue(used) in declared, "aci=$aci used=$used declared=$declared")
         }
     }
