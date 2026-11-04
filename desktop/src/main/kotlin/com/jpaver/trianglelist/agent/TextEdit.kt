@@ -236,6 +236,24 @@ object TextEdit {
         return StationRowResult(p.copy(texts = texts), plans.size, unmatched, guides)
     }
 
+    /**
+     * 紙の範囲 (x0,y0)-(x1,y1) mm に**丸ごと入っている**図形(線・円・円弧・折れ線・文字)を (dx,dy) mm だけ動かす。
+     * 方位記号などの部品をまとめて枠の内側へ寄せる用(2026-11-04 第5号 区画線平面図)。戻り値の Int は動かした数。
+     */
+    fun moveRegion(p: DxfParseResult, x0: Double, y0: Double, x1: Double, y1: Double, dxMm: Double, dyMm: Double): Pair<DxfParseResult, Int> {
+        val k = k(p); val (ox, oy) = origin(p)
+        val ax = ox + x0 * k; val ay = oy + y0 * k; val bx = ox + x1 * k; val by = oy + y1 * k
+        fun inR(x: Double, y: Double) = x in ax..bx && y in ay..by
+        val dx = dxMm * k; val dy = dyMm * k
+        var n = 0
+        val lines = p.lines.map { if (inR(it.x1, it.y1) && inR(it.x2, it.y2)) { n++; it.copy(x1 = it.x1 + dx, y1 = it.y1 + dy, x2 = it.x2 + dx, y2 = it.y2 + dy) } else it }
+        val circles = p.circles.map { if (inR(it.centerX - it.radius, it.centerY - it.radius) && inR(it.centerX + it.radius, it.centerY + it.radius)) { n++; it.copy(centerX = it.centerX + dx, centerY = it.centerY + dy) } else it }
+        val arcs = p.arcs.map { if (inR(it.centerX - it.radius, it.centerY - it.radius) && inR(it.centerX + it.radius, it.centerY + it.radius)) { n++; it.copy(centerX = it.centerX + dx, centerY = it.centerY + dy) } else it }
+        val polys = p.lwPolylines.map { pl -> if (pl.vertices.isNotEmpty() && pl.vertices.all { (x, y) -> inR(x, y) }) { n++; pl.copy(vertices = pl.vertices.map { (x, y) -> (x + dx) to (y + dy) }) } else pl }
+        val texts = p.texts.map { if (inR(it.x, it.y)) { n++; it.copy(x = it.x + dx, y = it.y + dy) } else it }
+        return p.copy(lines = lines, circles = circles, arcs = arcs, lwPolylines = polys, texts = texts) to n
+    }
+
     /** 文字の中身を書き換える(位置・大きさ・向きはそのまま)。見つからなければ null */
     fun setText(p: DxfParseResult, text: String, xMm: Double, yMm: Double, newText: String): DxfParseResult? {
         val i = indexOf(p, text, xMm, yMm) ?: return null

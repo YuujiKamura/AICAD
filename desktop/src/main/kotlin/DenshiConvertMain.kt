@@ -74,6 +74,18 @@ fun main(args: Array<String>) {
         println("moved=${r.moved.size} unresolved=${r.unresolved.size} wrote ${out.path} ${w.written} skipped=${w.skipped} fallbacks=${w.fallbacks}")
         exitProcess(0)
     }
+    if (args.isNotEmpty() && args[0] == "--move-region") { // 紙の範囲に丸ごと入る図形を動かして tfv に書く: --move-region <in.tfv> <out.tfv> x0 y0 x1 y1 dx dy (紙mm)
+        if (args.size != 9) { System.err.println("usage: --move-region <in.tfv> <out.tfv> x0 y0 x1 y1 dx dy"); exitProcess(64) }
+        val inF = File(args[1]); val out = File(args[2])
+        if (out.exists()) { System.err.println("output exists: ${args[2]}"); exitProcess(2) }
+        val p = DenshiPipeline.load(inF) ?: run { System.err.println("unsupported input"); exitProcess(2) }
+        val v = args.slice(3 until 9).map { it.toDouble() }
+        val (r, n) = com.jpaver.trianglelist.agent.TextEdit.moveRegion(p, v[0], v[1], v[2], v[3], v[4], v[5])
+        val w = com.jpaver.trianglelist.agent.TfvWriter.write(inF.readBytes(), r)
+        out.writeBytes(w.bytes)
+        println("moved=$n wrote ${out.path} ${w.written} skipped=${w.skipped} fallbacks=${w.fallbacks}")
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && args[0] == "--find-text") { // 文字を探して紙の位置を出す: --find-text <in> <含む文字列>
         if (args.size != 3) { System.err.println("usage: --find-text <in.tfv|dxf> <substring>"); exitProcess(64) }
         val p = DenshiPipeline.load(File(args[1])) ?: run { System.err.println("unsupported input"); exitProcess(2) }
