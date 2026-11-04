@@ -23,6 +23,33 @@ fun main(args: Array<String>) {
         }
         exitProcess(if (bad > 0) 2 else 0)
     }
+    if (args.isNotEmpty() && args[0] == "--tfv-rebuild") { // tfv を分解して組み立て直す(圧縮の塊は展開→圧縮し直し): --tfv-rebuild <in.tfv> <out.tfv>
+        if (args.size != 3 && args.size != 5) { System.err.println("usage: --tfv-rebuild <in.tfv> <out.tfv> [--shift-hlines <mm>]"); exitProcess(64) }
+        val src = File(args[1]).readBytes()
+        val c = com.jpaver.trianglelist.dxf.TfvContainer.read(src) ?: run { System.err.println("not a readable tfv: ${args[1]}"); exitProcess(2) }
+        println("same bytes when written unchanged: ${c.write().contentEquals(src)}")
+        c.sections.forEachIndexed { i, s -> if (s != null) println("section $i: " + s.joinToString(" ") { "%04x/%d:%d%s".format(it.tag, it.section, it.data.size, if (it.compressed) "z" + it.payload().size else "") }) }
+        // 試験用: --shift-hlines <mm> で水平線(種別 24)の Y を全部ずらす。中身を変えた tfv を CADWe'll が開くかの確認用
+        val shift = args.indexOf("--shift-hlines").takeIf { it > 0 }?.let { args[it + 1].toDouble() }
+        var shifted = 0
+        fun edit(p: ByteArray): ByteArray {
+            if (shift == null) return p
+            val b = java.nio.ByteBuffer.wrap(p).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            val mark = byteArrayOf(0x03, 0x00, 0x05, 0x00, 0x1E)
+            var i = 0
+            while (i <= p.size - 54) {
+                if ((0 until 5).all { p[i + it] == mark[it] } && p[i + 9] == 0x0F.toByte() && b.getInt(i + 5) == 0x28 && b.getInt(i + 10) == 0x28 && b.getInt(i + 14) == 24) {
+                    b.putDouble(i + 30, b.getDouble(i + 30) + shift); shifted++; i += 14 + 0x28
+                } else i++
+            }
+            return p
+        }
+        val rebuilt = com.jpaver.trianglelist.dxf.TfvContainer(c.header, c.sections.map { s -> s?.map { if (it.compressed) it.withPayload(edit(it.payload())) else it } })
+        val out = File(args[2]); if (out.exists()) { System.err.println("output exists: ${args[2]}"); exitProcess(2) }
+        out.writeBytes(rebuilt.write())
+        println("wrote ${out.length()} bytes (input ${src.size}) shifted=$shifted")
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && args[0] == "--drawings") { // 図面フォルダ: --drawings <設定ファイル> <出力先フォルダ>
         if (args.size != 3) { System.err.println("usage: --drawings <manifest.txt> <outDir>"); exitProcess(64) }
         val r = com.jpaver.trianglelist.agent.DrawingPackage.fromManifest(File(args[1]), File(args[2]))
