@@ -74,6 +74,24 @@ fun main(args: Array<String>) {
         println("moved=${r.moved.size} unresolved=${r.unresolved.size} wrote ${out.path} ${w.written} skipped=${w.skipped} fallbacks=${w.fallbacks}")
         exitProcess(0)
     }
+    if (args.isNotEmpty() && args[0] == "--find-text") { // 文字を探して紙の位置を出す: --find-text <in> <含む文字列>
+        if (args.size != 3) { System.err.println("usage: --find-text <in.tfv|dxf> <substring>"); exitProcess(64) }
+        val p = DenshiPipeline.load(File(args[1])) ?: run { System.err.println("unsupported input"); exitProcess(2) }
+        com.jpaver.trianglelist.agent.TextEdit.find(p, args[2]).forEach { (t, xy) -> println("「${t.text}」 at %.1f %.1f mm  h=%.1f r=%.2f align=%d,%d".format(xy.first, xy.second, t.height / com.jpaver.trianglelist.agent.TextEdit.k(p), t.rotation, t.alignH, t.alignV)) }
+        exitProcess(0)
+    }
+    if (args.isNotEmpty() && args[0] == "--move-text") { // 文字を 1 つ動かして tfv に書き直す: --move-text <in.tfv> <out.tfv> <文字列> <x mm> <y mm> <dx mm> <dy mm> [--leader]
+        if (args.size !in 8..9) { System.err.println("usage: --move-text <in.tfv> <out.tfv> <text> <x> <y> <dx> <dy> [--leader]"); exitProcess(64) }
+        val inF = File(args[1]); val out = File(args[2])
+        if (out.exists()) { System.err.println("output exists: ${args[2]}"); exitProcess(2) }
+        val p = DenshiPipeline.load(inF) ?: run { System.err.println("unsupported input"); exitProcess(2) }
+        val r = com.jpaver.trianglelist.agent.TextEdit.move(p, args[3], args[4].toDouble(), args[5].toDouble(), args[6].toDouble(), args[7].toDouble(), leader = "--leader" in args)
+            ?: run { System.err.println("text not found: ${args[3]}"); exitProcess(2) }
+        val w = com.jpaver.trianglelist.agent.TfvWriter.write(inF.readBytes(), r)
+        out.writeBytes(w.bytes)
+        println("wrote ${out.path} ${w.written} skipped=${w.skipped} fallbacks=${w.fallbacks}")
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && args[0] == "--text-overlaps") { // 紙の上で重なる文字の組: --text-overlaps <in.tfv|in.dxf>
         if (args.size != 2) { System.err.println("usage: --text-overlaps <in.tfv|in.dxf>"); exitProcess(64) }
         val p = DenshiPipeline.load(File(args[1])) ?: run { System.err.println("unsupported input"); exitProcess(2) }

@@ -371,6 +371,35 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                     out.write("error: file not found\n".toByteArray(Charsets.UTF_8))
                                 }
                             }
+                            line.startsWith("movetext ") || line.startsWith("undotext ") -> {
+                                // 文字を 1 つ動かして tfv をその場で書き直し、表示範囲を保ったまま描き直す(JVM を起動し直さない軽い経路)
+                                //   movetext <tfv>|<文字列>|<x紙mm>|<y紙mm>|<dx紙mm>|<dy紙mm>|<引出線 0/1>
+                                //   undotext <tfv>   ── 直前の 1 回を戻す(<tfv>.undo から)
+                                try {
+                                    val undo = line.startsWith("undotext ")
+                                    val a = line.substringAfter(" ").split("|")
+                                    val f = File(a[0].trim())
+                                    val u = File(f.path + ".undo")
+                                    if (undo) {
+                                        if (!u.isFile) error("no undo")
+                                        u.copyTo(f, overwrite = true); u.delete()
+                                    } else {
+                                        val p = com.jpaver.trianglelist.agent.DenshiPipeline.load(f) ?: error("cannot read ${f.name}")
+                                        val r = com.jpaver.trianglelist.agent.TextEdit.move(p, a[1], a[2].toDouble(), a[3].toDouble(), a[4].toDouble(), a[5].toDouble(), leader = a.getOrNull(6)?.trim() == "1")
+                                            ?: error("text not found: ${a[1]}")
+                                        val bytes = com.jpaver.trianglelist.agent.TfvWriter.write(f.readBytes(), r).bytes
+                                        f.copyTo(u, overwrite = true)
+                                        f.writeBytes(bytes)
+                                    }
+                                    loadCadFile(f)?.let { result ->
+                                        parseResult = result; baseParseResult = result
+                                        currentFile = f; lastModified = f.lastModified()
+                                    }
+                                    out.write(("ok ${if (undo) "undo" else "moved"} ${f.name}\n").toByteArray(Charsets.UTF_8))
+                                } catch (e: Exception) {
+                                    out.write(("error: ${e.message}\n").toByteArray(Charsets.UTF_8))
+                                }
+                            }
                             line == "samples" -> {
                                 sampleFiles = scanSamples()
                                 out.write((sampleFiles.joinToString(",") { it.nameWithoutExtension } + "\n").toByteArray(Charsets.UTF_8))
