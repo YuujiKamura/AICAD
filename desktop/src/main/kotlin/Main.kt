@@ -371,12 +371,14 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                     out.write("error: file not found\n".toByteArray(Charsets.UTF_8))
                                 }
                             }
-                            line.startsWith("movetext ") || line.startsWith("undotext ") -> {
+                            line.startsWith("movetext ") || line.startsWith("undotext ") || line.startsWith("settextat ") || line.startsWith("deltext ") || line.startsWith("cleartext ") || line.startsWith("centertext ") -> {
                                 // 文字を 1 つ動かして tfv をその場で書き直し、表示範囲を保ったまま描き直す(JVM を起動し直さない軽い経路)
                                 //   movetext <tfv>|<文字列>|<x紙mm>|<y紙mm>|<dx紙mm>|<dy紙mm>|<引出線 0/1>
+                                //   settextat <tfv>|<文字列>|<x>|<y>|<新しい文字列>   deltext <tfv>|<文字列>|<x>|<y>
                                 //   undotext <tfv>   ── 直前の 1 回を戻す(<tfv>.undo から)
                                 try {
                                     val undo = line.startsWith("undotext ")
+                                    var centerReport = ""
                                     val a = line.substringAfter(" ").split("|")
                                     val f = File(a[0].trim())
                                     val u = File(f.path + ".undo")
@@ -385,7 +387,15 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                         u.copyTo(f, overwrite = true); u.delete()
                                     } else {
                                         val p = com.jpaver.trianglelist.agent.DenshiPipeline.load(f) ?: error("cannot read ${f.name}")
-                                        val r = com.jpaver.trianglelist.agent.TextEdit.move(p, a[1], a[2].toDouble(), a[3].toDouble(), a[4].toDouble(), a[5].toDouble(), leader = a.getOrNull(6)?.trim() == "1")
+                                        val r = when {
+                                            line.startsWith("settextat ") -> com.jpaver.trianglelist.agent.TextEdit.setText(p, a[1], a[2].toDouble(), a[3].toDouble(), a[4])
+                                            line.startsWith("deltext ") -> com.jpaver.trianglelist.agent.TextEdit.delete(p, a[1], a[2].toDouble(), a[3].toDouble())
+                                            // cleartext <tfv>|<文字列>|<x>|<y>|<離す mm>|<向き -1/1>: 読む向きに沿って、交差する線から離れるまで動かす
+                                            // centertext <tfv>|<正規表現>[|<向き度>]: 合う文字を「沿う線の前後で交わる 2 本の線の真ん中」へ(基線に対してセンター)
+                                            line.startsWith("centertext ") -> com.jpaver.trianglelist.agent.TextEdit.centerBetween(p, Regex(a[1]), rotationDeg = a.getOrNull(2)?.trim()?.toDoubleOrNull()).let { (r2, res) -> centerReport = "centered=${res.count { it.fits }} notfit=${res.filter { !it.fits }.joinToString(",") { it.text.text }}"; r2 }
+                                            line.startsWith("cleartext ") -> com.jpaver.trianglelist.agent.TextEdit.clearAlong(p, a[1], a[2].toDouble(), a[3].toDouble(), a.getOrNull(4)?.toDoubleOrNull() ?: 1.0, a.getOrNull(5)?.trim()?.toIntOrNull() ?: -1)?.first
+                                            else -> com.jpaver.trianglelist.agent.TextEdit.move(p, a[1], a[2].toDouble(), a[3].toDouble(), a[4].toDouble(), a[5].toDouble(), leader = a.getOrNull(6)?.trim() == "1")
+                                        }
                                             ?: error("text not found: ${a[1]}")
                                         val bytes = com.jpaver.trianglelist.agent.TfvWriter.write(f.readBytes(), r).bytes
                                         f.copyTo(u, overwrite = true)
@@ -395,7 +405,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(initialFile
                                         parseResult = result; baseParseResult = result
                                         currentFile = f; lastModified = f.lastModified()
                                     }
-                                    out.write(("ok ${if (undo) "undo" else "moved"} ${f.name}\n").toByteArray(Charsets.UTF_8))
+                                    out.write(("ok ${if (undo) "undo" else "moved"} ${f.name} $centerReport\n").toByteArray(Charsets.UTF_8))
                                 } catch (e: Exception) {
                                     out.write(("error: ${e.message}\n").toByteArray(Charsets.UTF_8))
                                 }

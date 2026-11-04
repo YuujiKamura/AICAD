@@ -21,12 +21,13 @@ object TextOverlap {
 
     private val MS932: Charset = Charset.forName("MS932")
 
-    fun box(t: DxfText, advance: Double, shrink: Double = 0.05): Box {
+    /** [pad]: 縁を外へ広げる量(モデル単位)。余白込みの判定用 */
+    fun box(t: DxfText, advance: Double, shrink: Double = 0.05, pad: Double = 0.0): Box {
         val w = t.text.toByteArray(MS932).size * t.height * 0.5 * advance
         val h = t.height
         val fx = when (t.alignH) { 1 -> 0.5; 2 -> 1.0; else -> 0.0 }
         val fy = when (t.alignV) { 2 -> 0.5; 3 -> 1.0; else -> 0.0 }
-        val dw = w * shrink; val dh = h * shrink
+        val dw = w * shrink - pad; val dh = h * shrink - pad
         val x0 = -w * fx + dw; val x1 = w * (1 - fx) - dw
         val y0 = -h * fy + dh; val y1 = h * (1 - fy) - dh
         val a = Math.toRadians(t.rotation); val c = cos(a); val s = sin(a)
