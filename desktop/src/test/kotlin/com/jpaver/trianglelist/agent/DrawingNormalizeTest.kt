@@ -11,15 +11,16 @@ class DrawingNormalizeTest {
 
     private fun sheet(k: Double) = DxfLwPolyline(listOf(0.0 to 0.0, 841.0 * k to 0.0, 841.0 * k to 594.0 * k, 0.0 to 594.0 * k), true, 7, "0")
 
-    /** A納図が C0PL004Z で行った切り捨て(元 紙mm -> 修正後)。差分から取った実測値 */
+    /** C0PL004Z に出てきた文字高(紙mm) -> 最も近い基準値。A納図の自動修正(切り捨て)とは違う値になるものがある(3.399 は A納図だと 2.5) */
     private val observed = listOf(
-        1.957 to 1.8, 2.266 to 1.8, 2.369 to 1.8, 2.472 to 1.8, 2.575 to 2.5, 2.781 to 2.5, 2.884 to 2.5,
-        3.090 to 2.5, 3.399 to 2.5, 4.171 to 3.5, 5.150 to 5.0, 7.210 to 7.0,
+        1.957 to 1.8, 2.266 to 2.5, 2.369 to 2.5, 2.472 to 2.5, 2.575 to 2.5, 2.781 to 2.5, 2.884 to 2.5,
+        3.090 to 3.5, 3.399 to 3.5, 4.171 to 3.5, 5.150 to 5.0, 7.210 to 7.0,
     )
 
     @Test
-    fun `文字高 実測の切り捨て × 縮尺 で A納図と同じ値になる`() {
-        for (k in listOf(100.0, 500.0, 1000.0)) for ((paper, want) in observed + listOf(1.8 to 1.8, 1.0 to 1.8, 25.0 to 20.0, 10.5 to 10.0)) {
+    fun `文字高 実測値 × 縮尺 で 最も近い基準値になり 等距離は大きい方`() {
+        val edges = listOf(1.8 to 1.8, 1.0 to 1.8, 25.0 to 20.0, 10.5 to 10.0, 2.15 to 2.5, 3.0 to 3.5, 4.25 to 5.0, 12.0 to 14.0)
+        for (k in listOf(100.0, 500.0, 1000.0)) for ((paper, want) in observed + edges) {
             val t = DxfText(1000.0, 1000.0, "a", paper * k, 0.0, 7, 0, 0, "ROAD")
             val r = DrawingNormalize.apply(DxfParseResult(lwPolylines = listOf(sheet(k)), texts = listOf(t)))
             assertEquals(want, r.fixed.texts.single().height / k, 1e-9, "1/$k $paper")

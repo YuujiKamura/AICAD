@@ -25,9 +25,13 @@ object TfvCodes {
     /** 線幅(レコード +28) → SXF の線幅番号。1=0.13 2=0.18 3=0.25 4=0.35 5=0.5 8=1.4mm */
     val WIDTH_TO_SXF: Map<Int, Int> = mapOf(0x01 to 1, 0x05 to 5, 0x07 to 1, 0x09 to 2, 0x0A to 3, 0x0B to 4, 0x0C to 8)
 
-    /** 文字の配置フラグ → (水平0左/1中/2右, 垂直0基準/1下/2中/3上)。SXF のテンキー配置(1左下 2中下 5中中 4左中)と対応 */
+    /**
+     * 文字の配置フラグ → (水平0左/1中/2右, 垂直0基準/1下/2中/3上)。
+     * 1-4,8,0x10,0x40 は CADWe'll の SXF 出力との突き合わせ(実施 第1・5号)。5,9 は 照査時_第4号_舗装展開図 の tfv(CADWe'll が DXF を読んで保存)と
+     * 元の DXF の突き合わせ(--tfv-align-match、2026-11-04: 5=左上 32件、9=右中 32件)。書く時は表の先頭から逆引きするので 左上は 5 を使う。
+     */
     val ALIGN: Map<Int, Pair<Int, Int>> = mapOf(
-        1 to (0 to 1), 2 to (1 to 1), 3 to (2 to 1), 4 to (1 to 2), 8 to (0 to 2), 0x10 to (0 to 3), 0x40 to (0 to 3),
+        1 to (0 to 1), 2 to (1 to 1), 3 to (2 to 1), 4 to (1 to 2), 8 to (0 to 2), 5 to (0 to 3), 9 to (2 to 2), 0x10 to (0 to 3), 0x40 to (0 to 3),
     )
 
     /** SXF 色番号 → DxfParseResult の color(ACI)。DxfToSfc.aciToSxf の逆 */
@@ -61,6 +65,8 @@ class TfvDecoder {
         val hidden: Map<String, Int>,
         /** 表に無かったコード(色/線種/線幅/配置 → 値の集合)。新しい値は正解の SFC と突き合わせて TfvCodes に足す */
         val unknownCodes: Map<String, Set<Int>>,
+        /** 文字ごとの tfv の配置コード(texts と同じ順)。表に無いコードの意味を突き合わせで調べる用 */
+        val textAlignCodes: List<Int> = emptyList(),
     )
 
     companion object {
@@ -94,6 +100,7 @@ class TfvDecoder {
         val arcs = mutableListOf<DxfArc>()
         val polys = mutableListOf<DxfLwPolyline>()
         val texts = mutableListOf<DxfText>()
+        val textAligns = mutableListOf<Int>()
 
         for (buf in streams) {
             var p = 0
@@ -169,7 +176,7 @@ class TfvDecoder {
                         val t = textAt(buf, p, recLen)
                         if (t != null && inBounds(t.x, t.y) && t.height > 0.0 && keep()) {
                             val al = TfvCodes.ALIGN[t.align] ?: run { unknown.getOrPut("align") { mutableSetOf() } += t.align; 0 to 1 }
-                            texts += DxfText(t.x, t.y, t.text, t.height, t.rotation, colour(), al.first, al.second, layerName)
+                            texts += DxfText(t.x, t.y, t.text, t.height, t.rotation, colour(), al.first, al.second, layerName); textAligns += t.align
                         }
                     }
                 }
@@ -181,7 +188,7 @@ class TfvDecoder {
             lines = lines, circles = circles, arcs = arcs, lwPolylines = polys, texts = texts,
             monospaceAdvance = CADWELL_ADVANCE,
         )
-        return Result(parse, layers, hidden, unknown)
+        return Result(parse, layers, hidden, unknown, textAligns)
     }
 
     // ---- レイヤ表 ------------------------------------------------------------------------------

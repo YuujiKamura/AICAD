@@ -37,6 +37,22 @@ fun main(args: Array<String>) {
         println("wrote ${out.path}: ${r.written} skipped=${r.skipped} fallbacks=${r.fallbacks}")
         exitProcess(0)
     }
+    if (args.isNotEmpty() && args[0] == "--tfv-align-match") { // tfv の文字の配置コードを、同じ図面の DXF の配置と突き合わせて数える: --tfv-align-match <a.tfv> <a.dxf>
+        if (args.size != 3) { System.err.println("usage: --tfv-align-match <a.tfv> <a.dxf>"); exitProcess(64) }
+        val r = com.jpaver.trianglelist.dxf.TfvDecoder().decode(File(args[1]))
+        val dxf = DenshiPipeline.load(File(args[2])) ?: run { System.err.println("bad dxf"); exitProcess(2) }
+        val byText = dxf.texts.groupBy { it.text.trim() }
+        val tally = sortedMapOf<Int, MutableMap<Pair<Int, Int>, Int>>()
+        r.parse.texts.forEachIndexed { i, t ->
+            val code = r.textAlignCodes.getOrNull(i) ?: return@forEachIndexed
+            val cands = byText[t.text.trim()] ?: return@forEachIndexed
+            // DXF の文字は配置点が違うので、同じ文字列で最も近いものを取る
+            val d = cands.minBy { (it.x - t.x) * (it.x - t.x) + (it.y - t.y) * (it.y - t.y) }
+            tally.getOrPut(code) { mutableMapOf() }.merge(d.alignH to d.alignV, 1, Int::plus)
+        }
+        tally.forEach { (code, m) -> println("tfv align $code -> dxf (h,v): $m") }
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && args[0] == "--tfv-diff") { // 2 つの tfv の違いを塊ごとに: --tfv-diff <a.tfv> <b.tfv>
         if (args.size != 3) { System.err.println("usage: --tfv-diff <a.tfv> <b.tfv>"); exitProcess(64) }
         val ca = com.jpaver.trianglelist.dxf.TfvContainer.read(File(args[1]).readBytes()) ?: run { System.err.println("bad a"); exitProcess(2) }
