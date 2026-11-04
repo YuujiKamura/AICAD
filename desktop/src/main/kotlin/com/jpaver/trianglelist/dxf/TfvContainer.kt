@@ -84,6 +84,35 @@ class TfvContainer(val header: ByteArray, val sections: List<List<Chunk>?>) {
             return TfvContainer(bytes.copyOfRange(0, HEADER_SIZE), sections)
         }
 
+        /**
+         * 圧縮塊を展開した中身も同じ形の塊の並び(長さは見出し8バイト込み)。ただし詰め物は無い。
+         * ぴったり割り切れなければ null。
+         */
+        fun innerChunks(p: ByteArray, section: Int? = null): List<Chunk>? {
+            val bb = ByteBuffer.wrap(p).order(ByteOrder.LITTLE_ENDIAN)
+            val out = mutableListOf<Chunk>()
+            var i = 0
+            while (i < p.size) {
+                if (i + 8 > p.size) return null
+                val len = bb.getInt(i)
+                if (len < 8 || i + len > p.size) return null
+                val sec = bb.getShort(i + 6).toInt() and 0xFFFF
+                if (section != null && sec != section) return null
+                out += Chunk(bb.getShort(i + 4).toInt() and 0xFFFF, sec, p.copyOfRange(i + 8, i + len))
+                i += len
+            }
+            return out
+        }
+
+        fun joinChunks(cs: List<Chunk>): ByteArray {
+            val out = ByteArrayOutputStream()
+            for (c in cs) {
+                out.write(ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN).putInt(8 + c.data.size).putShort(c.tag.toShort()).putShort(c.section.toShort()).array())
+                out.write(c.data)
+            }
+            return out.toByteArray()
+        }
+
         fun inflate(d: ByteArray): ByteArray {
             val inf = Inflater(); inf.setInput(d)
             val out = ByteArrayOutputStream(); val buf = ByteArray(1 shl 16)

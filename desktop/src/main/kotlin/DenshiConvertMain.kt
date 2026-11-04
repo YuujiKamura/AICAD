@@ -23,6 +23,51 @@ fun main(args: Array<String>) {
         }
         exitProcess(if (bad > 0) 2 else 0)
     }
+    if (args.isNotEmpty() && args[0] == "--to-tfv") { // 図面(tfv/dxf/sfc 以外は不可)を CADWe'll の tfv に: --to-tfv <ひな形.tfv> <入力.dxf|.tfv> <出力.tfv> [--normalize]
+        if (args.size !in 4..5) { System.err.println("usage: --to-tfv <template.tfv> <in.dxf|in.tfv> <out.tfv> [--normalize]"); exitProcess(64) }
+        val out = File(args[3]); if (out.exists()) { System.err.println("output exists: ${args[3]}"); exitProcess(2) }
+        var parsed = DenshiPipeline.load(File(args[2])) ?: run { System.err.println("unsupported input: ${args[2]}"); exitProcess(2) }
+        if ("--normalize" in args) {
+            com.jpaver.trianglelist.agent.FrameMarginFix.apply(parsed)?.let { parsed = it.fixed }
+            parsed = com.jpaver.trianglelist.agent.DrawingNormalize.apply(parsed).fixed
+            com.jpaver.trianglelist.agent.FrameSnap.apply(parsed)?.let { parsed = it.fixed }
+        }
+        val r = com.jpaver.trianglelist.agent.TfvWriter.write(File(args[1]).readBytes(), parsed)
+        out.writeBytes(r.bytes)
+        println("wrote ${out.path}: ${r.written} skipped=${r.skipped} fallbacks=${r.fallbacks}")
+        exitProcess(0)
+    }
+    if (args.isNotEmpty() && args[0] == "--tfv-dump") { // 塊ごとに中身(展開済み)をファイルへ: --tfv-dump <in.tfv> <outDir>  名前は s<区画>_<順>_<種類>.bin
+        if (args.size != 3) { System.err.println("usage: --tfv-dump <in.tfv> <outDir>"); exitProcess(64) }
+        val c = com.jpaver.trianglelist.dxf.TfvContainer.read(File(args[1]).readBytes()) ?: run { System.err.println("not a readable tfv"); exitProcess(2) }
+        val dir = File(args[2]).also { it.mkdirs() }
+        c.sections.forEachIndexed { i, s -> s?.forEachIndexed { k, ch ->
+            File(dir, "s%02d_%02d_%04x.bin".format(i, k, ch.tag)).writeBytes(ch.payload())
+            if (ch.compressed) {
+                val inner = com.jpaver.trianglelist.dxf.TfvContainer.innerChunks(ch.payload())
+                println("s%02d_%02d inner: ".format(i, k) + (inner?.groupingBy { "%04x".format(it.tag) }?.eachCount()?.toString() ?: "not chunks") +
+                    (inner?.let { " rejoin=" + com.jpaver.trianglelist.dxf.TfvContainer.joinChunks(it).contentEquals(ch.payload()) } ?: ""))
+                // 図形の種類(0002 の 2 つ目の値)ごとの件数と、最初の 1 件の 0003 の中身
+                if (inner != null) {
+                    val seen = LinkedHashMap<Int, Int>()
+                    inner.forEachIndexed { j, c ->
+                        if (c.tag == 2 && c.data.size >= 8 && j + 1 < inner.size) {
+                            val ty = java.nio.ByteBuffer.wrap(c.data).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(4)
+                            if (ty !in seen) {
+                                val d = inner[j + 1].data
+                                println("  type $ty first id=${java.nio.ByteBuffer.wrap(c.data).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(0)} len=${d.size}: " + d.take(160).joinToString("") { "%02x".format(it) })
+                            }
+                            seen.merge(ty, 1, Int::plus)
+                        }
+                    }
+                    println("  types: $seen")
+                    inner.filter { it.tag == 4 }.take(3).forEach { println("  0004 len=${it.data.size}: " + it.data.take(80).joinToString("") { b -> "%02x".format(b) }) }
+                }
+            }
+        } }
+        println("dumped to ${dir.path}")
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && args[0] == "--tfv-rebuild") { // tfv を分解して組み立て直す(圧縮の塊は展開→圧縮し直し): --tfv-rebuild <in.tfv> <out.tfv>
         if (args.size != 3 && args.size != 5) { System.err.println("usage: --tfv-rebuild <in.tfv> <out.tfv> [--shift-hlines <mm>]"); exitProcess(64) }
         val src = File(args[1]).readBytes()

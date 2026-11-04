@@ -76,6 +76,9 @@ class TfvDecoder {
 
     fun decode(file: File): Result = decode(file.readBytes())
 
+    /** レイヤ表だけ読む(番号 = 図形のレイヤ欄の値) */
+    fun layersOf(bytes: ByteArray): List<Layer> = parseLayerTable(inflateAll(bytes))
+
     fun decode(bytes: ByteArray): Result {
         if (bytes.size < 4 || bytes[0] != 0x54.toByte() || bytes[1] != 0x46.toByte() || bytes[2] != 0x41.toByte() || bytes[3] != 0x53.toByte()) {
             return Result(DxfParseResult(), emptyList(), emptyMap(), emptyMap())
