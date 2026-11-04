@@ -20,6 +20,8 @@ object FrameSnap {
         val snapped: Int,
         /** 戻した後もなお輪郭の外に出ている図形の数(線・折れ線・文字・円・円弧・塗り) */
         val outside: Int,
+        /** 輪郭の外に丸ごと出ていて消した円・円弧の数 */
+        val removed: Int = 0,
     )
 
     private const val SHEET_W = 841.0
@@ -68,6 +70,7 @@ object FrameSnap {
         }
         fun out(x: Double, y: Double) = x < fx0 - eps || x > fx1 + eps || y < fy0 - eps || y > fy1 + eps
         var outside = 0
+        var removed: Int
 
         val lines = src.lines.mapIndexed { i, l ->
             if (i in skipLine) l else l.copy(x1 = snapX(l.x1), y1 = snapY(l.y1), x2 = snapX(l.x2), y2 = snapY(l.y2)).also {
@@ -87,8 +90,14 @@ object FrameSnap {
         // 文字・円・円弧は位置を動かさない(動かすと見た目が変わる)。外に出ているものは数えるだけ
         outside += src.texts.count { out(it.x, it.y) }
         outside += src.circles.count { c -> out(c.centerX - c.radius, c.centerY - c.radius) || out(c.centerX + c.radius, c.centerY + c.radius) }
-        outside += src.arcs.count { a -> out(a.centerX, a.centerY) }
+        // 円・円弧で輪郭の外に丸ごと出ているもの(余白に落ちたごみ)は消す。A納図が第1号の用紙の隅の円弧を消した(2026-11-04)。
+        // 線・折れ線・文字は消さない(観測していない)
+        fun wholly(cx: Double, cy: Double, r: Double) = cx + r < fx0 - eps || cx - r > fx1 + eps || cy + r < fy0 - eps || cy - r > fy1 + eps
+        val circles = src.circles.filterNot { wholly(it.centerX, it.centerY, it.radius) }
+        val arcs = src.arcs.filterNot { wholly(it.centerX, it.centerY, it.radius) }
+        removed = (src.circles.size - circles.size) + (src.arcs.size - arcs.size)
+        outside += arcs.count { a -> out(a.centerX, a.centerY) }
 
-        return Result(src.copy(lines = lines, lwPolylines = polys, hatches = hatches), snapped, outside)
+        return Result(src.copy(lines = lines, lwPolylines = polys, hatches = hatches, circles = circles, arcs = arcs), snapped, outside, removed)
     }
 }

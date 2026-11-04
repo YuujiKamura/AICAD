@@ -113,4 +113,17 @@ class FrameSnapTest {
             assertEquals(afterExpected, has(FrameSnap.apply(src)!!.fixed), "after $label")
         }
     }
+
+    @Test
+    fun `輪郭の外に丸ごと出た円 円弧は消え 掛かっているものは残る`() {
+        val (fl, fp) = frame("lines")
+        for ((cx, expectRemoved) in listOf(5.0 * k to 1, 20.0 * k to 0, 400.0 * k to 0)) {
+            val src = DxfParseResult(lines = fl, lwPolylines = fp,
+                circles = listOf(com.jpaver.trianglelist.dxf.DxfCircle(cx, sh / 2, 1.0 * k, 7, "ROAD")),
+                arcs = listOf(com.jpaver.trianglelist.dxf.DxfArc(cx, sh / 3, 1.0 * k, 10.0, 80.0, 7, "ROAD")))
+            val r = FrameSnap.apply(src)!!
+            assertEquals(expectRemoved * 2, r.removed, "cx=$cx")
+            assertEquals(1 - expectRemoved, r.fixed.circles.size, "cx=$cx")
+        }
+    }
 }

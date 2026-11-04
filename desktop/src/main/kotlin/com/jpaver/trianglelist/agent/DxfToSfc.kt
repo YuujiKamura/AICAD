@@ -85,6 +85,9 @@ object DenshiLayerMap {
      */
     fun colourFor(layer: String, sxfColour: Int): Int = if (layer.startsWith("C-STR")) sxfColour else 8
 
+    /** 納品の線幅番号: 1/3/5/8 へ切り捨て(A納図の自動修正と同じ) */
+    fun deliveredWidth(w: Int): Int = listOf(1, 3, 5, 8).lastOrNull { it <= w } ?: 1
+
     fun fold(std: String, sxfColour: Int): String = when {
         std == "C-TTL" || std == "C-TTL-FRAM" -> std
         sxfColour == 2 -> "C-STR"
@@ -384,7 +387,8 @@ object DxfToSfc {
         for (t in usedLt) ent("pre_defined_font_feature(\\'" + SXF_LINETYPE_NAMES.getValue(t) + "\\')")
         for (wi in kept.map { it.width }.toSortedSet()) ent("width_feature('" + SXF_WIDTH_MM[wi - 1] + "')")
         ent("text_font_feature(\\'ＭＳ ゴシック\\')")
-        for (it in kept) ent(it.build(layerIdx.getValue(it.layer), it.width))
+        // 線幅は 0.13 / 0.25 / 0.5 / 1.4mm(番号 1/3/5/8)へ切り捨て。A納図が 0.18→0.13、0.35→0.25 に直した(2026-11-04)。6・7・9 番は未確認
+        for (it in kept) ent(it.build(layerIdx.getValue(it.layer), DenshiLayerMap.deliveredWidth(it.width)))
         ent("sfig_org_feature(\\'ﾍﾞｰｽ\\','2')")
         ent("sfig_locate_feature('0',\\'ﾍﾞｰｽ\\','${fmt(ox)}','${fmt(oy)}','0.00000000000000','${"%.14f".format(Locale.ROOT, scale)}','${"%.14f".format(Locale.ROOT, scale)}')")
         ent("drawing_sheet_feature(\\'${title}\\','1','1','841','594')")

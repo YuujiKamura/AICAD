@@ -81,7 +81,7 @@ object DenshiPipeline {
         }
         FrameSnap.apply(parsed)?.let { s ->
             parsed = s.fixed
-            if (s.snapped > 0 || s.outside > 0) notes += "frame snap: snapped=%d outside=%d".format(s.snapped, s.outside)
+            if (s.snapped > 0 || s.outside > 0 || s.removed > 0) notes += "frame snap: snapped=%d outside=%d removed=%d".format(s.snapped, s.outside, s.removed)
         }
         val r = DxfToSfc.convert(parsed, title = input.nameWithoutExtension, fileName = output.name)
         if (r.sfc.isEmpty()) return Outcome(false, listOf("no shapes read: $inPath"))

@@ -48,11 +48,25 @@ object DrawingNormalize {
         }
 
         var duplicateVertices = 0
-        val polys = src.lwPolylines.map { p ->
+        val polys0 = src.lwPolylines.map { p ->
             val v = p.vertices.filterIndexed { i, (x, y) -> i == 0 || k(x) != k(p.vertices[i - 1].first) || k(y) != k(p.vertices[i - 1].second) }
             duplicateVertices += p.vertices.size - v.size
             if (v.size == p.vertices.size) p else p.copy(vertices = v)
         }
-        return Result(src.copy(texts = texts, lines = lines, lwPolylines = polys), textHeights, duplicateLines, duplicateVertices)
+        // 円弧・円・折れ線の重複も消す(線種・線幅まで同じもの。始角=終角の円弧は全円なので残す)。A納図の自動修正が第1・5号でやった直し(2026-11-04、DNS2 に登録した版との差分)
+        fun layerOf(layer: String, aci: Int) = DenshiLayerMap.fold(DenshiLayerMap.standardLayer(layer) ?: "C-BGD", DxfToSfc.aciToSxf(aci))
+        fun ang(d: Double) = Math.round(((d % 360) + 360) % 360 * 1000)
+        var duplicateShapes = 0
+        val arcs = src.arcs.filter { a ->
+
+            seen.add(listOf("arc", layerOf(a.layer, a.color), a.lineType, DenshiLayerMap.deliveredWidth(a.lineWidth), k(a.centerX), k(a.centerY), k(a.radius), ang(a.startAngle), ang(a.endAngle))).also { if (!it) duplicateShapes++ }
+        }
+        val circles = src.circles.filter { c ->
+            seen.add(listOf("circle", layerOf(c.layer, c.color), c.lineType, DenshiLayerMap.deliveredWidth(c.lineWidth), k(c.centerX), k(c.centerY), k(c.radius))).also { if (!it) duplicateShapes++ }
+        }
+        val polys = polys0.filter { p ->
+            seen.add(listOf<Any>("poly", layerOf(p.layer, p.color), p.lineType, DenshiLayerMap.deliveredWidth(p.lineWidth), p.isClosed) + p.vertices.flatMap { (x, y) -> listOf(k(x), k(y)) }).also { if (!it) duplicateShapes++ }
+        }
+        return Result(src.copy(texts = texts, lines = lines, lwPolylines = polys, arcs = arcs, circles = circles), textHeights, duplicateLines + duplicateShapes, duplicateVertices)
     }
 }

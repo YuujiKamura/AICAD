@@ -77,4 +77,24 @@ class DrawingNormalizeTest {
         val after = rules(DrawingNormalize.apply(src).fixed)
         assertEquals(false, "E8-TEXT-HEIGHT" in after || "E9-DUPLICATE" in after, after.toString())
     }
+
+    @Test
+    fun `円弧 円 折れ線の重複 × 線幅の違い × 全円の円弧 の全組合せ`() {
+        val k = 500.0
+        for (kind in listOf("arc", "circle", "poly")) for (sameWidth in listOf(true, false)) for (fullArc in listOf(false, true)) {
+            if (kind != "arc" && fullArc) continue
+            val w2 = if (sameWidth) 1 else 3
+            val src = when (kind) {
+                "arc" -> { val e = if (fullArc) 30.0 else 120.0
+                    DxfParseResult(lwPolylines = listOf(sheet(k)), arcs = listOf(com.jpaver.trianglelist.dxf.DxfArc(1000.0, 1000.0, 250.0, 30.0, e, 7, "ROAD", 1, 1), com.jpaver.trianglelist.dxf.DxfArc(1000.0, 1000.0, 250.0, 30.0, e, 7, "ROAD", 1, w2))) }
+                "circle" -> DxfParseResult(lwPolylines = listOf(sheet(k)), circles = listOf(com.jpaver.trianglelist.dxf.DxfCircle(1000.0, 1000.0, 250.0, 7, "ROAD", 1, 1), com.jpaver.trianglelist.dxf.DxfCircle(1000.0, 1000.0, 250.0, 7, "ROAD", 1, w2)))
+                else -> { val v = listOf(0.0 to 0.0, 100.0 to 0.0, 100.0 to 100.0)
+                    DxfParseResult(lwPolylines = listOf(sheet(k), DxfLwPolyline(v, false, 7, "ROAD", 1, 1), DxfLwPolyline(v, false, 7, "ROAD", 1, w2))) }
+            }
+            val r = DrawingNormalize.apply(src).fixed
+            val n = when (kind) { "arc" -> r.arcs.size; "circle" -> r.circles.size; else -> r.lwPolylines.size - 1 }
+            // 線幅まで同じなら 1 つに、違えば残す(A納図と同じ)。始角=終角の円弧は全円なので消さない
+            assertEquals(if (sameWidth) 1 else 2, n, "$kind same=$sameWidth full=$fullArc")
+        }
+    }
 }
