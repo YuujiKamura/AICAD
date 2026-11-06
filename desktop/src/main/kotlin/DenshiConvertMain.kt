@@ -14,6 +14,25 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
+    if (args.isNotEmpty() && (args[0] == "--stale-record" || args[0] == "--stale-check")) {
+        val force = "--force" in args
+        val positional = args.drop(1).filter { it != "--force" }
+        if (positional.size != 2) { System.err.println("usage: ${args[0]} <案件フォルダ> <対応表.tsv> [--force]"); exitProcess(64) }
+        try {
+            val root = File(positional[0]); val tsv = File(positional[1])
+            if (args[0] == "--stale-record") {
+                val saved = com.jpaver.trianglelist.agent.StaleOutputHashes.record(root, tsv, force)
+                println("記録: $saved")
+                exitProcess(0)
+            }
+            val results = com.jpaver.trianglelist.agent.StaleOutputHashes.check(root, tsv)
+            results.forEach { println("${it.state}\t${it.mapping.output}\t${it.mapping.note}") }
+            exitProcess(if (results.all { it.state == "最新" || it.state == "対象外(.gsheet)" }) 0 else 1)
+        } catch (e: Exception) {
+            System.err.println("失敗: ${e.message}")
+            exitProcess(2)
+        }
+    }
     if (args.isNotEmpty() && args[0] == "--check") {
         var bad = 0
         for (a in args.drop(1)) {
@@ -363,3 +382,4 @@ fun thumbnailJpeg(sfc: File): ByteArray {
     img.createGraphics().also { g -> g.color = java.awt.Color.WHITE; g.fillRect(0, 0, 200, 200); panel.paint(g); g.dispose() }
     return java.io.ByteArrayOutputStream().also { ImageIO.write(img, "jpg", it) }.toByteArray()
 }
+
