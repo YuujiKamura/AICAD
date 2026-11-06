@@ -14,6 +14,11 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
+    if (args.isNotEmpty() && args[0].startsWith("--oracle-")) {
+        try { val code = com.jpaver.trianglelist.agent.OracleMailbox.run(args.toList()); exitProcess(code) }
+        catch (e: Exception) { System.err.println("失敗: ${e.message ?: e.javaClass.simpleName}"); exitProcess(2) }
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && (args[0] == "--stale-record" || args[0] == "--stale-check")) {
         val force = "--force" in args
         val positional = args.drop(1).filter { it != "--force" }
