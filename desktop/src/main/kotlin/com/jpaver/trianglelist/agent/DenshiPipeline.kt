@@ -122,9 +122,9 @@ object DenshiPipeline {
             if (d.textHeights + d.duplicateLines + d.duplicateVertices > 0)
                 notes += "normalize: textHeights=%d duplicateLines=%d duplicateVertices=%d".format(d.textHeights, d.duplicateLines, d.duplicateVertices)
         }
-        FrameSnap.apply(parsed)?.let { s ->
+        FrameSnap.apply(parsed, clipLines = fixFrame)?.let { s ->
             parsed = s.fixed
-            if (s.snapped > 0 || s.outside > 0 || s.removed > 0) notes += "frame snap: snapped=%d outside=%d removed=%d".format(s.snapped, s.outside, s.removed)
+            if (s.snapped > 0 || s.outside > 0 || s.removed > 0 || s.clipped > 0) notes += "frame snap: snapped=%d clipped=%d removed=%d outside=%d".format(s.snapped, s.clipped, s.removed, s.outside)
         }
         val r = DxfToSfc.convert(parsed, title = input.nameWithoutExtension, fileName = output.name)
         if (r.sfc.isEmpty()) return Outcome(false, listOf("no shapes read: $inPath"))

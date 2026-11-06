@@ -22,12 +22,19 @@ object FrameSnap {
         val outside: Int,
         /** 輪郭の外に丸ごと出ていて消した円・円弧の数 */
         val removed: Int = 0,
+        /** [apply] の clipLines で輪郭の線上まで切り詰めた線の数(丸ごと外の線は removed に数える) */
+        val clipped: Int = 0,
     )
 
     private const val SHEET_W = 841.0
     private const val SHEET_H = 594.0
 
-    fun apply(src: DxfParseResult, tolMm: Double = 0.1): Result? {
+    /**
+     * [clipLines] なら、誤差(tolMm)を超えて輪郭の外に出た線を直す: 丸ごと外の線は消し、掛かっている線は輪郭の線上で切る。
+     * 実例: 2026-11-06 変更図面の横断図で、発注者の「DL=標高」の線が紙の左端(輪郭の外)に出ていた(E6-FRAME-OUTSIDE)。
+     * 図の内容を変えるので、利用者が補正を選んだ時(--fix-frame)だけ使う。
+     */
+    fun apply(src: DxfParseResult, tolMm: Double = 0.1, clipLines: Boolean = false): Result? {
         val sheet = DxfToSfc.findSheetRect(src) ?: return null
         val sx = SHEET_W / (sheet[2] - sheet[0])
         fun px(x: Double) = (x - sheet[0]) * sx
@@ -72,10 +79,15 @@ object FrameSnap {
         var outside = 0
         var removed: Int
 
+        var clipped = 0
+        var removedLines = 0
         val lines = src.lines.mapIndexed { i, l ->
-            if (i in skipLine) l else l.copy(x1 = snapX(l.x1), y1 = snapY(l.y1), x2 = snapX(l.x2), y2 = snapY(l.y2)).also {
-                if (out(it.x1, it.y1) || out(it.x2, it.y2)) outside++
-            }
+            if (i in skipLine) l else l.copy(x1 = snapX(l.x1), y1 = snapY(l.y1), x2 = snapX(l.x2), y2 = snapY(l.y2))
+        }.mapIndexedNotNull { i, l ->
+            if (i in skipLine || !(out(l.x1, l.y1) || out(l.x2, l.y2))) return@mapIndexedNotNull l
+            if (!clipLines) { outside++; return@mapIndexedNotNull l }
+            val c = clipToRect(l, fx0, fy0, fx1, fy1)
+            if (c == null) { removedLines++; null } else { clipped++; c }
         }
         val polys = src.lwPolylines.mapIndexed { j, p ->
             if (j in skipPoly) p else p.copy(vertices = p.vertices.map { (x, y) -> snapX(x) to snapY(y) }).also {
@@ -95,9 +107,26 @@ object FrameSnap {
         fun wholly(cx: Double, cy: Double, r: Double) = cx + r < fx0 - eps || cx - r > fx1 + eps || cy + r < fy0 - eps || cy - r > fy1 + eps
         val circles = src.circles.filterNot { wholly(it.centerX, it.centerY, it.radius) }
         val arcs = src.arcs.filterNot { wholly(it.centerX, it.centerY, it.radius) }
-        removed = (src.circles.size - circles.size) + (src.arcs.size - arcs.size)
+        removed = (src.circles.size - circles.size) + (src.arcs.size - arcs.size) + removedLines
         outside += arcs.count { a -> out(a.centerX, a.centerY) }
 
-        return Result(src.copy(lines = lines, lwPolylines = polys, hatches = hatches, circles = circles, arcs = arcs), snapped, outside, removed)
+        return Result(src.copy(lines = lines, lwPolylines = polys, hatches = hatches, circles = circles, arcs = arcs), snapped, outside, removed, clipped)
+    }
+
+    /** 線を矩形で切る(Liang–Barsky)。矩形と交わらなければ null */
+    internal fun clipToRect(l: com.jpaver.trianglelist.dxf.DxfLine, xmin: Double, ymin: Double, xmax: Double, ymax: Double): com.jpaver.trianglelist.dxf.DxfLine? {
+        val dx = l.x2 - l.x1; val dy = l.y2 - l.y1
+        var t0 = 0.0; var t1 = 1.0
+        val p = doubleArrayOf(-dx, dx, -dy, dy)
+        val q = doubleArrayOf(l.x1 - xmin, xmax - l.x1, l.y1 - ymin, ymax - l.y1)
+        for (i in 0..3) {
+            if (p[i] == 0.0) { if (q[i] < 0) return null }
+            else {
+                val t = q[i] / p[i]
+                if (p[i] < 0) { if (t > t1) return null; if (t > t0) t0 = t } else { if (t < t0) return null; if (t < t1) t1 = t }
+            }
+        }
+        if (t1 <= t0) return null
+        return l.copy(x1 = l.x1 + t0 * dx, y1 = l.y1 + t0 * dy, x2 = l.x1 + t1 * dx, y2 = l.y1 + t1 * dy)
     }
 }

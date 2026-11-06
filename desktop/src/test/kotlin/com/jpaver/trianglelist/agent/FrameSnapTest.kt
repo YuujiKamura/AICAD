@@ -126,4 +126,47 @@ class FrameSnapTest {
             assertEquals(1 - expectRemoved, r.fixed.circles.size, "cx=$cx")
         }
     }
+
+    /** clipLines: 丸ごと外の線は消え、掛かっている線は輪郭で切れ、中の線と輪郭は動かない。辺 × 表現 の全組合せ */
+    @Test
+    fun `線を輪郭で切る 辺 × 表現 × 位置`() {
+        var n = 0
+        for (repr in listOf("lines", "rect4", "rect6")) for (side in listOf("left", "bottom", "right", "top")) for (pos in listOf("whole", "cross", "inside")) {
+            val (fl, fp) = frame(repr)
+            val mid = sw / 2 to sh / 2
+            val far = point(side, 10.0); val near = point(side, 3.0); val inn = point(side, -10.0)
+            val line = when (pos) {
+                "whole" -> DxfLine(far.first, far.second, near.first, near.second, 7, "ROAD")
+                "cross" -> DxfLine(mid.first, mid.second, far.first, far.second, 7, "ROAD")
+                else -> DxfLine(mid.first, mid.second, inn.first, inn.second, 7, "ROAD")
+            }
+            val src = DxfParseResult(lines = fl + line, lwPolylines = fp)
+            val label = "$repr/$side/$pos"
+            val off = FrameSnap.apply(src)!!
+            assertEquals(src.lines, off.fixed.lines, "既定では切らない $label")
+            val r = FrameSnap.apply(src, clipLines = true)!!
+            assertEquals(fl, r.fixed.lines.take(fl.size), label)
+            when (pos) {
+                "whole" -> { assertEquals(fl.size, r.fixed.lines.size, label); assertEquals(1, r.removed, label); assertEquals(0, r.outside, label) }
+                "cross" -> {
+                    assertEquals(1, r.clipped, label); assertEquals(0, r.outside, label)
+                    val c = r.fixed.lines.last()
+                    assertEquals(edge(side), coord(side, c.x2 to c.y2), 1e-6, label)
+                    assertEquals(mid, c.x1 to c.y1, label)
+                }
+                else -> { assertEquals(line, r.fixed.lines.last(), label); assertEquals(0, r.clipped + r.removed, label) }
+            }
+            n++
+        }
+        assertEquals(36, n)
+    }
+
+    @Test
+    fun `線を輪郭で切ると 検査の E6-FRAME-OUTSIDE が消える`() {
+        val (fl, fp) = frame("rect6")
+        val src = DxfParseResult(lines = fl + DxfLine(0.0, 35000.0, 2000.0, 35000.0, 7, "ROAD") + DxfLine(5000.0, 30000.0, 30000.0, 30000.0, 7, "ROAD"), lwPolylines = fp)
+        fun has(p: DxfParseResult) = DenshiNohinSfcChecker.checkContent(DxfToSfc.convert(p, "t", "t.sfc").sfc).any { it.ruleId == "E6-FRAME-OUTSIDE" }
+        assertEquals(true, has(FrameSnap.apply(src)!!.fixed))
+        assertEquals(false, has(FrameSnap.apply(src, clipLines = true)!!.fixed))
+    }
 }
