@@ -136,7 +136,7 @@ class Dns2RegisterTest {
             assertEquals(listOf(160, 2, 1), listOf(doc["FldID"], doc["DocType"], doc["SortOrder"]), "種類は登録先のフォルダの 2。手本の 6 ではない")
             val info = rows(root, "DrawS02").single { it.values["InfoID"] == r.infoId }.values
             assertEquals(3, r.infoId)
-            assertEquals(listOf("（変更）平面図", "C", "0", "001", "1", "1/500", "1", null, 1),   // 作成者は手本(完成図)のものを写さない
+            assertEquals(listOf("（変更）平面図", "C", "0", "001", "1", "1/500", "1", "三雄建設", 1),   // 作成者は手本の行のまま(完成図と同じ)
                 listOf(info["Name"], info["LifeCycle"], info["ReferenceNumber"], info["DrawNumberF"], info["RevisonHistory"], info["Scale"], info["DrawNumber"], info["Maker"], info["DrawID"]))
             assertEquals(beforeF, key(rows(root, "DrawF02")), "完成図の表は変えない")
             assertEquals(listOf("0324844"), rows(root, "DrawS02_CtrlPts").filter { it.values["InfoID"] == 3 }.map { it.values["Latitude"] })

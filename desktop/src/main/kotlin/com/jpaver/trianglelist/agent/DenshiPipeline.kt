@@ -52,9 +52,27 @@ object DenshiPipeline {
         // 発注者から届いた SFC(変更図面など)を、基準のレイヤ・用紙の SFC に直す入口。SFC は Shift_JIS
         "sfc" -> {
             val text = String(file.readBytes(), Charset.forName("MS932"))
-            Loaded(withLayerNames(SfcParser().parse(text), sfcLayerNames(text)), emptyList())
+            Loaded(toModelSpace(withLayerNames(SfcParser().parse(text), sfcLayerNames(text))), emptyList())
         }
         else -> null
+    }
+
+    /**
+     * SfcParser は座標・文字高・半径を「紙の上の mm」(複合図形の縮尺を掛けた後)で返す。DxfToSfc は tfv/dxf と同じ「モデルの mm」
+     * (紙 = モデル × 縮尺)を受け取るので、縮尺の分母を掛けて戻す。掛けないと縮尺を二重に掛けて、図面全体が縮尺の分母倍に縮む
+     * (2026-11-06 変更図面でデキスパートが表示した小ささ)。分母が無い時は変えない。
+     */
+    internal fun toModelSpace(p: DxfParseResult): DxfParseResult {
+        val d = p.drawingScaleDenominator?.toDouble()?.takeIf { it > 0.0 && it != 1.0 } ?: return p
+        fun v(l: List<Pair<Double, Double>>) = l.map { it.first * d to it.second * d }
+        return p.copy(
+            lines = p.lines.map { it.copy(x1 = it.x1 * d, y1 = it.y1 * d, x2 = it.x2 * d, y2 = it.y2 * d) },
+            circles = p.circles.map { it.copy(centerX = it.centerX * d, centerY = it.centerY * d, radius = it.radius * d) },
+            arcs = p.arcs.map { it.copy(centerX = it.centerX * d, centerY = it.centerY * d, radius = it.radius * d) },
+            lwPolylines = p.lwPolylines.map { it.copy(vertices = v(it.vertices)) },
+            texts = p.texts.map { it.copy(x = it.x * d, y = it.y * d, height = it.height * d) },
+            hatches = p.hatches.map { it.copy(vertices = v(it.vertices)) },
+        )
     }
 
     /** SFC のレイヤ表(layer_feature)のレイヤ名を、現れる順に返す。図形のレイヤ番号は 1 から始まるこの順番 */

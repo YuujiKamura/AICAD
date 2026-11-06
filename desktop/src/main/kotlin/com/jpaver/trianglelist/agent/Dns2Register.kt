@@ -120,9 +120,7 @@ object Dns2Register {
         tbl("FileInfo").insert(likeFileInfo.values + mapOf("InfoID" to fileInfoId))
         tbl(infoName).insert(likeInfo + mapOf(
             "InfoID" to infoId, "Name" to name, "LifeCycle" to life, "ReferenceNumber" to ref, "DrawNumberF" to num,
-            "RevisonHistory" to rev, "Scale" to scale, "DrawNumber" to num.toInt().toString(), "DrawID" to drawId, "UpdateDate" to nowTs) +
-            // 別の種類(完成図)の行を手本にした時、作成者・作成ソフトは手本の持ち主のものなので写さない(発注・変更図面の作成者は発注者)
-            (if (likeType != docType) listOf("Maker", "SoftVersion").filter { k -> tbl(infoName).fields.any { it.name == k } }.associateWith { null } else emptyMap()))
+            "RevisonHistory" to rev, "Scale" to scale, "DrawNumber" to num.toInt().toString(), "DrawID" to drawId, "UpdateDate" to nowTs))
         for (sub in SUB_TABLES) {
             val src = tbl(likeInfoName + sub); val dst = tbl(infoName + sub)
             src.rows(includeDeleted = like.deleted).filter { it.values["InfoID"] == likeInfoId }.forEach { dst.insert(it.values + mapOf("InfoID" to infoId)) }
