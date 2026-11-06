@@ -2,6 +2,7 @@ package com.jpaver.trianglelist.agent
 
 import com.jpaver.trianglelist.dxf.DxfParseResult
 import com.jpaver.trianglelist.dxf.DxfParser
+import com.jpaver.trianglelist.dxf.SfcParser
 import com.jpaver.trianglelist.dxf.TfvDecoder
 import java.io.File
 import java.nio.charset.Charset
@@ -48,7 +49,31 @@ object DenshiPipeline {
                 .getOrElse { String(bytes, Charset.forName("MS932")) }
             Loaded(DxfParser().parse(text), emptyList())
         }
+        // 発注者から届いた SFC(変更図面など)を、基準のレイヤ・用紙の SFC に直す入口。SFC は Shift_JIS
+        "sfc" -> {
+            val text = String(file.readBytes(), Charset.forName("MS932"))
+            Loaded(withLayerNames(SfcParser().parse(text), sfcLayerNames(text)), emptyList())
+        }
         else -> null
+    }
+
+    /** SFC のレイヤ表(layer_feature)のレイヤ名を、現れる順に返す。図形のレイヤ番号は 1 から始まるこの順番 */
+    internal fun sfcLayerNames(sfcText: String): List<String> {
+        val re = Regex("""#\d+\s*=\s*layer_feature\(\s*\\*'([^'\\]*)""")
+        return sfcText.lineSequence().mapNotNull { re.find(it.trim())?.groupValues?.get(1) }.toList()
+    }
+
+    /** SfcParser は図形のレイヤを番号で返すので、レイヤ表の名前に置き換える(名前が基準レイヤへの対応の手がかり) */
+    internal fun withLayerNames(p: DxfParseResult, names: List<String>): DxfParseResult {
+        fun name(l: String): String = l.toIntOrNull()?.let { names.getOrNull(it - 1) } ?: l
+        return p.copy(
+            lines = p.lines.map { it.copy(layer = name(it.layer)) },
+            circles = p.circles.map { it.copy(layer = name(it.layer)) },
+            arcs = p.arcs.map { it.copy(layer = name(it.layer)) },
+            lwPolylines = p.lwPolylines.map { it.copy(layer = name(it.layer)) },
+            texts = p.texts.map { it.copy(layer = name(it.layer)) },
+            hatches = p.hatches.map { it.copy(layer = name(it.layer)) },
+        )
     }
 
     /**
@@ -61,7 +86,7 @@ object DenshiPipeline {
         if (!input.isFile) return Outcome(false, listOf("input not found: $inPath"))
         if (output.exists()) return Outcome(false, listOf("output exists (not overwritten): $outPath"))
         if (!output.name.lowercase().endsWith(".sfc")) return Outcome(false, listOf("output must be .sfc: $outPath"))
-        val loaded = loadWithNotes(input) ?: return Outcome(false, listOf("unsupported input (tfv/dxf only): ${input.extension}"))
+        val loaded = loadWithNotes(input) ?: return Outcome(false, listOf("unsupported input (tfv/dxf/sfc only): ${input.extension}"))
         var parsed = loaded.parse
         val notes = mutableListOf<String>()
         notes += loaded.notes
