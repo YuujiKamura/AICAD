@@ -42,7 +42,7 @@ class Dns2RegisterTest {
         emptyTable(db, "DrawF02_CtrlPts", listOf(F("InfoID", 6), F("Latitude", 1, 7), F("Longitude", 1, 7)), bySub)
         emptyTable(db, "DrawF02_NewLayer", listOf(F("InfoID", 6), F("Name", 3), F("Comment", 3)), bySub)
         emptyTable(db, "DrawF02_PlnCrdnt", listOf(F("InfoID", 6), F("Number", 1, 2)), bySub)
-        emptyTable(db, "DrawKindInfo", listOf(F("ID", 6), F("KshName", 3), F("DrawKind", 1, 2)), pk("ID"))
+        emptyTable(db, "DrawKindInfo", listOf(F("ID", 6), F("KshName", 3), F("DrawName", 3), F("DrawKind", 1, 2)), pk("ID"))
         emptyTable(db, "IndexTbl", listOf(F("TableName", 1, 20), F("MaxValue", 6)), listOf(Ix("Idx", listOf("TableName"), true)))
 
         fun put(t: String, vararg rows: Map<String, Any?>) = Dns2Table.open(db, t).apply { rows.forEach { insert(it) }; save() }
@@ -102,6 +102,77 @@ class Dns2RegisterTest {
             assertEquals(3, rows(root, "Docs").single { it.values["DocID"] == 11 }.values["SortOrder"])
             src.deleteRecursively()
         } finally { root.deleteRecursively() }
+    }
+
+    /** dns2() に 発注・変更図面(種類 2: DrawS02 と副の表, フォルダ 160)と IndexDrawKindInfo を足す。DrawS02 は DrawF02 と同じ項目。[differ] なら 1 項目だけ違わせる */
+    private fun dns2WithDrawS(differ: Boolean = false): File {
+        val root = dns2(); val db = File(root, "DB")
+        val pk = { f: String -> listOf(Ix("", listOf(f), true)) }
+        val bySub = listOf(Ix("SortIndex", listOf("InfoID"), false))
+        emptyTable(db, "DrawS02", listOf(F("InfoID", 6), F("Name", 1, 127), F("LifeCycle", 1, 1), F("ReferenceNumber", 1, 1), F("DrawNumberF", 1, 3),
+            F("RevisonHistory", 1, if (differ) 2 else 1), F("Maker", 1, 127), F("Scale", 1, 15), F("DrawNumber", 1, 15), F("ContractorExplanation", 3), F("UpdateDate", 11),
+            F("SurveyCode", 1, 2), F("DrawID", 6)), pk("InfoID"))
+        emptyTable(db, "DrawS02_CtrlPts", listOf(F("InfoID", 6), F("Latitude", 1, 7), F("Longitude", 1, 7)), bySub)
+        emptyTable(db, "DrawS02_NewLayer", listOf(F("InfoID", 6), F("Name", 3), F("Comment", 3)), bySub)
+        emptyTable(db, "DrawS02_PlnCrdnt", listOf(F("InfoID", 6), F("Number", 1, 2)), bySub)
+        emptyTable(db, "IndexDrawKindInfo", listOf(F("TableName", 1, 20), F("MaxValue", 6)), listOf(Ix("Idx", listOf("TableName"), true)))
+        fun put(t: String, vararg rows: Map<String, Any?>) = Dns2Table.open(db, t).apply { rows.forEach { insert(it) }; save() }
+        put("DrawS02", mapOf("InfoID" to 1, "DrawID" to -1), mapOf("InfoID" to 2, "DrawID" to -1))
+        put("DrawS02_CtrlPts", mapOf("InfoID" to 1)); put("DrawS02_NewLayer", mapOf("InfoID" to 1)); put("DrawS02_PlnCrdnt", mapOf("InfoID" to 1))
+        put("IndexDrawKindInfo", mapOf("TableName" to "DrawKindInfo", "MaxValue" to 2))
+        put("Folders", mapOf("FldID" to 160, "InfoID" to 1, "ParentID" to 2, "DocType" to 2))
+        val idx = Dns2Table.open(db, "IndexTbl"); idx.insert(mapOf("TableName" to "DrawS02", "MaxValue" to 2)); idx.save()
+        return root
+    }
+
+    @Test
+    fun `発注・変更図面 同じ種類の手本が無くても 構造が同じ完成図の行を手本に DrawS02 へ登録する`() {
+        val root = dns2WithDrawS(); val src = Dns2TableTest.tmp()
+        try {
+            val key = { l: List<Dns2Table.Row> -> l.map { r -> r.values.filterValues { it !is ByteArray } } }   // 長い値(ByteArray)は中身で比べられないので除く
+            val beforeF = key(rows(root, "DrawF02"))
+            val r = Dns2Register.register(root, null, sfc(src, "C0PL0011.SFC"), "（変更）平面図", "1/500", ByteArray(700) { 2 }, "G:\\z\\C0PL0011.SFC", now, fldId = 160)
+            val doc = rows(root, "Docs").single { it.values["DocID"] == r.docId }.values
+            assertEquals(listOf(160, 2, 1), listOf(doc["FldID"], doc["DocType"], doc["SortOrder"]), "種類は登録先のフォルダの 2。手本の 6 ではない")
+            val info = rows(root, "DrawS02").single { it.values["InfoID"] == r.infoId }.values
+            assertEquals(3, r.infoId)
+            assertEquals(listOf("（変更）平面図", "C", "0", "001", "1", "1/500", "1", null, 1),   // 作成者は手本(完成図)のものを写さない
+                listOf(info["Name"], info["LifeCycle"], info["ReferenceNumber"], info["DrawNumberF"], info["RevisonHistory"], info["Scale"], info["DrawNumber"], info["Maker"], info["DrawID"]))
+            assertEquals(beforeF, key(rows(root, "DrawF02")), "完成図の表は変えない")
+            assertEquals(listOf("0324844"), rows(root, "DrawS02_CtrlPts").filter { it.values["InfoID"] == 3 }.map { it.values["Latitude"] })
+            val max = rows(root, "IndexTbl").associate { it.values["TableName"] to it.values["MaxValue"] }
+            assertEquals(listOf(3, 2), listOf(max["DrawS02"], max["DrawF02"]))
+            assertTrue(File(root, "DOCS/C0PL0011.SFC").isFile)
+        } finally { root.deleteRecursively(); src.deleteRecursively() }
+    }
+
+    @Test
+    fun `DB に無い既知の図面種類は 既存の種類の行を写して足し 未知の種類は止める`() {
+        val root = dns2WithDrawS(); val src = Dns2TableTest.tmp()
+        try {
+            val r = Dns2Register.register(root, null, sfc(src, "C0CS0021.SFC"), "（変更）横断図（1）", "1/100", ByteArray(700) { 2 }, now = now, fldId = 160)
+            val kinds = rows(root, "DrawKindInfo").map { it.values["ID"] to it.values["DrawKind"] }
+            assertEquals(listOf<Pair<Any?, Any?>>(1 to "PL", 2 to "PF", 3 to "CS"), kinds)
+            assertTrue(String(rows(root, "DrawKindInfo").single { it.values["DrawKind"] == "CS" }.values["DrawName"] as ByteArray, charset("MS932")).startsWith("横断図"))
+            assertEquals(3, rows(root, "IndexDrawKindInfo").single().values["MaxValue"])
+            assertEquals(3, rows(root, "DrawS02").single { it.values["InfoID"] == r.infoId }.values["DrawID"])
+            // 2 枚目の CS は種類を足さずに同じ ID を使う
+            val r2 = Dns2Register.register(root, null, sfc(src, "C0CS0031.SFC"), "（変更）横断図（2）", "1/100", ByteArray(700) { 2 }, now = now, fldId = 160)
+            assertEquals(3, rows(root, "DrawS02").single { it.values["InfoID"] == r2.infoId }.values["DrawID"])
+            assertEquals(3, rows(root, "IndexDrawKindInfo").single().values["MaxValue"])
+            assertFailsWith<Exception> { Dns2Register.register(root, null, sfc(src, "C0ZZ0041.SFC"), "x", "1/100", ByteArray(1), now = now, fldId = 160) }
+        } finally { root.deleteRecursively(); src.deleteRecursively() }
+    }
+
+    @Test
+    fun `構造が違う表は 手本にせず 何も書かない`() {
+        val root = dns2WithDrawS(differ = true); val src = Dns2TableTest.tmp()
+        try {
+            val snapshot = { root.walkTopDown().filter { it.isFile }.associate { it.relativeTo(root).path to it.readBytes().toList() } }
+            val before = snapshot()
+            assertFailsWith<Exception> { Dns2Register.register(root, null, sfc(src, "C0PL0011.SFC"), "x", "1/500", ByteArray(1), now = now, fldId = 160) }
+            assertEquals(before, snapshot())
+        } finally { root.deleteRecursively(); src.deleteRecursively() }
     }
 
     @Test

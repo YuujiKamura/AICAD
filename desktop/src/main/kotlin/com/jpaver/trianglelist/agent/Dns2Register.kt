@@ -1,6 +1,7 @@
 package com.jpaver.trianglelist.agent
 
 import java.io.File
+import java.nio.charset.Charset
 import java.time.LocalDateTime
 import java.time.ZoneId
 
@@ -24,6 +25,19 @@ object Dns2Register {
 
     /** 情報の表(DocType → 表名)。完成図 6 = DrawF02 は 2026-11-03 の取り込みで確認 */
     private val INFO_TABLE = mapOf(2 to "DrawS02", 6 to "DrawF02")
+    private val SUB_TABLES = listOf("_CtrlPts", "_NewLayer", "_PlnCrdnt")
+
+    /** DB に無い時に足してよい図面種類(DrawKindInfo.DrawKind → DrawName)。CAD製図基準の図面種類 */
+    private val KIND_NAMES = mapOf("PL" to "平面図", "PF" to "縦断図", "CS" to "横断図", "LC" to "位置図")
+
+    /** 2 つの情報の表(と副の表)の項目(名前・型・大きさ)が全部同じか */
+    private fun sameSchema(a: String, b: String, open: (String) -> Dns2Table): Boolean {
+        if (a == b) return true
+        return (listOf("") + SUB_TABLES).all { s ->
+            val x = open(a + s).fields.map { listOf(it.name, it.type, it.chars, it.size, it.off) }; val y = open(b + s).fields.map { listOf(it.name, it.type, it.chars, it.size, it.off) }
+            x == y
+        }
+    }
 
     /**
      * @param dns2 `DSSnnn/DNS2`(中に DB と DOCS)
@@ -47,22 +61,43 @@ object Dns2Register {
 
         // 手本: 指定の書類、無ければ同じ種類の図面(有効な行を先に、無ければ削除済みの行。削除済みは長い値が空なので空行 CRLF で埋める)
         val targetType = fldId?.let { f -> tbl("Folders").rows().firstOrNull { it.values["FldID"] == f }?.values?.get("DocType") as Int? ?: error("フォルダ $f が無い") }
+        val docRows = tbl("Docs").rows(includeDeleted = true).filter { it.values["DocType"] in INFO_TABLE.keys }
         val like = if (likeDocId != null) tbl("Docs").rows().firstOrNull { it.values["DocID"] == likeDocId } ?: error("手本の書類 $likeDocId が無い")
-            else tbl("Docs").rows(includeDeleted = true).filter { it.values["DocType"] in INFO_TABLE.keys && (targetType == null || it.values["DocType"] == targetType) }
-                .sortedBy { it.deleted }.firstOrNull() ?: error("手本にする図面が DB に 1 件も無い(最初の 1 件は人がデキスパートで取り込む)")
-        val docType = like.values["DocType"] as Int
-        require(targetType == null || targetType == docType) { "フォルダ $fldId の種類 $targetType は手本の図面の種類 $docType と違う" }
-        val infoName = INFO_TABLE[docType] ?: error("手本の書類の種類 $docType は図面ではない")
+            else docRows.filter { targetType == null || it.values["DocType"] == targetType }.sortedBy { it.deleted }.firstOrNull()
+                // 同じ種類の手本が無い時だけ、情報の表の構造が(副の表も含めて)一字一句同じ別の図面種類の行を手本にする
+                // (完成図 DrawF02 と 発注・変更図面 DrawS02 は 49 項目とも同じ。実データで確認: DSS017, 2026-11-06)
+                ?: docRows.filter { r -> targetType != null && sameSchema(INFO_TABLE[r.values["DocType"] as Int]!!, INFO_TABLE[targetType] ?: "") { tbl(it) } }
+                    .sortedBy { it.deleted }.firstOrNull()
+                ?: error("手本にする図面が DB に 1 件も無い(最初の 1 件は人がデキスパートで取り込む)")
+        val likeType = like.values["DocType"] as Int
+        val docType = targetType ?: likeType
+        if (targetType != null && targetType != likeType)
+            require(sameSchema(INFO_TABLE[likeType] ?: error("手本の書類の種類 $likeType は図面ではない"), INFO_TABLE[targetType] ?: error("フォルダ $fldId の種類 $targetType は図面ではない")) { tbl(it) }) {
+                "フォルダ $fldId の種類 $targetType は手本の図面の種類 $likeType と違う"
+            }
+        val infoName = INFO_TABLE[docType] ?: error("書類の種類 $docType は図面ではない")
+        val likeInfoName = INFO_TABLE[likeType] ?: error("手本の書類の種類 $likeType は図面ではない")
         val likeDocKey = like.values["DocID"] as Int
         val likeInfoId = like.values["InfoID"] as Int
         fun fillBlobs(table: String, v: Map<String, Any?>) = v + tbl(table).fields.filter { it.type == 3 && v[it.name] == null }.associate { it.name to "\r\n" }
-        val likeInfo = tbl(infoName).rows(includeDeleted = true).sortedBy { it.deleted }.first { it.values["InfoID"] == likeInfoId }
-            .let { if (it.deleted) fillBlobs(infoName, it.values) else it.values }
+        val likeInfo = tbl(likeInfoName).rows(includeDeleted = true).sortedBy { it.deleted }.first { it.values["InfoID"] == likeInfoId }
+            .let { if (it.deleted) fillBlobs(likeInfoName, it.values) else it.values }
         val likeFile = tbl("Files").rows(includeDeleted = true).sortedBy { it.deleted }.first { it.values["DocID"] == likeDocKey }
         val likeFileInfo = tbl("FileInfo").rows(includeDeleted = true).sortedBy { it.deleted }.first { it.values["InfoID"] == likeFile.values["InfoID"] }
         require(tbl("Files").rows().none { (it.values["FileName"] as String?).equals(fileName, true) }) { "同じファイル名の書類がもうある: $fileName" }
 
-        val kinds = tbl("DrawKindInfo").rows().filter { it.values["DrawKind"] == kind }
+        var kinds = tbl("DrawKindInfo").rows().filter { it.values["DrawKind"] == kind }
+        // 既知の図面種類(KIND_NAMES)が DB に無い時は、既存の種類の行を写して 1 行足す(IndexDrawKindInfo の番号を進める)。未知の種類は従来どおり止める
+        if (kinds.isEmpty() && kind.uppercase() in KIND_NAMES) {
+            val base = tbl("DrawKindInfo").rows().firstOrNull() ?: error("図面種類の手本になる行が DrawKindInfo に無い")
+            val idxRow = tbl("IndexDrawKindInfo").rows().firstOrNull { it.values["TableName"] == "DrawKindInfo" } ?: error("IndexDrawKindInfo に DrawKindInfo が無い")
+            val newId = (idxRow.values["MaxValue"] as Int) + 1
+            tbl("IndexDrawKindInfo").update(idxRow.recId, mapOf("MaxValue" to newId))
+            val oldName = when (val v = base.values["DrawName"]) { is ByteArray -> String(v, Charset.forName("MS932")); is String -> v; else -> "" }   // 長い値は読むと ByteArray
+            val tail = oldName.takeLastWhile { it == '\r' || it == '\n' }
+            tbl("DrawKindInfo").insert(base.values + mapOf("ID" to newId, "DrawKind" to kind.uppercase(), "DrawName" to KIND_NAMES.getValue(kind.uppercase()) + tail))
+            kinds = tbl("DrawKindInfo").rows().filter { it.values["DrawKind"] == kind }
+        }
         require(kinds.size == 1) { "図面種類 $kind が DrawKindInfo に ${kinds.size} 件(1 件のときだけ使う。新しい種類は手本の取り込みを人がやる)" }
         val drawId = kinds.single().values["ID"] as Int
 
@@ -85,14 +120,16 @@ object Dns2Register {
         tbl("FileInfo").insert(likeFileInfo.values + mapOf("InfoID" to fileInfoId))
         tbl(infoName).insert(likeInfo + mapOf(
             "InfoID" to infoId, "Name" to name, "LifeCycle" to life, "ReferenceNumber" to ref, "DrawNumberF" to num,
-            "RevisonHistory" to rev, "Scale" to scale, "DrawNumber" to num.toInt().toString(), "DrawID" to drawId, "UpdateDate" to nowTs))
-        for (sub in listOf("_CtrlPts", "_NewLayer", "_PlnCrdnt")) {
-            val st = tbl(infoName + sub)
-            st.rows(includeDeleted = like.deleted).filter { it.values["InfoID"] == likeInfoId }.forEach { st.insert(it.values + mapOf("InfoID" to infoId)) }
+            "RevisonHistory" to rev, "Scale" to scale, "DrawNumber" to num.toInt().toString(), "DrawID" to drawId, "UpdateDate" to nowTs) +
+            // 別の種類(完成図)の行を手本にした時、作成者・作成ソフトは手本の持ち主のものなので写さない(発注・変更図面の作成者は発注者)
+            (if (likeType != docType) listOf("Maker", "SoftVersion").filter { k -> tbl(infoName).fields.any { it.name == k } }.associateWith { null } else emptyMap()))
+        for (sub in SUB_TABLES) {
+            val src = tbl(likeInfoName + sub); val dst = tbl(infoName + sub)
+            src.rows(includeDeleted = like.deleted).filter { it.values["InfoID"] == likeInfoId }.forEach { dst.insert(it.values + mapOf("InfoID" to infoId)) }
         }
         val fld = fldId ?: like.values["FldID"] as Int
         val sort = (tbl("Docs").rows().filter { it.values["FldID"] == fld }.maxOfOrNull { it.values["SortOrder"] as Int? ?: 0 } ?: 0) + 1
-        tbl("Docs").insert(like.values + mapOf("DocID" to docId, "FldID" to fld, "InfoID" to infoId, "SortOrder" to sort, "CreationDate" to nowTs, "UpdateDate" to nowTs))
+        tbl("Docs").insert(like.values + mapOf("DocID" to docId, "FldID" to fld, "InfoID" to infoId, "DocType" to docType, "SortOrder" to sort, "CreationDate" to nowTs, "UpdateDate" to nowTs))
         tbl("Files").insert(likeFile.values + mapOf("FileID" to fileId, "DocID" to docId, "InfoID" to fileInfoId, "ThumbID" to thumbId,
             "FileName" to fileName, "SourceFileName" to sourcePath, "SortOrder" to 1, "UpdateDate" to Dns2Table.timestamp(mtime)))
 
