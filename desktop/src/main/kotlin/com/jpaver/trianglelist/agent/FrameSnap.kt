@@ -20,7 +20,7 @@ object FrameSnap {
         val snapped: Int,
         /** 戻した後もなお輪郭の外に出ている図形の数(線・折れ線・文字・円・円弧・塗り) */
         val outside: Int,
-        /** 輪郭の外に丸ごと出ていて消した円・円弧の数 */
+        /** 輪郭の外に丸ごと出ていて消した円・円弧の数(clipLines なら線も含む) */
         val removed: Int = 0,
         /** [apply] の clipLines で輪郭の線上まで切り詰めた線の数(丸ごと外の線は removed に数える) */
         val clipped: Int = 0,
