@@ -303,12 +303,14 @@ object DenshiNohinSfcChecker {
         }
         val badHeights = sortedSetOf<Double>()
         var badCount = 0
+        val badChars = sortedSetOf<Char>(); var badCharTexts = 0
         val seen = HashSet<List<Any>>()
         val dups = mutableListOf<Int>()
         var pending = mutableListOf<Ent>()
         fun flush(tf: DoubleArray) {
             for (e in pending) when (e.name) {
                 "text_string_feature" -> {
+                    e.args.getOrNull(3)?.let { str -> if (DenshiTextChars.flagged(str)) { badCharTexts++; str.filter { c -> DenshiTextChars.flagged(c.toString()) }.forEach { badChars += it } } }
                     val h = (e.args.getOrNull(6)?.toDoubleOrNull() ?: continue) * tf[3]
                     if (DrawingNormalize.TEXT_HEIGHTS_MM.none { abs(it - h) < 1e-6 }) { badCount++; badHeights += Math.round(h * 1000) / 1000.0 }
                 }
@@ -330,6 +332,9 @@ object DenshiNohinSfcChecker {
         flush(doubleArrayOf(0.0, 0.0, 1.0, 1.0))
         if (badCount > 0) {
             out += DenshiFinding("E8-TEXT-HEIGHT", Severity.WARN, "文字", "文字高(紙mm) ${badHeights.take(12)} が基準系列 ${DrawingNormalize.TEXT_HEIGHTS_MM} に無い(${badCount}個)", "A納図 図面チェック(使用文字高)")
+        }
+        if (badCharTexts > 0) {
+            out += DenshiFinding("E10-TEXT-CHAR", Severity.WARN, "文字", "文字に使用できない文字 ${badChars.joinToString("")} を含む(${badCharTexts}個)。A納図は ①→(1) Ⅱ→2 ㎝→cm 半角カナ→全角 に直す", "A納図 図面チェック(使用文字)、標本 20261107-110024-9937")
         }
         if (dups.isNotEmpty()) {
             out += DenshiFinding("E9-DUPLICATE", Severity.WARN, "線", "同じレイヤ・同じ両端の線が重複 ${dups.size}本 (#${dups.take(5).joinToString(",#")})", "A納図 図面チェック(重複図形)")

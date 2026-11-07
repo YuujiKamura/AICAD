@@ -119,8 +119,8 @@ object DenshiPipeline {
         }
         DrawingNormalize.apply(parsed).let { d ->
             parsed = d.fixed
-            if (d.textHeights + d.duplicateLines + d.duplicateVertices > 0)
-                notes += "normalize: textHeights=%d duplicateLines=%d duplicateVertices=%d".format(d.textHeights, d.duplicateLines, d.duplicateVertices)
+            if (d.textHeights + d.duplicateLines + d.duplicateVertices + d.textChars > 0)
+                notes += "normalize: textHeights=%d duplicateLines=%d duplicateVertices=%d textChars=%d".format(d.textHeights, d.duplicateLines, d.duplicateVertices, d.textChars)
         }
         FrameSnap.apply(parsed, clipLines = fixFrame)?.let { s ->
             parsed = s.fixed

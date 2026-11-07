@@ -19,7 +19,7 @@ object DrawingNormalize {
     /** 文字高の基準系列(紙 mm)。A納図の自動修正で 1.8/2.5/3.5/5/7 への切り捨てを確認。10 以上は製図の推奨系列 */
     val TEXT_HEIGHTS_MM = listOf(1.8, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0, 20.0)
 
-    data class Result(val fixed: DxfParseResult, val textHeights: Int, val duplicateLines: Int, val duplicateVertices: Int)
+    data class Result(val fixed: DxfParseResult, val textHeights: Int, val duplicateLines: Int, val duplicateVertices: Int, val textChars: Int = 0)
 
     /** 紙 mm の文字高を基準系列の最も近い値へ(等距離なら大きい方) */
     fun standardHeight(mm: Double): Double = TEXT_HEIGHTS_MM.minWith(compareBy<Double> { Math.round(kotlin.math.abs(it - mm) * 1e9) }.thenByDescending { it })
@@ -29,7 +29,10 @@ object DrawingNormalize {
         val sx = sheet?.let { 841.0 / (it[2] - it[0]) }
 
         var textHeights = 0
-        val texts = if (sx == null) src.texts else src.texts.map { t ->
+        var textChars = 0
+        // A納図が「使用されています」と指摘する機種依存文字を置き換える(DenshiTextChars)
+        val srcTexts = src.texts.map { t -> val n = DenshiTextChars.normalize(t.text); if (n == t.text) t else { textChars++; t.copy(text = n) } }
+        val texts = if (sx == null) srcTexts else srcTexts.map { t ->
             val paper = t.height * sx
             val std = standardHeight(paper)
             if (abs(std - paper) < 1e-9) t else { textHeights++; t.copy(height = std / sx) }
@@ -67,6 +70,6 @@ object DrawingNormalize {
         val polys = polys0.filter { p ->
             seen.add(listOf<Any>("poly", layerOf(p.layer, p.color), p.lineType, DenshiLayerMap.deliveredWidth(p.lineWidth), p.isClosed) + p.vertices.flatMap { (x, y) -> listOf(k(x), k(y)) }).also { if (!it) duplicateShapes++ }
         }
-        return Result(src.copy(texts = texts, lines = lines, lwPolylines = polys, arcs = arcs, circles = circles), textHeights, duplicateLines + duplicateShapes, duplicateVertices)
+        return Result(src.copy(texts = texts, lines = lines, lwPolylines = polys, arcs = arcs, circles = circles), textHeights, duplicateLines + duplicateShapes, duplicateVertices, textChars)
     }
 }
