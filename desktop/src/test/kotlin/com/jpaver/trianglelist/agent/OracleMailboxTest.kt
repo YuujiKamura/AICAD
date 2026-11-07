@@ -38,6 +38,16 @@ class OracleMailboxTest {
         File(File(File(root,"依頼"),id),".完了").writeText("")
         assertEquals(id,claim(root)); assertEquals(3,OracleMailbox.run(listOf("--oracle-claim",root.path)))
     }
+    @Test fun everyAllowedKindCanBeSubmittedAndClaimed() {
+        for (kind in listOf("a-nouzu-check", "dexpert-register-check", "repo-push")) {
+            val root=temp(); val source=File(root,"m.txt").apply { writeText("m") }
+            OracleMailbox.run(listOf("--oracle-submit",root.path,kind,"memo",source.path))
+            val id=File(root,"依頼").listFiles()!!.single().name
+            assertEquals(0, OracleMailbox.run(listOf("--oracle-claim",root.path)), kind)
+            assertEquals(id, File(root,"処理中").listFiles()!!.single().name, kind)
+        }
+    }
+
     @Test fun rejectsBadKindAndUnsafeJobName() {
         val root=temp(); val source=File(root,"x.sfc").apply { writeText("x") }
         assertFails { OracleMailbox.run(listOf("--oracle-submit",root.path,"wrong","",source.path)) }

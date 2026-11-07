@@ -16,7 +16,7 @@ import java.util.UUID
 object OracleMailbox {
     private val gson = GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
     private val idPattern = Regex("[0-9]{8}-[0-9]{6}-[0-9]{4}")
-    private val kinds = setOf("a-nouzu-check", "dexpert-register-check")
+    private val kinds = setOf("a-nouzu-check", "dexpert-register-check", "repo-push")
     private val states = setOf("完了", "失敗", "要人手")
     private fun safeName(s: String): String {
         require(s.isNotBlank() && s != "." && s != ".." && !s.contains("..") && !s.contains('/') && !s.contains('\\') && !File(s).isAbsolute && !Regex("^[A-Za-z]:").containsMatchIn(s) && s.none { it in "<>:\"|?*" || it.code < 32 }) { "不正な名前: $s" }
