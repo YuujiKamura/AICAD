@@ -14,6 +14,24 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
+    if (args.isNotEmpty() && args[0] == "--sfc-layer-fix") {
+        if (args.size < 3) { System.err.println("usage: --sfc-layer-fix <in.sfc> <out.sfc> [--to-c] [--restore-hidden-from <original.sfc>]"); exitProcess(64) }
+        try {
+            val input = File(args[1]); val output = File(args[2])
+            require(input.isFile) { "入力ファイルがありません: ${args[1]}" }
+            require(!output.exists()) { "出力先が既にあります: ${args[2]}" }
+            val options = args.drop(3)
+            val toC = "--to-c" in options
+            val restoreAt = args.indexOf("--restore-hidden-from")
+            require(options.count { it == "--to-c" } <= 1 && (restoreAt < 0 || restoreAt == args.lastIndex - 1)) { "オプションの指定が不正です" }
+            require(options.all { it == "--to-c" || it == "--restore-hidden-from" || (restoreAt >= 0 && args.indexOf(it) == restoreAt + 1) }) { "不明なオプション" }
+            val original = if (restoreAt >= 0) args.getOrNull(restoreAt + 1)?.let { File(it).also { f -> require(f.isFile) { "原本がありません: $it" } }.readText(Charset.forName("MS932")) } else null
+            val fixed = com.jpaver.trianglelist.agent.SfcLayerFix.apply(input.readText(Charset.forName("MS932")), toC, original)
+            output.writeBytes(fixed.toByteArray(Charset.forName("MS932")))
+            println("wrote ${output.path}")
+            exitProcess(0)
+        } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
+    }
     if (args.isNotEmpty() && args[0].startsWith("--oracle-")) {
         try { val code = com.jpaver.trianglelist.agent.OracleMailbox.run(args.toList()); exitProcess(code) }
         catch (e: Exception) { System.err.println("失敗: ${e.message ?: e.javaClass.simpleName}"); exitProcess(2) }
@@ -387,4 +405,3 @@ fun thumbnailJpeg(sfc: File): ByteArray {
     img.createGraphics().also { g -> g.color = java.awt.Color.WHITE; g.fillRect(0, 0, 200, 200); panel.paint(g); g.dispose() }
     return java.io.ByteArrayOutputStream().also { ImageIO.write(img, "jpg", it) }.toByteArray()
 }
-
