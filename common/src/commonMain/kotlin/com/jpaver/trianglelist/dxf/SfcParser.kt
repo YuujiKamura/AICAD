@@ -86,53 +86,39 @@ class SfcParser {
             it.x != 0.0 || it.y != 0.0 || it.rot != 0.0 || it.sx != 1.0 || it.sy != 1.0
         }
 
-        fun transformPoint(px: Double, py: Double): Pair<Double, Double> {
-            activeLocate()?.let { loc ->
-                val rad = Math.toRadians(loc.rot)
-                val lx = px * loc.sx
-                val ly = py * loc.sy
-                return Pair(
-                    lx * kotlin.math.cos(rad) - ly * kotlin.math.sin(rad) + loc.x,
-                    lx * kotlin.math.sin(rad) + ly * kotlin.math.cos(rad) + loc.y
-                )
-            }
-            val sw = sheetWidth
-            val sh = sheetHeight
-            if (sw != null && sh != null) {
-                if (px in -10.0..(sw + 30.0) && py in -10.0..(sh + 30.0)) {
-                    return Pair(px, py)
-                }
-            }
-            val loc = locates[currentSfig]
-            if (loc != null && (loc.x != 0.0 || loc.y != 0.0 || loc.rot != 0.0)) {
-                val rad = Math.toRadians(loc.rot)
-                val cosT = kotlin.math.cos(rad)
-                val sinT = kotlin.math.sin(rad)
-                val lx = px * loc.sx
-                val ly = py * loc.sy
-                val tx = lx * cosT - ly * sinT + loc.x
-                val ty = lx * sinT + ly * cosT + loc.y
-                return Pair(tx, ty)
-            }
-            if (px < 0.0 && py < -100000.0) {
-                val vpLoc = locates["ビューポート1"] ?: locates.values.firstOrNull { it.x != 0.0 && it.y != 0.0 }
-                if (vpLoc != null) {
-                    val tx = px * vpLoc.sx + vpLoc.x
-                    val ty = py * vpLoc.sy + vpLoc.y
-                    return Pair(tx, ty)
-                }
-            }
-            val scale = if (drawingScaleDenominator != null && drawingScaleDenominator!! > 0f) {
-                1.0 / drawingScaleDenominator!!.toDouble()
-            } else {
-                0.002
-            }
-            if (px > 1000.0 || py > 1000.0 || px < -1000.0 || py < -1000.0) {
-                return Pair(px * scale, py * scale)
-            }
-            return Pair(px, py)
+        data class PointTransform(val x: Double, val y: Double, val appliedRotation: Double)
+
+        fun normalizeAngle(degrees: Double): Double {
+            val value = ((degrees % 360.0) + 360.0) % 360.0
+            return if (value == 0.0) 0.0 else value
+        }
+        fun addAppliedRotation(ownAngle: Double, transform: PointTransform) = normalizeAngle(ownAngle + transform.appliedRotation)
+        fun applyLocate(px: Double, py: Double, loc: SfigLocate): PointTransform {
+            val rad = Math.toRadians(loc.rot)
+            val lx = px * loc.sx
+            val ly = py * loc.sy
+            val cosT = kotlin.math.cos(rad)
+            val sinT = kotlin.math.sin(rad)
+            return PointTransform(lx * cosT - ly * sinT + loc.x, lx * sinT + ly * cosT + loc.y, loc.rot)
         }
 
+        fun transformPoint(px: Double, py: Double): PointTransform {
+            activeLocate()?.let { loc -> return applyLocate(px, py, loc) }
+            val sw = sheetWidth
+            val sh = sheetHeight
+            if (sw != null && sh != null && px in -10.0..(sw + 30.0) && py in -10.0..(sh + 30.0)) {
+                return PointTransform(px, py, 0.0)
+            }
+            val loc = locates[currentSfig]
+            if (loc != null && (loc.x != 0.0 || loc.y != 0.0 || loc.rot != 0.0)) return applyLocate(px, py, loc)
+            if (px < 0.0 && py < -100000.0) {
+                val vpLoc = locates["ビューポート1"] ?: locates.values.firstOrNull { it.x != 0.0 && it.y != 0.0 }
+                if (vpLoc != null) return PointTransform(px * vpLoc.sx + vpLoc.x, py * vpLoc.sy + vpLoc.y, 0.0)
+            }
+            val scale = if (drawingScaleDenominator != null && drawingScaleDenominator!! > 0f) 1.0 / drawingScaleDenominator!!.toDouble() else 0.002
+            if (px > 1000.0 || py > 1000.0 || px < -1000.0 || py < -1000.0) return PointTransform(px * scale, py * scale, 0.0)
+            return PointTransform(px, py, 0.0)
+        }
         fun transformDim(dim: Double, px: Double, py: Double): Double {
             activeLocate()?.let { return dim * it.sy }
             val sw = sheetWidth
@@ -239,11 +225,14 @@ class SfcParser {
                         val ccw = args[7] == "0" // 向きの印: 0=反時計回り 1=時計回り (CADWe'll の SXF 出力と tfv の突き合わせで確認 2026-11-03)
                         val a1 = args[8].toDoubleOrNull() ?: 0.0
                         val a2 = args[9].toDoubleOrNull() ?: 0.0
-                        val (cx, cy) = transformPoint(rawCx, rawCy)
+                        val centerTransform = transformPoint(rawCx, rawCy)
+                        val (cx, cy) = centerTransform
                         val r = transformDim(rawR, rawCx, rawCy)
                         if (sw != null && (!isPointInSheet(cx, cy) || r > 500.0)) return@forEach
                         // DxfArc は反時計回りの start→end。時計回りは始終を入れ替える
-                        arcs.add(DxfArc(cx, cy, r, if (ccw) a1 else a2, if (ccw) a2 else a1, color = sfcColorToAci(sfcColor), layer = layer))
+                        val start = addAppliedRotation(a1, centerTransform)
+                        val end = addAppliedRotation(a2, centerTransform)
+                        arcs.add(DxfArc(cx, cy, r, if (ccw) start else end, if (ccw) end else start, color = sfcColorToAci(sfcColor), layer = layer))
                     }
                 }
                 "polyline_feature" -> {
@@ -259,7 +248,7 @@ class SfcParser {
                         val count = minOf(xs.size, ys.size)
                         if (count > 0) {
                             val vertices = (0 until count).map {
-                                transformPoint(xs[it], ys[it])
+                                transformPoint(xs[it], ys[it]).let { point -> point.x to point.y }
                             }
                             if (sw != null && vertices.any { !isPointInSheet(it.first, it.second) }) return@forEach
                             val isClosed = count > 2 &&
@@ -285,11 +274,13 @@ class SfcParser {
                         val rawY = args[5].toDoubleOrNull() ?: 0.0
                         val rawHeight = args[6].toDoubleOrNull() ?: 1.0
                         val rawWidth = args[7].toDoubleOrNull() ?: 1.0
-                        val rotation = args[9].toDoubleOrNull() ?: 0.0
+                        val rawRotation = args[9].toDoubleOrNull() ?: 0.0
                         val alignTenkey = args[11].toIntOrNull() ?: 2
                         val dir = args[12].toIntOrNull() ?: 1
                         
-                        val (x, y) = transformPoint(rawX, rawY)
+                        val pointTransform = transformPoint(rawX, rawY)
+                        val (x, y) = pointTransform
+                        val rotation = addAppliedRotation(rawRotation, pointTransform)
                         val fixedRawHeight = if (dir == 2 && rawHeight > 500.0 && text.isNotEmpty()) {
                             rawHeight / text.length
                         } else if (rawHeight > 1000.0 && rawWidth in 100.0..500.0) {
@@ -318,10 +309,12 @@ class SfcParser {
                         val rawX = args[35].toDoubleOrNull() ?: 0.0
                         val rawY = args[36].toDoubleOrNull() ?: 0.0
                         val rawHeight = args[37].toDoubleOrNull() ?: 1.0
-                        val rotation = args[40].toDoubleOrNull() ?: 0.0
+                        val rawRotation = args[40].toDoubleOrNull() ?: 0.0
                         val alignTenkey = args[42].toIntOrNull() ?: 2
 
-                        val (x, y) = transformPoint(rawX, rawY)
+                        val pointTransform = transformPoint(rawX, rawY)
+                        val (x, y) = pointTransform
+                        val rotation = addAppliedRotation(rawRotation, pointTransform)
                         val height = transformDim(rawHeight, rawX, rawY)
                         val (alignH, alignV) = tenkeyToAlign(alignTenkey)
 
@@ -345,7 +338,7 @@ class SfcParser {
                             for (i in 0 until pointsCount) {
                                 val vx = args[7 + i * 2].toDoubleOrNull() ?: 0.0
                                 val vy = args[7 + i * 2 + 1].toDoubleOrNull() ?: 0.0
-                                vertices.add(transformPoint(vx, vy))
+                                transformPoint(vx, vy).let { point -> vertices.add(point.x to point.y) }
                             }
                         }
 
