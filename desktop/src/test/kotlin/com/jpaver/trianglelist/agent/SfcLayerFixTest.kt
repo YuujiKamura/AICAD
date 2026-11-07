@@ -39,6 +39,17 @@ class SfcLayerFixTest {
         assertEquals(names.size*2*2*3*2,cases)
     }
 
+    @Test fun restoreThenToCKeepsHiddenInOutputText() {
+        // A納図の保存後(表示)+ 原本(非表示)+ --to-c(統合あり)。出力の本文でも非表示のまま
+        for (nl in listOf("\n","\r\n")) {
+            val after=sample(listOf("D-BMK-SRVR","D-BGD","S-BGD"),listOf(1,1,1),nl)
+            val before=sample(listOf("D-BMK-SRVR","D-BGD","S-BGD"),listOf(0,1,1),nl)
+            val out=SfcLayerFix.apply(after,true,before).text
+            assertTrue(out.contains("layer_feature(\\'C-BMK-SRVR\\','0')"), out)
+            assertTrue(out.contains("layer_feature(\\'C-BGD\\','1')"))
+        }
+    }
+
     @Test fun restoresOnlyHiddenAndRejectsLayerCountMismatch() {
         val after=sample(listOf("D-STR","S-BGD"),listOf(1,1),"\r\n")
         val before=sample(listOf("D-STR","S-BGD"),listOf(0,1),"\r\n")

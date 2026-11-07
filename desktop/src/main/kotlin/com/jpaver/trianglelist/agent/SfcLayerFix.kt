@@ -62,7 +62,7 @@ object SfcLayerFix {
             }
         }
 
-        val transformed = if (toC) mergeAndRename(lines, originalLayers) else joinLines(lines)
+        val transformed = if (toC) mergeAndRename(lines, readLayers(lines)) else joinLines(lines)
         val countsBefore = countFeatures(text)
         val countsAfter = countFeatures(transformed)
         require(countsBefore == countsAfter) { "図形 feature 数が変わりました: before=$countsBefore after=$countsAfter" }
