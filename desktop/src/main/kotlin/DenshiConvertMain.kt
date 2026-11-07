@@ -18,17 +18,23 @@ fun main(args: Array<String>) {
         if (args.size < 3) { System.err.println("usage: --sfc-layer-fix <in.sfc> <out.sfc> [--to-c] [--restore-hidden-from <original.sfc>]"); exitProcess(64) }
         try {
             val input = File(args[1]); val output = File(args[2])
+            val recordFile = File(output.parentFile ?: File("."), output.name + ".変換記録.json")
             require(input.isFile) { "入力ファイルがありません: ${args[1]}" }
             require(!output.exists()) { "出力先が既にあります: ${args[2]}" }
+            require(!recordFile.exists()) { "変換記録が既にあります: ${recordFile.path}" }
             val options = args.drop(3)
             val toC = "--to-c" in options
             val restoreAt = args.indexOf("--restore-hidden-from")
             require(options.count { it == "--to-c" } <= 1 && (restoreAt < 0 || restoreAt == args.lastIndex - 1)) { "オプションの指定が不正です" }
             require(options.all { it == "--to-c" || it == "--restore-hidden-from" || (restoreAt >= 0 && args.indexOf(it) == restoreAt + 1) }) { "不明なオプション" }
-            val original = if (restoreAt >= 0) args.getOrNull(restoreAt + 1)?.let { File(it).also { f -> require(f.isFile) { "原本がありません: $it" } }.readText(Charset.forName("MS932")) } else null
-            val fixed = com.jpaver.trianglelist.agent.SfcLayerFix.apply(input.readText(Charset.forName("MS932")), toC, original)
-            output.writeBytes(fixed.toByteArray(Charset.forName("MS932")))
+            val originalFile = if (restoreAt >= 0) args.getOrNull(restoreAt + 1)?.let { File(it).also { f -> require(f.isFile) { "原本がありません: $it" } } } else null
+            val original = originalFile?.readText(Charset.forName("MS932"))
+            val result = com.jpaver.trianglelist.agent.SfcLayerFix.apply(input.readText(Charset.forName("MS932")), toC, original, input.name, output.name, originalFile?.name)
+            output.writeBytes(result.text.toByteArray(Charset.forName("MS932")))
+            val json = com.google.gson.GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(result.record)
+            recordFile.writeText(json + System.lineSeparator(), Charsets.UTF_8)
             println("wrote ${output.path}")
+            println("record ${recordFile.path}")
             exitProcess(0)
         } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
     }

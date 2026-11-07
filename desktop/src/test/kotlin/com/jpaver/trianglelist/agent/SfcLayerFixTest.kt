@@ -70,4 +70,32 @@ class SfcLayerFixTest {
         assertFails { SfcLayerFix.apply(source,toC=true) }
         val single=listOf(layer("D-X",1,1),"#900 = mystery_feature('1','x')").joinToString("\n",postfix="\n")
         assertTrue(SfcLayerFix.apply(single,toC=true).contains("mystery_feature('1'"))
-    }}
+    }
+
+    @Test fun recordCoversAllOptionCombinationsAndIsDeterministic() {
+        val gson=com.google.gson.GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create()
+        for(merge in listOf(false,true)) for(restore in listOf(false,true)) for(toC in listOf(false,true)) {
+            val layerNames=if(merge) listOf("D-X","S-X") else listOf("D-X","V-Y")
+            val input=sample(layerNames,listOf(1,1),"\r\n")
+            val original=sample(layerNames,listOf(0,1),"\r\n")
+            val args=if(restore) original else null
+            val first=SfcLayerFix.apply(input,toC,args,"before.SFC","after.SFC",if(restore) "source.SFC" else null)
+            val second=SfcLayerFix.apply(input,toC,args,"before.SFC","after.SFC",if(restore) "source.SFC" else null)
+            val record=first.record
+            val didMerge=merge && toC
+            assertEquals(gson.toJson(record),gson.toJson(second.record))
+            assertEquals(if(didMerge) 1 else 0,record.merges.size)
+            assertEquals(if(didMerge) listOf("S-X") else emptyList(),record.merges.firstOrNull()?.mergedOldNames ?: emptyList())
+            assertEquals(if(restore) listOf("D-X") else emptyList(),record.restoredHidden)
+            assertEquals(2,record.layers.size)
+            assertEquals("D-X",record.layers[0].oldName)
+            assertEquals(if(toC) "C-X" else "D-X",record.layers[0].newName)
+            assertEquals(if(didMerge) 1 else null,record.layers[1].mergedIntoNumber)
+            assertEquals(1,record.featureCounts.getValue("line_feature").before)
+            assertEquals(record.featureCounts.getValue("line_feature").before,record.featureCounts.getValue("line_feature").after)
+            assertEquals("before.SFC",record.input?.name); assertEquals("after.SFC",record.output?.name)
+            assertEquals(if(restore) "source.SFC" else null,record.original?.name)
+            assertEquals(64,record.input!!.sha256.length); assertEquals(64,record.output!!.sha256.length)
+        }
+    }
+}
