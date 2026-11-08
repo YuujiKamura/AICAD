@@ -129,6 +129,37 @@ fun main(args: Array<String>) {
         println("wrote ${out.path}: ${r.written} skipped=${r.skipped} fallbacks=${r.fallbacks}")
         exitProcess(0)
     }
+    if (args.isNotEmpty() && args[0] == "--compare") { // 原本と変換後を AICAD ビューワで描き 左=原本 中=変換後 右=差分(赤=原本だけ 青=変換後だけ)を 1 枚に: --compare <原本.sfc> <変換後.sfc> <out.png> [px/mm]
+        if (args.size !in 4..5) { System.err.println("usage: --compare <orig.sfc> <conv.sfc> <out.png> [px/mm]"); exitProcess(64) }
+        System.setProperty("java.awt.headless", "true")
+        val ppm = if (args.size == 5) args[4].toDouble() else 1.0
+        fun draw(path: String): BufferedImage {
+            val p = SfcParser().parse(File(path).readText(Charset.forName("MS932")))
+            val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheetRect(p)
+            val k = sheet?.let { (it[2] - it[0]) / 841.0 } ?: 1.0
+            val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0
+            val w = (841 * ppm).toInt(); val h = (594 * ppm).toInt()
+            val panel = AwtCadPanel(); panel.setBounds(0, 0, w, h); panel.showGuides = false
+            panel.setParseResult(p.copy(texts = p.texts.filter { it.text.isNotEmpty() }))
+            val scale = ppm / k
+            panel.setView(scale, -ox * scale, (oy + 594 * k) * scale)
+            return BufferedImage(w, h, BufferedImage.TYPE_INT_RGB).also { img -> img.createGraphics().also { g -> panel.paint(g); g.dispose() } }
+        }
+        val a = draw(args[1]); val b = draw(args[2])
+        val w = a.width; val h = a.height
+        val diff = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB)
+        var onlyA = 0; var onlyB = 0
+        fun dark(c: Int) = ((c shr 16 and 255) + (c shr 8 and 255) + (c and 255)) / 3 < 200
+        for (y in 0 until h) for (x in 0 until w) {
+            val da = dark(a.getRGB(x, y)); val db = dark(b.getRGB(x, y))
+            diff.setRGB(x, y, when { da && db -> 0x808080; da -> { onlyA++; 0xFF0000 }; db -> { onlyB++; 0x0000FF }; else -> 0xFFFFFF })
+        }
+        val out = BufferedImage(w * 3, h, BufferedImage.TYPE_INT_RGB)
+        out.createGraphics().also { g -> g.drawImage(a, 0, 0, null); g.drawImage(b, w, 0, null); g.drawImage(diff, w * 2, 0, null); g.dispose() }
+        ImageIO.write(out, "png", File(args[3]))
+        println("wrote ${args[3]} ${out.width}x${out.height} onlyOriginal=$onlyA onlyConverted=$onlyB")
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && args[0] == "--render") { // 紙の範囲を画像に(目視用): --render <in.tfv|dxf|sfc> <out.png> [x0 y0 x1 y1 (紙mm)] [px/mm]
         if (args.size != 3 && args.size !in 7..8) { System.err.println("usage: --render <in> <out.png> [x0 y0 x1 y1 mm] [px/mm]"); exitProcess(64) }
         System.setProperty("java.awt.headless", "true")
