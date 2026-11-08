@@ -405,32 +405,16 @@ object DxfToSfc {
             val range = ranges.getOrNull(index) ?: return raw
             return raw.substring(0, range.first) + value + raw.substring(range.last + 1)
         }
-        fun preservedBody(feature: com.jpaver.trianglelist.dxf.DxfSfcFeature, layerIdx: Map<String, Int>, outScale: Double, outOx: Double, outOy: Double): String {
+        fun preservedBody(feature: com.jpaver.trianglelist.dxf.DxfSfcFeature, layerIdx: Map<String, Int>): String {
             var args = feature.rawArguments
-            val values = com.jpaver.trianglelist.dxf.SfcFeatureArguments.values(args)
-            when (feature.featureType) {
-                "linear_dim_feature" -> {
-                    val updates = mutableMapOf<Int, String>()
-                    for ((xi, yi) in listOf(4 to 5, 6 to 7, 9 to 10, 11 to 12, 13 to 14, 16 to 17, 18 to 19, 20 to 21, 24 to 25, 29 to 30, 35 to 36)) {
-                        val x = values.getOrNull(xi)?.toDoubleOrNull() ?: continue
-                        val y = values.getOrNull(yi)?.toDoubleOrNull() ?: continue
-                        updates[xi] = (x * outScale + outOx).toString(); updates[yi] = (y * outScale + outOy).toString()
-                    }
-                    for (index in 37..39) values.getOrNull(index)?.toDoubleOrNull()?.let { updates[index] = (it * outScale).toString() }
-                    args = com.jpaver.trianglelist.dxf.SfcFeatureArguments.replace(args, updates)
-                }
-                "fill_area_style_hatching_feature" -> args = com.jpaver.trianglelist.dxf.SfcFeatureArguments.mapHatchPatterns(args) { color, lineType, lineWidth, x, y, spacing, angle ->
+            if (feature.featureType == "fill_area_style_hatching_feature") {
+                args = com.jpaver.trianglelist.dxf.SfcFeatureArguments.mapHatchPatterns(args) { color, lineType, lineWidth, x, y, spacing, angle ->
                     val layerColor = rawLayers[feature.sourceId]?.let { DenshiLayerMap.colourFor(it, color) } ?: if (color == 2) 2 else 8
-                    listOf(layerColor.toDouble(), lineType.toDouble(), DenshiLayerMap.deliveredWidth(lineWidth).toDouble(), x * outScale + outOx, y * outScale + outOy, spacing * outScale, angle)
-                }
-                "fill_area_style_tiles_feature" -> {
-                    val updates = mutableMapOf<Int, String>()
-                    values.getOrNull(3)?.toDoubleOrNull()?.let { updates[3] = (it * outScale + outOx).toString() }
-                    values.getOrNull(4)?.toDoubleOrNull()?.let { updates[4] = (it * outScale + outOy).toString() }
-                    values.getOrNull(5)?.toDoubleOrNull()?.let { updates[5] = (it * outScale).toString() }
-                    args = com.jpaver.trianglelist.dxf.SfcFeatureArguments.replace(args, updates)
+                    listOf(layerColor.toDouble(), lineType.toDouble(), DenshiLayerMap.deliveredWidth(lineWidth).toDouble(), x, y, spacing, angle)
                 }
             }
+            // Kept features and preserved features both store model coordinates. The emitted
+            // sfig_locate_feature applies the output scale and paper offset once to every type.
             val layer = rawLayers[feature.sourceId]
             if (layer != null) args = replaceTopLevelArgument(args, 0, "'${layerIdx.getValue(layer)}'")
             feature.color?.let { rawColor ->
@@ -444,7 +428,6 @@ object DxfToSfc {
             }
             return "${feature.featureType}($args)"
         }
-
         // ---- 4. 文字列化 ---------------------------------------------------------------------------
         val sb = StringBuilder()
         fun apnd(s: String) { sb.append(s).append("\r\n") }
@@ -484,7 +467,7 @@ object DxfToSfc {
         data class Emission(val sourceId: Int, val body: () -> String, val preferredId: Int)
         val emissions = mutableListOf<Emission>()
         for (item in kept) if (item.sourceId != null) emissions += Emission(item.sourceId!!, { item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)) }, item.sourceId!!)
-        for (feature in preserved) emissions += Emission(feature.sourceId, { preservedBody(feature, layerIdx, scale, ox, oy) }, feature.sourceId)
+        for (feature in preserved) emissions += Emission(feature.sourceId, { preservedBody(feature, layerIdx) }, feature.sourceId)
         emissions.sortedBy { it.sourceId }.forEach { ent(it.body(), it.preferredId) }
         for (item in kept) if (item.sourceId == null) ent(item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)))
         ent("sfig_org_feature(\\'ﾍﾞｰｽ\\','2')")
