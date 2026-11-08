@@ -319,6 +319,7 @@ object DxfToSfc {
 
         val preserved = src.preservedSfcFeatures
         val rawLayers = mutableMapOf<Int, String>()
+        val compositeMemberLayers = mutableMapOf<Int, String>()
         for (feature in preserved) {
             val sourceLayer = feature.layer
             if (sourceLayer != null) {
@@ -326,6 +327,13 @@ object DxfToSfc {
                 val layer = DenshiLayerMap.fold(std(sourceLayer), colour)
                 used += layer
                 rawLayers[feature.sourceId] = layer
+            }
+            for (member in feature.compositeMembers) {
+                val sourceLayer = member.layer ?: continue
+                val colour = member.color?.let(::aciToSxf) ?: 8
+                val layer = DenshiLayerMap.fold(std(sourceLayer), colour)
+                used += layer
+                compositeMemberLayers[member.sourceId] = layer
             }
         }
         if (items.isEmpty() && preserved.isEmpty()) {
@@ -387,7 +395,7 @@ object DxfToSfc {
         }
 
         // ---- 3. レイヤ表（使った物だけ。TTL・TTL-FRAM は枠が無くても先頭に確保しない） -----------
-        val usedByItems = kept.map { it.layer }.toSet() + rawLayers.values
+        val usedByItems = kept.map { it.layer }.toSet() + rawLayers.values + compositeMemberLayers.values
         val layers = used.filter { it in usedByItems }
         val layerIdx = layers.withIndex().associate { it.value to it.index + 1 }
 
@@ -431,7 +439,13 @@ object DxfToSfc {
         // ---- 4. 文字列化 ---------------------------------------------------------------------------
         val sb = StringBuilder()
         fun apnd(s: String) { sb.append(s).append("\r\n") }
-        val reservedIds = (kept.mapNotNull { it.sourceId } + preserved.map { it.sourceId }).toSet()
+        val compositeMembers = preserved.flatMap { it.compositeMembers }
+        val compositeMemberIds = compositeMembers.map { it.sourceId }.toSet()
+        require(compositeMemberIds.size == compositeMembers.size) { "composite curve member feature ID is reused" }
+        val emittedSourceIds = kept.mapNotNull { it.sourceId }.filterNot { it in compositeMemberIds } +
+            preserved.map { it.sourceId } + compositeMembers.map { it.sourceId }
+        require(emittedSourceIds.size == emittedSourceIds.toSet().size) { "SFC feature ID collides between retained entities and composite curves" }
+        val reservedIds = (kept.mapNotNull { it.sourceId } + preserved.map { it.sourceId } + compositeMemberIds).toSet()
         val emittedIds = mutableSetOf<Int>()
         var id = 10
         fun ent(body: String, preferredId: Int? = null) {
@@ -464,11 +478,23 @@ object DxfToSfc {
         for (wi in kept.map { it.width }.toSortedSet()) ent("width_feature('" + SXF_WIDTH_MM[wi - 1] + "')")
         ent("text_font_feature(\\'ＭＳ ゴシック\\')")
         // Preserve source IDs so SXF fill features continue to reference the corresponding curve definitions.
-        data class Emission(val sourceId: Int, val body: () -> String, val preferredId: Int)
+        data class Emission(val sourceId: Int, val body: () -> String, val preferredId: Int, val members: List<com.jpaver.trianglelist.dxf.DxfSfcFeatureMember> = emptyList())
         val emissions = mutableListOf<Emission>()
-        for (item in kept) if (item.sourceId != null) emissions += Emission(item.sourceId!!, { item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)) }, item.sourceId!!)
-        for (feature in preserved) emissions += Emission(feature.sourceId, { preservedBody(feature, layerIdx) }, feature.sourceId)
-        emissions.sortedBy { it.sourceId }.forEach { ent(it.body(), it.preferredId) }
+        for (item in kept) if (item.sourceId != null && item.sourceId !in compositeMemberIds) emissions += Emission(item.sourceId!!, { item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)) }, item.sourceId!!)
+        for (feature in preserved) emissions += Emission(feature.sourceId, { preservedBody(feature, layerIdx) }, feature.sourceId, feature.compositeMembers)
+        emissions.sortedBy { it.sourceId }.forEach { emission ->
+            for (member in emission.members) {
+                var memberArgs = member.rawArguments
+                val layer = compositeMemberLayers[member.sourceId]
+                if (layer != null) {
+                    memberArgs = replaceTopLevelArgument(memberArgs, 0, "'${layerIdx.getValue(layer)}'")
+                    val color = member.color?.let(::aciToSxf) ?: 8
+                    memberArgs = replaceTopLevelArgument(memberArgs, 1, "'${DenshiLayerMap.colourFor(layer, color)}'")
+                }
+                ent("${member.featureType}($memberArgs)", member.sourceId)
+            }
+            ent(emission.body(), emission.preferredId)
+        }
         for (item in kept) if (item.sourceId == null) ent(item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)))
         ent("sfig_org_feature(\\'ﾍﾞｰｽ\\','2')")
         ent("sfig_locate_feature('0',\\'ﾍﾞｰｽ\\','${fmt(ox)}','${fmt(oy)}','0.00000000000000','${"%.14f".format(Locale.ROOT, scale)}','${"%.14f".format(Locale.ROOT, scale)}')")

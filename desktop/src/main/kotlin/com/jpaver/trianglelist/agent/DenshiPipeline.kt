@@ -117,7 +117,12 @@ object DenshiPipeline {
             hatches = p.hatches.map { it.copy(layer = name(it.layer)) },
             pointMarkers = p.pointMarkers.map { it.copy(layer = name(it.layer)) },
             ellipses = p.ellipses.map { it.copy(layer = name(it.layer)) },
-            preservedSfcFeatures = p.preservedSfcFeatures.map { it.copy(layer = it.layer?.let(::name)) },
+            preservedSfcFeatures = p.preservedSfcFeatures.map { feature ->
+                feature.copy(
+                    layer = feature.layer?.let(::name),
+                    compositeMembers = feature.compositeMembers.map { it.copy(layer = it.layer?.let(::name)) }
+                )
+            },
         )
     }
 

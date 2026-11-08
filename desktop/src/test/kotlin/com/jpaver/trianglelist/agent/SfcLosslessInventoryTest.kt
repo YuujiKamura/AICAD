@@ -21,6 +21,35 @@ class SfcLosslessInventoryTest {
     }
 
     @Test
+    fun `複合曲線の構成要素は元 ID で複合曲線の直前に再出力される`() {
+        val source = """
+            ISO-10303-21;
+            DATA;
+            #10 = polyline_feature('1','8','1','9','2','(10,20)','(10,10)');
+            #20 = polyline_feature('1','8','1','9','2','(20,20)','(10,10)');
+            #30 = polyline_feature('1','8','1','9','2','(20,10)','(20,20)');
+            #40 = composite_curve_org_feature('8','1','9','0');
+            #50 = fill_area_style_hatching_feature('1','8',(2,1,1,15,15,2,0));
+            ENDSEC;
+            END-ISO-10303-21;
+        """.trimIndent()
+        val parsed = SfcParser().parse(source)
+        val composite = parsed.preservedSfcFeatures.single { it.featureType == "composite_curve_org_feature" }
+        assertEquals(listOf(10, 20, 30), composite.compositeMembers.map { it.sourceId })
+
+        val output = DxfToSfc.convert(parsed, "members", "members.sfc").sfc
+        val features = SfcConversionRecord.scan(output)
+        val ids = features.map { it.first }
+        assertEquals(ids.size, ids.toSet().size, "generated and retained SXF IDs must not collide")
+        val types = features.map { it.second }
+        val compositeIndexes = types.indices.filter { types[it] == "composite_curve_org_feature" }
+        assertEquals(1, compositeIndexes.size)
+        val index = compositeIndexes.single()
+        assertEquals(listOf("polyline_feature", "polyline_feature", "polyline_feature"), types.subList(index - 3, index))
+        assertEquals(listOf(10, 20, 30), features.subList(index - 3, index).map { it.first })
+    }
+
+    @Test
     fun `未知 feature は黙って捨てず名前と件数を返す`() {
         val raw = """
             ISO-10303-21;

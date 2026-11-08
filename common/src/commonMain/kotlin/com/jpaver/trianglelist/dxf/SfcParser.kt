@@ -171,6 +171,7 @@ class SfcParser {
         // SXF の複合図形は「要素群 → sfig_org_feature(名前)」の順で、sfig_org が直前の要素群を
         // 閉じる。各行の所属部分図 = その行より後ろで最初に現れる sfig_org の名前 (無ければ ROOT)。
         val allLines = sfcText.lines()
+        val compositeMembersById = collectCompositeMembers(allLines, commandRegex)
         val ownerOf = arrayOfNulls<String>(allLines.size)
         run {
             var next = "ROOT"
@@ -400,7 +401,8 @@ class SfcParser {
                         featureType = featureName,
                         rawArguments = preservedArguments,
                         layer = layer,
-                        color = featureColor
+                        color = featureColor,
+                        compositeMembers = if (featureName == "composite_curve_org_feature") compositeMembersById[sourceId] ?: emptyList() else emptyList()
                     )
                 }
                 "linear_dim_feature" -> {
@@ -518,6 +520,29 @@ class SfcParser {
             drawingScaleDenominator = drawingScaleDenominator,
             validationErrors = validationErrors
         )
+    }
+
+    private fun collectCompositeMembers(lines: List<String>, commandRegex: Regex): Map<Int, List<DxfSfcFeatureMember>> {
+        val result = mutableMapOf<Int, List<DxfSfcFeatureMember>>()
+        val members = mutableListOf<DxfSfcFeatureMember>()
+        val memberTypes = setOf("polyline_feature", "arc_feature", "ellipse_arc_feature", "spline_feature", "clothoid_feature")
+        for (line in lines) {
+            val trimmed = line.trim()
+            val match = commandRegex.find(trimmed) ?: continue
+            val type = match.groupValues[1]
+            val id = Regex("""#(\d+)\s*=""").find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
+            if (type in memberTypes && id != null) {
+                val args = parseArgs(match.groupValues[2])
+                members += DxfSfcFeatureMember(id, type, match.groupValues[2], args.getOrNull(0), args.getOrNull(1)?.toIntOrNull()?.let(::sfcColorToAci))
+            } else if (type == "composite_curve_org_feature" && id != null) {
+                result[id] = members.toList()
+                members.clear()
+            } else {
+                // A curve-member run cannot cross a compound-figure boundary or another feature.
+                members.clear()
+            }
+        }
+        return result
     }
 
     private data class SfigLocate(

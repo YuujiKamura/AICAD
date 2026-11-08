@@ -167,4 +167,13 @@ data class DxfSfcFeature(
     val rawArguments: String,
     val layer: String? = null,
     val color: Int? = null,
+    val compositeMembers: List<DxfSfcFeatureMember> = emptyList(),
+)
+
+data class DxfSfcFeatureMember(
+    val sourceId: Int,
+    val featureType: String,
+    val rawArguments: String,
+    val layer: String? = null,
+    val color: Int? = null,
 )
