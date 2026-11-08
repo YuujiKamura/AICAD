@@ -14,6 +14,50 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
+    if (args.contains("--in-place")) {
+        val positional = args.filterNot { it == "--in-place" }
+        if (positional.size != 2) { System.err.println("usage: <in.sfc> <out.sfc> --in-place"); exitProcess(64) }
+        try {
+            val input = File(positional[0]); val output = File(positional[1])
+            require(input.isFile && input.extension.equals("sfc", true)) { "入力 SFC がありません" }
+            require(input.canonicalFile != output.canonicalFile) { "入力と出力に同じファイルは指定できません" }
+            require(!output.exists()) { "出力先が既にあります: ${output.path}" }
+            val recordFile = File(output.parentFile ?: File("."), output.name + ".変換記録.json")
+            require(!recordFile.exists()) { "変換記録が既にあります: ${recordFile.path}" }
+            val charset = Charset.forName("MS932")
+            val result = com.jpaver.trianglelist.agent.SfcInPlacePatch.apply(String(input.readBytes(), charset))
+            val beforeFeatures = com.jpaver.trianglelist.agent.SfcConversionRecord.scan(String(input.readBytes(), charset)).groupingBy { it.second }.eachCount().toSortedMap()
+            val afterFeatures = com.jpaver.trianglelist.agent.SfcConversionRecord.scan(result.text).groupingBy { it.second }.eachCount().toSortedMap()
+            val record = mapOf("input" to input.name, "output" to output.name, "changes" to result.changes,
+                "changeCounts" to result.changes.groupingBy { it.kind }.eachCount(), "unchangedLines" to result.unchangedLines,
+                "unchangedSourceLines" to result.unchangedLines,
+                "featureCountsBefore" to beforeFeatures, "featureCountsAfter" to afterFeatures, "unsupported" to result.unsupported,
+                "standards" to listOf(
+                    mapOf("name" to "国土交通省 CAD製図基準", "edition" to "令和7年12月", "url" to "https://www.cals-ed.go.jp/cri_point/"),
+                    mapOf("name" to "熊本市電子納品運用ガイドライン（土木編）", "edition" to "令和7年4月", "url" to "https://www.city.kumamoto.jp/kiji0032788/3_2788_444688_up_gxn101rp.pdf")
+                ))
+            val recordText = com.google.gson.GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(record) + System.lineSeparator()
+            val stagedOutput = File(output.parentFile ?: File("."), output.name + ".tmp")
+            val stagedRecord = File(recordFile.parentFile ?: File("."), recordFile.name + ".tmp")
+            stagedOutput.writeBytes(result.text.toByteArray(charset))
+            stagedRecord.writeText(recordText, Charsets.UTF_8)
+            require(stagedOutput.renameTo(output)) { "出力を確定できません: ${output.path}" }
+            if (!stagedRecord.renameTo(recordFile)) {
+                output.delete()
+                throw IllegalStateException("変換記録を確定できません: ${recordFile.path}")
+            }
+            println("wrote ${output.absolutePath}")
+            println("record ${recordFile.absolutePath}")
+            println("change_kind\tcount")
+            result.changes.groupingBy { it.kind }.eachCount().toSortedMap().forEach { (kind, count) -> println("$kind\t$count") }
+            println("unchanged_source_lines\t${result.unchangedLines}")
+            if (result.unsupported.isNotEmpty()) {
+                println("unfixable_findings\tcount")
+                result.unsupported.forEach { (kind, count) -> println("$kind\t$count") }
+            }
+            exitProcess(0)
+        } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
+    }
     if (args.isNotEmpty() && args[0] == "--sfc-layer-fix") {
         if (args.size < 3) { System.err.println("usage: --sfc-layer-fix <in.sfc> <out.sfc> [--to-c] [--restore-hidden-from <original.sfc>]"); exitProcess(64) }
         try {
