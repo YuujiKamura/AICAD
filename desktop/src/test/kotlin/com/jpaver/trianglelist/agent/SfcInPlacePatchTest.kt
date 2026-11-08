@@ -14,16 +14,16 @@ class SfcInPlacePatchTest {
 """
         val result = SfcInPlacePatch.apply(source)
         val layerRows = result.text.lineSequence().filter { "layer_feature" in it }.map { SfcFeatureArguments.values(it.substringAfter('(').substringBeforeLast(')')) }.toList()
-        assertEquals(listOf("C-DOC"), layerRows.map { it[0] })
-        assertEquals(listOf("0"), layerRows.map { it[1] })
+        // 元レイヤ 1 つ(非表示)から色別に 2 つ(赤=C-STR / 他=C-BGD)。名前は元レイヤごとの接尾辞で一意、非表示は非表示のまま。
+        assertEquals(setOf("C-STR-L001", "C-BGD-L001"), layerRows.map { it[0] }.toSet())
+        assertEquals(listOf("0", "0"), layerRows.map { it[1] })
         val entities = result.text.lineSequence().filter { "line_feature" in it || "circle_feature" in it }
         for (line in entities) {
             val a = SfcFeatureArguments.values(line.substringAfter('(').substringBeforeLast(')'))
-            val expected = if (a[0] == "1") "C-DOC" else if (a[1] == "2") "C-STR" else "C-BGD"
+            val expected = if (a[1] == "2") "C-STR-L001" else "C-BGD-L001"
             assertEquals(expected, layerRows[a[0].toInt() - 1][0])
         }
         assertTrue(result.changes.any { it.kind == "layer_table_rewrite" })
-        assertEquals(1, result.unsupported["hidden_layer_routed_C-DOC"])
     }
 
     @Test
@@ -139,7 +139,8 @@ class SfcInPlacePatchTest {
             if (type != "text_string_feature") assertEquals(DenshiLayerMap.deliveredWidth(width).toString(), effectiveWidth, "width case $i")
             val layerNo = a[0].toInt()
             val outputLayer = result.text.lineSequence().filter { "layer_feature" in it }.map { SfcFeatureArguments.values(it.substringAfter('(').substringBeforeLast(')')) }.toList()[layerNo - 1]
-            assertEquals(if (visible == "0") "C-DOC" else if (color == 2) "C-STR" else "C-BGD", outputLayer[0], "layer fold case $i")
+            // 元レイヤの区分を残す: 標準名(赤=C-STR/他=C-BGD) + 元レイヤ番号の接尾辞。非表示は非表示のまま(名前は重複しない)
+            assertEquals((if (color == 2) "C-STR" else "C-BGD") + "-L001", outputLayer[0], "layer fold case $i")
             assertEquals(visible, outputLayer[1], "layer visibility case $i")
             if (type == "text_string_feature") {
                 val text = SfcFeatureArguments.values(outputFeature.substringAfter('(').substringBeforeLast(')'))

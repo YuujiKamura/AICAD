@@ -22,6 +22,13 @@ object SfcInPlacePatch {
     private val layered = colorArg.keys + setOf("fill_area_style_hatching_feature", "externally_defined_hatch_feature")
     private val widthTable = listOf(0.13, 0.18, 0.25, 0.35, 0.50, 0.70, 1.0, 1.4, 2.0)
 
+    // 診断用: -Dip.skip=colour,width,text,layer で種類ごとに無効化(CADWe'll 実表示での切り分け)。既定は全部有効。
+    private val skip: Set<String> = System.getProperty("ip.skip", "").split(',').filter { it.isNotBlank() }.toSet()
+
+    /** SXF の実数は固定小数(6 桁)で書く。Double.toString の `6440.000000000001` や `1.0E-5` は CADWe'll が正しく読まず、
+     *  文字が帯になった (2026-11-08 実表示: 幅だけを toString の値に変えた版で再現、高さだけの版は正常)。 */
+    private fun num(v: Double): String = String.format(java.util.Locale.ROOT, "%.6f", v)
+
     fun apply(source: String): Result {
         val lines = source.split(Regex("(?<=\\n)" )).toMutableList()
         val parsed = lines.map { line -> linePattern.matchEntire(line)?.let { Feature(it.groupValues[1], it.groupValues[2], it.groupValues[4], it.groupValues[5]) } }
@@ -69,36 +76,49 @@ object SfcInPlacePatch {
         layerNames.forEachIndexed { i, old ->
             val standard = DenshiLayerMap.standardLayer(old)
             if (standard == null) unsupported["layer_name:$old"] = (unsupported["layer_name:$old"] ?: 0) + 1
-            val std = standard ?: old
+            // 対応表に無い名前は C-DOC 扱いにして色で C-BGD/C-STR へ振り分ける。名前は unsupported に残して報告する。
+            val std = standard ?: "C-DOC"
             val colors = usedColors[i].orEmpty().ifEmpty { setOf<Int?>(null) }
+            val visibilityValue = visibility[i]
             for (color in colors) {
-                val visibilityValue = visibility[i]
-                // 非表示レイヤの内容は消さず、表示レイヤが使わない基準名 C-DOC(非表示)に集める。
-                // 同じ名前に表示と非表示を混ぜると CADWe'll が名前で統合して全部が消える (2026-11-08 実表示で確認)。
-                val destination = if (visibilityValue != "1") "C-DOC"
-                    else DenshiLayerMap.fold(std, if (color == 2) 2 else 8)
-                // Visibility remains part of the key so a hidden source layer never exposes its entities.
+                val base = DenshiLayerMap.fold(std, if (color == 2) 2 else 8)
+                // 原本のレイヤの区分を残す: 標準名 + 元レイヤごとの一意な接尾辞(基準の「任意 4 文字」)。
+                // 同名レイヤを複数置く/別の元レイヤを同名に統合すると CADWe'll の表示が壊れる
+                // (同名は図面全体が消え、5 本に統合した版は一部の線が消えた。17 本を別名で残した版は原本と同じに表示された。2026-11-08)。
+                // 枠の C-TTL / C-TTL-FRAM は名前そのまま(元も 1 レイヤずつ)。
+                val destination = if (base == "C-TTL" || base == "C-TTL-FRAM") base else "$base-L%03d".format(i + 1)
                 val key = Layer(destination, visibilityValue)
                 var ix = layers.indexOf(key)
                 if (ix < 0) { layers.add(key); ix = layers.lastIndex }
                 layerRefs[i to color] = ix + 1
             }
         }
-        layers.count { it.name == "C-DOC" }.takeIf { it > 0 }?.let { unsupported["hidden_layer_routed_C-DOC"] = it }
         layers.groupBy { it.name }.forEach { (name, variants) ->
             if (variants.map { it.visible }.distinct().size > 1) unsupported["duplicate_layer_visibility:$name"] = variants.size
         }
-        val locateScaleCandidates = mutableMapOf<String, MutableSet<Double>>()
-        parsed.forEach { f -> if (f?.name == "sfig_locate_feature") {
+        // 部品の実効縮尺 = 配置の縮尺 × (その配置を含む部品の実効縮尺)。部品は入れ子で、内側の配置の縮尺は 1.0 でも
+        // 外側が 0.002/0.01 などになる。内側の縮尺だけで紙の上の文字高を求めると 350→20 のように桁違いに直してしまい、
+        // 注記が太い帯になる (2026-11-08 CADWe'll 実表示で確認)。ROOT(図面シート直下)は紙の mm なので 1.0。
+        data class Placement(val sx: Double, val container: String)
+        val placements = mutableMapOf<String, MutableList<Placement>>()
+        parsed.forEachIndexed { i, f -> if (f?.name == "sfig_locate_feature") {
             val a = SfcFeatureArguments.values(f.args); val name = a.getOrNull(1); val sx = a.getOrNull(5)?.toDoubleOrNull()
-            if (name != null && sx != null && sx > 0.0) locateScaleCandidates.getOrPut(name) { mutableSetOf() } += sx
+            if (name != null && sx != null && sx > 0.0) placements.getOrPut(name) { mutableListOf() } += Placement(sx, ownerByLine[i])
         } }
-        val locateScale = locateScaleCandidates.mapNotNull { (name, scales) ->
-            if (scales.size == 1) name to scales.single() else {
-                unsupported["ambiguous_part_scale:$name"] = scales.size
-                null
+        val effMemo = mutableMapOf<String, Double?>()
+        fun effectiveScale(name: String, visiting: Set<String> = emptySet()): Double? {
+            if (name == "ROOT") return 1.0
+            if (effMemo.containsKey(name)) return effMemo[name]
+            if (name in visiting) return null
+            val ps = placements[name] ?: return null
+            val values = ps.map { p -> effectiveScale(p.container, visiting + name)?.let { p.sx * it } }
+            val result = if (values.any { it == null }) null else {
+                val distinct = values.map { Math.round(it!! * 1e9) }.toSet()
+                if (distinct.size == 1) values.first() else { unsupported["ambiguous_part_scale:$name"] = distinct.size; null }
             }
-        }.toMap()
+            effMemo[name] = result
+            return result
+        }
         parsed.forEachIndexed { idx, f ->
             if (f == null) return@forEachIndexed
             var updated = f.args
@@ -109,26 +129,26 @@ object SfcInPlacePatch {
             if (oldLayer != null && oldLayer in layerNames.indices) {
                 val colour = effectiveColor(f.name, args)
                 val index = layerRefs[oldLayer to colour] ?: layerRefs[oldLayer to null]
-                if (index != null) updates[0] = index.toString()
+                if (index != null) { if ("layer" !in skip) updates[0] = index.toString() }
                 else unsupported["layer_reference:${f.name}"] = (unsupported["layer_reference:${f.name}"] ?: 0) + 1
             }
-            colorArg[f.name]?.let { ci -> args.getOrNull(ci)?.toIntOrNull()?.let { old ->
+            if ("colour" !in skip) colorArg[f.name]?.let { ci -> args.getOrNull(ci)?.toIntOrNull()?.let { old ->
                 val next = if (old == 2) 2 else 8
                 if (next != old) updates[ci] = next.toString()
             } }
-            if (f.name == "fill_area_style_hatching_feature") {
+            if ("colour" !in skip && f.name == "fill_area_style_hatching_feature") {
                 updated = SfcFeatureArguments.mapHatchPatterns(updated) { c, lt, w, x, y, spacing, angle -> listOf((if (c == 2) 2 else 8).toDouble(), lt.toDouble(), DenshiLayerMap.deliveredWidth(w).toDouble(), x, y, spacing, angle) }
             }
-            if (f.name in widthArg) args.getOrNull(3)?.toIntOrNull()?.let { old ->
+            if ("width" !in skip && f.name in widthArg) args.getOrNull(3)?.toIntOrNull()?.let { old ->
                 val next = DenshiLayerMap.deliveredWidth(old.coerceAtLeast(1)); if (next != old) updates[3] = next.toString()
             }
             // width_feature(線幅の表)は書き換えない。値を重複させる書き換えで、ハッチ・寸法線・複合曲線の描画が全部消えた
             // (2026-11-08 CADWe'll 実表示。要素の線幅引数だけを変えた版は原本と同じに表示された)。
-            if (f.name == "text_string_feature") {
+            if ("text" !in skip && f.name == "text_string_feature") {
                 // text_string の幅は文字列全体の幅。文字数が変わる置き換え(① → (1))は表示幅の比で幅も変える。
                 // 変えないと 3 文字が 1 文字分の幅に詰まって潰れる (2026-11-08 CADWe'll 実表示で確認)。
                 var widthFactor = 1.0
-                args.getOrNull(3)?.let { text ->
+                if ("textchar" !in skip) args.getOrNull(3)?.let { text ->
                     val normalized = normalizeSxfText(text)
                     if (normalized != text) {
                         updates[3] = normalized
@@ -136,30 +156,33 @@ object SfcInPlacePatch {
                         if (before > 0.0 && after > 0.0) widthFactor = after / before
                     }
                 }
-                if (widthFactor != 1.0) args.getOrNull(7)?.toDoubleOrNull()?.let { updates[7] = (it * widthFactor).toString() }
-                val scale = locateScale[currentPart]
+                if (widthFactor != 1.0) args.getOrNull(7)?.toDoubleOrNull()?.let { updates[7] = num(it * widthFactor) }
+                val scale = effectiveScale(currentPart)
                 val height = args.getOrNull(6)?.toDoubleOrNull()
-                if (scale != null && height != null && scale > 0.0 && height > 0.0) {
+                if ("textsize" !in skip && scale != null && height != null && scale > 0.0 && height > 0.0) {
                     val paper = height * scale
                     val standard = DrawingNormalize.standardHeight(paper)
                     val ratio = standard / paper
                     if (abs(standard - paper) > 1e-7) {
-                        updates[6] = (height * ratio).toString()
-                        args.getOrNull(7)?.toDoubleOrNull()?.let { updates[7] = (it * widthFactor * ratio).toString() }
+                        // 幅は高さの比では変えない: 幅も縮めた版は CADWe'll で文字が帯になり、高さだけを変えた版は正常だった (2026-11-08 実表示)。
+                        updates[6] = num(height * ratio)
+                        args.getOrNull(7)?.toDoubleOrNull()?.let { updates[7] = num(it * widthFactor) }
                     }
                 } else unsupported[if (scale == null) "text_height_scale_unresolved" else "text_height_invalid"] = (unsupported[if (scale == null) "text_height_scale_unresolved" else "text_height_invalid"] ?: 0) + 1
             }
-            if (f.name == "linear_dim_feature") {
+            if ("text" !in skip && f.name == "linear_dim_feature") {
                 args.getOrNull(34)?.let { text -> normalizeSxfText(text).takeIf { it != text }?.let { updates[34] = it } }
-                val scale = locateScale[currentPart]
-                val height = args.getOrNull(37)?.toDoubleOrNull()
+                val scale = effectiveScale(currentPart)
+                // 寸法値の文字が空(引数 34 が '')の寸法は、文字高の欄がダミー値(1.0)。高さを直すと 900 倍になる。
+                val hasDimText = args.getOrNull(34)?.replace("\\'", "")?.isNotBlank() == true
+                val height = if (hasDimText) args.getOrNull(37)?.toDoubleOrNull() else null
                 if (scale != null && height != null && height > 0) {
                     val paperHeight = height * scale
                     val standard = DrawingNormalize.standardHeight(paperHeight)
                     val ratio = standard / paperHeight
                     if (abs(standard - paperHeight) > 1e-7) {
-                        updates[37] = (height * ratio).toString()
-                        args.getOrNull(38)?.toDoubleOrNull()?.let { updates[38] = (it * ratio).toString() }
+                        updates[37] = num(height * ratio)
+                        args.getOrNull(38)?.toDoubleOrNull()?.let { updates[38] = num(it * ratio) }
                     }
                 } else if (height != null) {
                     unsupported["dimension_text_height_scale_unresolved"] = (unsupported["dimension_text_height_scale_unresolved"] ?: 0) + 1
@@ -202,7 +225,7 @@ object SfcInPlacePatch {
                 lines[idx] = after
             }
         }
-        if (layerFeatures.isNotEmpty()) {
+        if ("layer" !in skip && layerFeatures.isNotEmpty()) {
             // 原本は layer_feature 1 行ごとに /*SXF … SXF*/ の 1 ブロック。1 ブロックに複数行を詰める/空ブロックを残すと
             // CADWe'll が読めず図形が全部消える (2026-11-08 実表示で確認)。原本の枠(スロット)を順に使い、余った枠はブロックごと消す。
             val allIds = Regex("#(\\d+)\\s*=").findAll(source).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()

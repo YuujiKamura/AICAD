@@ -43,4 +43,42 @@ class SfcInPlaceRegressionTest {
         val a = args(SfcInPlacePatch.apply(source).text)
         assertEquals(7500.0, a[7].toDouble(), 1e-6)
     }
+
+    @Test
+    fun `入れ子の部品は縮尺を掛け合わせて紙の文字高を求める 内側が 1_0 でも外側の縮尺を掛ける`() {
+        // 文字 350 は child(1.0) → parent(0.01) → 紙 3.5mm = 基準系列の値なので変えない。内側の 1.0 だけで見ると 350mm と誤り 20 に直して帯になった
+        val source = listOf(
+            "#1 = text_string_feature('1','8','1','abc','0','0','350.000000','525.000000','0','0','0','1','1');",
+            "#2 = sfig_org_feature('child','1');",
+            "#3 = sfig_locate_feature('0','child','0','0','0','1.0','1.0');",
+            "#4 = sfig_org_feature('parent','1');",
+            "#5 = sfig_locate_feature('0','parent','0','0','0','0.01','0.01');",
+        ).joinToString(eol) + eol
+        val result = SfcInPlacePatch.apply(source)
+        assertTrue(result.changes.none { it.kind == "text_height" }, result.changes.toString())
+        assertEquals(setOf<String>(), result.unsupported.keys.filter { it.startsWith("text_height") }.toSet())
+    }
+
+    @Test
+    fun `高さを直しても幅は高さの比で変えない`() {
+        // 幅も縮めた版は CADWe'll で文字が帯になり、高さだけを変えた版は正常だった
+        val source = listOf(
+            "#1 = text_string_feature('1','8','1','abc','0','0','391.500000','7203.600000','0','0','0','1','1');",
+            "#2 = sfig_org_feature('root','1');",
+            "#3 = sfig_locate_feature('0','root','0','0','0','0.01','0.01');",
+        ).joinToString(eol) + eol
+        val a = args(SfcInPlacePatch.apply(source).text.lineSequence().first())
+        assertEquals(350.0, a[6].toDouble(), 1e-6)
+        assertEquals(7203.6, a[7].toDouble(), 1e-6)
+    }
+
+    @Test
+    fun `寸法値が空の寸法は文字高の欄がダミーなので触らない`() {
+        val a = MutableList(44) { "'1.000000'" }
+        a[0] = "'1'"; a[1] = "'8'"; a[34] = "\\'\\'"
+        val source = "#1 = linear_dim_feature(" + a.joinToString(",") + ");" + eol +
+            "#2 = sfig_locate_feature('0','root','0','0','0','0.002','0.002');" + eol
+        val result = SfcInPlacePatch.apply(source)
+        assertTrue(result.changes.none { it.kind == "text_height" }, result.changes.toString())
+    }
 }
