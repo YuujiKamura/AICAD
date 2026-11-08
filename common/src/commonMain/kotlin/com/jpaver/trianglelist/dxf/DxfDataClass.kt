@@ -24,7 +24,11 @@ data class DxfParseResult(
      * 数値 = 等幅 CAD 文字として 全角 1 字を「文字高 × この値」、半角をその半分で送る
      * (CADWe'll .tfv は 1.0607 ── 画面実測、TfvDecoder が設定)。
      */
-    val monospaceAdvance: Double? = null
+    val monospaceAdvance: Double? = null,
+    val pointMarkers: List<DxfPointMarker> = emptyList(),
+    val ellipses: List<DxfEllipse> = emptyList(),
+    val preservedSfcFeatures: List<DxfSfcFeature> = emptyList(),
+    val unsupportedSfcFeatureCounts: Map<String, Int> = emptyMap()
 )
 
 /**
@@ -40,7 +44,8 @@ data class DxfLine(
     /** SXF の線種番号(1=実線 2=破線 7=点線 8=一点鎖線 ...)。tfv 等から読む時に付く */
     val lineType: Int = 1,
     /** SXF の線幅番号(1..9 = 0.13 0.18 0.25 0.35 0.5 0.7 1.0 1.4 2.0mm)。0 = 指定なし(レイヤの既定に従う) */
-    val lineWidth: Int = 0
+    val lineWidth: Int = 0,
+    val sourceId: Int? = null
 )
 
 /**
@@ -53,7 +58,8 @@ data class DxfCircle(
     val color: Int = 7,
     val layer: String = "0",
     val lineType: Int = 1,
-    val lineWidth: Int = 0
+    val lineWidth: Int = 0,
+    val sourceId: Int? = null
 )
 
 /**
@@ -70,7 +76,8 @@ data class DxfArc(
     val color: Int = 7,
     val layer: String = "0",
     val lineType: Int = 1,
-    val lineWidth: Int = 0
+    val lineWidth: Int = 0,
+    val sourceId: Int? = null
 )
 
 /**
@@ -82,7 +89,8 @@ data class DxfLwPolyline(
     val color: Int = 7,
     val layer: String = "0",
     val lineType: Int = 1,
-    val lineWidth: Int = 0
+    val lineWidth: Int = 0,
+    val sourceId: Int? = null
 )
 
 /**
@@ -97,7 +105,8 @@ data class DxfText(
     val color: Int = 7,
     val alignH: Int = 0, // 水平アライメント（0=左、1=中央、2=右）
     val alignV: Int = 0, // 垂直アライメント（0=ベースライン、1=下、2=中央、3=上）
-    val layer: String = "0"
+    val layer: String = "0",
+    val sourceId: Int? = null
 )
 
 /**
@@ -122,4 +131,40 @@ data class DxfHatch(
     val color: Int = 7,
     val layer: String = "0",
     val trueColor: Int? = null
+)
+
+
+/** SXF point_marker_feature. Marker size is in paper units and ignores sfig scale. */
+data class DxfPointMarker(
+    val x: Double,
+    val y: Double,
+    val markerCode: Int,
+    val rotation: Double,
+    val scale: Double,
+    val color: Int = 7,
+    val layer: String = "0",
+    val sourceId: Int? = null,
+)
+
+/** SXF ellipse_feature, represented without tessellation. */
+data class DxfEllipse(
+    val centerX: Double,
+    val centerY: Double,
+    val radiusX: Double,
+    val radiusY: Double,
+    val rotation: Double,
+    val color: Int = 7,
+    val layer: String = "0",
+    val lineType: Int = 1,
+    val lineWidth: Int = 0,
+    val sourceId: Int? = null,
+)
+
+/** SXF feature retained as source arguments for relationships the DXF model cannot express. */
+data class DxfSfcFeature(
+    val sourceId: Int,
+    val featureType: String,
+    val rawArguments: String,
+    val layer: String? = null,
+    val color: Int? = null,
 )

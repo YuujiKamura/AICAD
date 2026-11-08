@@ -72,6 +72,30 @@ object DenshiPipeline {
             lwPolylines = p.lwPolylines.map { it.copy(vertices = v(it.vertices)) },
             texts = p.texts.map { it.copy(x = it.x * d, y = it.y * d, height = it.height * d) },
             hatches = p.hatches.map { it.copy(vertices = v(it.vertices)) },
+            pointMarkers = p.pointMarkers.map { it.copy(x = it.x * d, y = it.y * d) },
+            ellipses = p.ellipses.map { it.copy(centerX = it.centerX * d, centerY = it.centerY * d, radiusX = it.radiusX * d, radiusY = it.radiusY * d) },
+            preservedSfcFeatures = p.preservedSfcFeatures.map { feature ->
+                val values = com.jpaver.trianglelist.dxf.SfcFeatureArguments.values(feature.rawArguments)
+                val updates = mutableMapOf<Int, String>()
+                if (feature.featureType == "linear_dim_feature") {
+                    for (index in listOf(4, 5, 6, 7, 9, 10, 11, 12, 13, 14, 16, 17, 18, 19, 20, 21, 24, 25, 29, 30, 35, 36, 37, 38, 39)) {
+                        values.getOrNull(index)?.toDoubleOrNull()?.let { updates[index] = (it * d).toString() }
+                    }
+                }
+                var raw = com.jpaver.trianglelist.dxf.SfcFeatureArguments.replace(feature.rawArguments, updates)
+                when (feature.featureType) {
+                    "fill_area_style_hatching_feature" -> raw = com.jpaver.trianglelist.dxf.SfcFeatureArguments.mapHatchPatterns(raw) { color, lineType, lineWidth, x, y, spacing, angle ->
+                        listOf(color.toDouble(), lineType.toDouble(), lineWidth.toDouble(), x * d, y * d, spacing * d, angle)
+                    }
+                    "fill_area_style_tiles_feature" -> {
+                        val tileValues = com.jpaver.trianglelist.dxf.SfcFeatureArguments.values(raw)
+                        val tileUpdates = mutableMapOf<Int, String>()
+                        for (index in listOf(3, 4, 5)) tileValues.getOrNull(index)?.toDoubleOrNull()?.let { tileUpdates[index] = (it * d).toString() }
+                        raw = com.jpaver.trianglelist.dxf.SfcFeatureArguments.replace(raw, tileUpdates)
+                    }
+                }
+                feature.copy(rawArguments = raw)
+            },
         )
     }
 
@@ -91,6 +115,9 @@ object DenshiPipeline {
             lwPolylines = p.lwPolylines.map { it.copy(layer = name(it.layer)) },
             texts = p.texts.map { it.copy(layer = name(it.layer)) },
             hatches = p.hatches.map { it.copy(layer = name(it.layer)) },
+            pointMarkers = p.pointMarkers.map { it.copy(layer = name(it.layer)) },
+            ellipses = p.ellipses.map { it.copy(layer = name(it.layer)) },
+            preservedSfcFeatures = p.preservedSfcFeatures.map { it.copy(layer = it.layer?.let(::name)) },
         )
     }
 
@@ -106,6 +133,9 @@ object DenshiPipeline {
         if (!output.name.lowercase().endsWith(".sfc")) return Outcome(false, listOf("output must be .sfc: $outPath"))
         val loaded = loadWithNotes(input) ?: return Outcome(false, listOf("unsupported input (tfv/dxf/sfc only): ${input.extension}"))
         var parsed = loaded.parse
+        if (parsed.unsupportedSfcFeatureCounts.isNotEmpty()) {
+            return Outcome(false, parsed.unsupportedSfcFeatureCounts.map { (feature, count) -> "unsupported feature: $feature ×$count" })
+        }
         val notes = mutableListOf<String>()
         notes += loaded.notes
         if (fixFrame) {

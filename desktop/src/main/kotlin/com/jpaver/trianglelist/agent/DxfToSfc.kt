@@ -232,7 +232,8 @@ object DxfToSfc {
         // 描画は「紙座標への写像 (s, ox, oy) とレイヤ番号表」が決まってから文字列化する
         class Item(
             var layer: String, val x0: Double, val y0: Double, val x1: Double, val y1: Double, val kind: Int,
-            val colour: Int, val lineType: Int, widthOverride: Int, val build: (idx: Int, wi: Int) -> String,
+            val colour: Int, val lineType: Int, widthOverride: Int, val sourceId: Int? = null,
+            val build: (idx: Int, wi: Int) -> String,
         ) {
             /** 図形自身の線幅があればそれ、無ければレイヤごとの既定 */
             // 表題欄・輪郭(C-TTL)は 1.4mm 固定: A納図の図面チェックが C0PL004Z の C-TTL の線を全部 1.4mm に直した(2026-11-04)
@@ -243,14 +244,14 @@ object DxfToSfc {
         for (l in src.lines) {
             val col = aciToSxf(l.color); val lt = sxfLineType(l.lineType)
             val layer = DenshiLayerMap.fold(std(l.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
-            items += Item(layer, min(l.x1, l.x2), min(l.y1, l.y2), max(l.x1, l.x2), max(l.y1, l.y2), 1, col, lt, l.lineWidth) { idx, wi ->
+            items += Item(layer, min(l.x1, l.x2), min(l.y1, l.y2), max(l.x1, l.x2), max(l.y1, l.y2), 1, col, lt, l.lineWidth, sourceId = l.sourceId) { idx, wi ->
                 "line_feature('$idx','$dc','$lt','$wi','${fmt(l.x1)}','${fmt(l.y1)}','${fmt(l.x2)}','${fmt(l.y2)}')"
             }
         }
         for (c in src.circles) {
             val col = aciToSxf(c.color); val lt = sxfLineType(c.lineType)
             val layer = DenshiLayerMap.fold(std(c.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
-            items += Item(layer, c.centerX - c.radius, c.centerY - c.radius, c.centerX + c.radius, c.centerY + c.radius, 0, col, lt, c.lineWidth) { idx, wi ->
+            items += Item(layer, c.centerX - c.radius, c.centerY - c.radius, c.centerX + c.radius, c.centerY + c.radius, 0, col, lt, c.lineWidth, sourceId = c.sourceId) { idx, wi ->
                 "circle_feature('$idx','$dc','$lt','$wi','${fmt(c.centerX)}','${fmt(c.centerY)}','${fmt(c.radius)}')"
             }
         }
@@ -258,7 +259,7 @@ object DxfToSfc {
             val col = aciToSxf(a.color); val lt = sxfLineType(a.lineType)
             val layer = DenshiLayerMap.fold(std(a.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             // 向きの印: 0 = 反時計回り(始角→終角)、1 = 時計回り。CADWe'll の出力で確認(2026-11-03)
-            items += Item(layer, a.centerX - a.radius, a.centerY - a.radius, a.centerX + a.radius, a.centerY + a.radius, 0, col, lt, a.lineWidth) { idx, wi ->
+            items += Item(layer, a.centerX - a.radius, a.centerY - a.radius, a.centerX + a.radius, a.centerY + a.radius, 0, col, lt, a.lineWidth, sourceId = a.sourceId) { idx, wi ->
                 "arc_feature('$idx','$dc','$lt','$wi','${fmt(a.centerX)}','${fmt(a.centerY)}','${fmt(a.radius)}','0','${fmt(a.startAngle)}','${fmt(a.endAngle)}')"
             }
         }
@@ -267,7 +268,7 @@ object DxfToSfc {
             val col = aciToSxf(p.color); val lt = sxfLineType(p.lineType)
             val layer = DenshiLayerMap.fold(std(p.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             val pts = if (p.isClosed) p.vertices + p.vertices.first() else p.vertices
-            items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices), col, lt, p.lineWidth) { idx, wi ->
+            items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices), col, lt, p.lineWidth, sourceId = p.sourceId) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
                 "polyline_feature('$idx','$dc','$lt','$wi','${pts.size}','($xs)','($ys)')"
@@ -286,18 +287,48 @@ object DxfToSfc {
                 "polyline_feature('$idx','$dc','1','$wi','${pts.size}','($xs)','($ys)')"
             }
         }
+        for (m in src.pointMarkers) {
+            val col = aciToSxf(m.color)
+            val layer = DenshiLayerMap.fold(std(m.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
+            items += Item(layer, m.x, m.y, m.x, m.y, 0, col, 1, 0, sourceId = m.sourceId) { idx, _ ->
+                "point_marker_feature('$idx','$dc','${fmt(m.x)}','${fmt(m.y)}','${m.markerCode}','${fmt(m.rotation)}','${fmt(m.scale)}')"
+            }
+        }
+        for (e in src.ellipses) {
+            val col = aciToSxf(e.color); val lt = sxfLineType(e.lineType)
+            val layer = DenshiLayerMap.fold(std(e.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
+            val angle = Math.toRadians(e.rotation)
+            val bx = kotlin.math.sqrt(e.radiusX * e.radiusX * kotlin.math.cos(angle) * kotlin.math.cos(angle) + e.radiusY * e.radiusY * kotlin.math.sin(angle) * kotlin.math.sin(angle))
+            val by = kotlin.math.sqrt(e.radiusX * e.radiusX * kotlin.math.sin(angle) * kotlin.math.sin(angle) + e.radiusY * e.radiusY * kotlin.math.cos(angle) * kotlin.math.cos(angle))
+            items += Item(layer, e.centerX - bx, e.centerY - by, e.centerX + bx, e.centerY + by, 0, col, lt, e.lineWidth, sourceId = e.sourceId) { idx, wi ->
+                "ellipse_feature('$idx','$dc','$lt','$wi','${fmt(e.centerX)}','${fmt(e.centerY)}','${fmt(e.radiusX)}','${fmt(e.radiusY)}','${fmt(e.rotation)}')"
+            }
+        }
+
+        val preservedDimensionIds = src.preservedSfcFeatures.filter { it.featureType == "linear_dim_feature" }.map { it.sourceId }.toSet()
         for (t in src.texts) {
-            if (t.text.isEmpty()) continue
+            if (t.text.isEmpty() || t.sourceId in preservedDimensionIds) continue
             val col = aciToSxf(t.color)
             val layer = DenshiLayerMap.fold(std(t.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
-            items += Item(layer, t.x, t.y, t.x, t.y, 0, col, 1, 0) { idx, _ ->
+            items += Item(layer, t.x, t.y, t.x, t.y, 0, col, 1, 0, sourceId = t.sourceId) { idx, _ ->
                 val w = sjisByteLength(t.text) * t.height * (src.monospaceAdvance?.div(2.0) ?: 0.5)
                 val rot = if (t.rotation < 0) 360 + t.rotation else t.rotation
                 "text_string_feature('$idx','$dc','1',\\'${t.text}\\','${fmt(t.x)}','${fmt(t.y)}','${fmt(t.height)}','${fmt(w)}','0.00','${fmt(rot)}','0.00','${tenkey(t.alignH, t.alignV)}','1')"
             }
         }
 
-        if (items.isEmpty()) {
+        val preserved = src.preservedSfcFeatures
+        val rawLayers = mutableMapOf<Int, String>()
+        for (feature in preserved) {
+            val sourceLayer = feature.layer
+            if (sourceLayer != null) {
+                val colour = feature.color?.let(::aciToSxf) ?: 8
+                val layer = DenshiLayerMap.fold(std(sourceLayer), colour)
+                used += layer
+                rawLayers[feature.sourceId] = layer
+            }
+        }
+        if (items.isEmpty() && preserved.isEmpty()) {
             return Result("", unmapped, emptyList(), 1.0, skipped)
         }
 
@@ -306,6 +337,7 @@ object DxfToSfc {
         // 見つかれば紙外(枠の外)の図形を除外して件数を報告。見つからなければ図形の密集範囲を主領域とし、
         // 離れた図形を除外する（図形が少ない・除外が5%超なら除外しない）。
         var kept: List<Item> = items
+        if (items.isEmpty()) return Result("", unmapped, emptyList(), 1.0, skipped + ("no-bounds-for-preserved-features" to preserved.size))
         val sheetRect = findSheetRect(src)
         var fx0: Double; var fy0: Double; var fx1: Double; var fy1: Double
         if (sheetRect != null) {
@@ -355,15 +387,76 @@ object DxfToSfc {
         }
 
         // ---- 3. レイヤ表（使った物だけ。TTL・TTL-FRAM は枠が無くても先頭に確保しない） -----------
-        val usedByItems = kept.map { it.layer }.toSet()
+        val usedByItems = kept.map { it.layer }.toSet() + rawLayers.values
         val layers = used.filter { it in usedByItems }
         val layerIdx = layers.withIndex().associate { it.value to it.index + 1 }
+
+        fun replaceTopLevelArgument(raw: String, index: Int, value: String): String {
+            val ranges = mutableListOf<IntRange>()
+            var start = 0; var depth = 0; var quoted = false; var i = 0
+            while (i < raw.length) {
+                val c = raw[i]
+                if (c == '\\' && i + 1 < raw.length && raw[i + 1] == '\'') { quoted = !quoted; i += 2; continue }
+                if (c == '\'') quoted = !quoted
+                else if (!quoted) when (c) { '(' -> depth++; ')' -> depth--; ',' -> if (depth == 0) { ranges += start until i; start = i + 1 } }
+                i++
+            }
+            ranges += start until raw.length
+            val range = ranges.getOrNull(index) ?: return raw
+            return raw.substring(0, range.first) + value + raw.substring(range.last + 1)
+        }
+        fun preservedBody(feature: com.jpaver.trianglelist.dxf.DxfSfcFeature, layerIdx: Map<String, Int>, outScale: Double, outOx: Double, outOy: Double): String {
+            var args = feature.rawArguments
+            val values = com.jpaver.trianglelist.dxf.SfcFeatureArguments.values(args)
+            when (feature.featureType) {
+                "linear_dim_feature" -> {
+                    val updates = mutableMapOf<Int, String>()
+                    for ((xi, yi) in listOf(4 to 5, 6 to 7, 9 to 10, 11 to 12, 13 to 14, 16 to 17, 18 to 19, 20 to 21, 24 to 25, 29 to 30, 35 to 36)) {
+                        val x = values.getOrNull(xi)?.toDoubleOrNull() ?: continue
+                        val y = values.getOrNull(yi)?.toDoubleOrNull() ?: continue
+                        updates[xi] = (x * outScale + outOx).toString(); updates[yi] = (y * outScale + outOy).toString()
+                    }
+                    for (index in 37..39) values.getOrNull(index)?.toDoubleOrNull()?.let { updates[index] = (it * outScale).toString() }
+                    args = com.jpaver.trianglelist.dxf.SfcFeatureArguments.replace(args, updates)
+                }
+                "fill_area_style_hatching_feature" -> args = com.jpaver.trianglelist.dxf.SfcFeatureArguments.mapHatchPatterns(args) { color, lineType, lineWidth, x, y, spacing, angle ->
+                    val layerColor = rawLayers[feature.sourceId]?.let { DenshiLayerMap.colourFor(it, color) } ?: if (color == 2) 2 else 8
+                    listOf(layerColor.toDouble(), lineType.toDouble(), DenshiLayerMap.deliveredWidth(lineWidth).toDouble(), x * outScale + outOx, y * outScale + outOy, spacing * outScale, angle)
+                }
+                "fill_area_style_tiles_feature" -> {
+                    val updates = mutableMapOf<Int, String>()
+                    values.getOrNull(3)?.toDoubleOrNull()?.let { updates[3] = (it * outScale + outOx).toString() }
+                    values.getOrNull(4)?.toDoubleOrNull()?.let { updates[4] = (it * outScale + outOy).toString() }
+                    values.getOrNull(5)?.toDoubleOrNull()?.let { updates[5] = (it * outScale).toString() }
+                    args = com.jpaver.trianglelist.dxf.SfcFeatureArguments.replace(args, updates)
+                }
+            }
+            val layer = rawLayers[feature.sourceId]
+            if (layer != null) args = replaceTopLevelArgument(args, 0, "'${layerIdx.getValue(layer)}'")
+            feature.color?.let { rawColor ->
+                val color = layer?.let { DenshiLayerMap.colourFor(it, aciToSxf(rawColor)) } ?: if (rawColor == 1) 2 else 8
+                val colorIndex = when (feature.featureType) {
+                    "composite_curve_org_feature" -> 0
+                    "fill_area_style_tiles_feature" -> 2
+                    else -> 1
+                }
+                args = replaceTopLevelArgument(args, colorIndex, "'$color'")
+            }
+            return "${feature.featureType}($args)"
+        }
 
         // ---- 4. 文字列化 ---------------------------------------------------------------------------
         val sb = StringBuilder()
         fun apnd(s: String) { sb.append(s).append("\r\n") }
+        val reservedIds = (kept.mapNotNull { it.sourceId } + preserved.map { it.sourceId }).toSet()
+        val emittedIds = mutableSetOf<Int>()
         var id = 10
-        fun ent(body: String) { sb.append("/*SXF\r\n#").append(id).append(" = ").append(body).append("\r\nSXF*/\r\n"); id += 10 }
+        fun ent(body: String, preferredId: Int? = null) {
+            val actual = preferredId ?: run { while (id in reservedIds || id in emittedIds) id += 10; id }
+            require(emittedIds.add(actual)) { "duplicate SFC feature id: $actual" }
+            sb.append("/*SXF\r\n#").append(actual).append(" = ").append(body).append("\r\nSXF*/\r\n")
+            if (actual == id) id += 10
+        }
 
         apnd("ISO-10303-21;")
         apnd("HEADER;")
@@ -387,8 +480,13 @@ object DxfToSfc {
         for (t in usedLt) ent("pre_defined_font_feature(\\'" + SXF_LINETYPE_NAMES.getValue(t) + "\\')")
         for (wi in kept.map { it.width }.toSortedSet()) ent("width_feature('" + SXF_WIDTH_MM[wi - 1] + "')")
         ent("text_font_feature(\\'ＭＳ ゴシック\\')")
-        // 線幅は 0.13 / 0.25 / 0.5 / 1.4mm(番号 1/3/5/8)へ切り捨て。A納図が 0.18→0.13、0.35→0.25 に直した(2026-11-04)。6・7・9 番は未確認
-        for (it in kept) ent(it.build(layerIdx.getValue(it.layer), DenshiLayerMap.deliveredWidth(it.width)))
+        // Preserve source IDs so SXF fill features continue to reference the corresponding curve definitions.
+        data class Emission(val sourceId: Int, val body: () -> String, val preferredId: Int)
+        val emissions = mutableListOf<Emission>()
+        for (item in kept) if (item.sourceId != null) emissions += Emission(item.sourceId!!, { item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)) }, item.sourceId!!)
+        for (feature in preserved) emissions += Emission(feature.sourceId, { preservedBody(feature, layerIdx, scale, ox, oy) }, feature.sourceId)
+        emissions.sortedBy { it.sourceId }.forEach { ent(it.body(), it.preferredId) }
+        for (item in kept) if (item.sourceId == null) ent(item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)))
         ent("sfig_org_feature(\\'ﾍﾞｰｽ\\','2')")
         ent("sfig_locate_feature('0',\\'ﾍﾞｰｽ\\','${fmt(ox)}','${fmt(oy)}','0.00000000000000','${"%.14f".format(Locale.ROOT, scale)}','${"%.14f".format(Locale.ROOT, scale)}')")
         ent("drawing_sheet_feature(\\'${title}\\','1','1','841','594')")

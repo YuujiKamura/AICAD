@@ -384,7 +384,22 @@ fun main(args: Array<String>) {
     val png = "--png" in args
     val rest = args.filter { it != "--fix-frame" && it != "--png" }
     if (rest.size != 2) { System.err.println("usage: --check <sfc...> | <in.tfv|in.dxf> <out.sfc> [--fix-frame]"); exitProcess(64) }
+    val outputFile = File(rest[1])
+    val recordFile = File(outputFile.parentFile ?: File("."), outputFile.name + ".変換記録.json")
+    if (fix && recordFile.exists()) { System.err.println("変換記録が既にあります: ${recordFile.path}"); exitProcess(2) }
+    val outputExistedBefore = outputFile.exists()
     val o = DenshiPipeline.convert(rest[0], rest[1], fix)
+    if (fix) {
+        try {
+            val record = com.jpaver.trianglelist.agent.SfcConversionRecord.create(
+                File(rest[0]), if (!outputExistedBefore && outputFile.isFile) outputFile else null, o.lines
+            )
+            recordFile.writeText(com.google.gson.GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(record) + System.lineSeparator(), Charsets.UTF_8)
+            println("record ${recordFile.path}")
+        } catch (e: Exception) {
+            System.err.println("変換記録を書けません: ${e.message}")
+        }
+    }
     o.lines.forEach { println(it) }
     if (png && File(rest[1]).isFile) {
         System.setProperty("java.awt.headless", "true")

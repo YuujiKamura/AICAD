@@ -17,6 +17,10 @@ class SfcParser {
         val lwPolylines = mutableListOf<DxfLwPolyline>()
         val texts = mutableListOf<DxfText>()
         val hatches = mutableListOf<DxfHatch>()
+        val pointMarkers = mutableListOf<DxfPointMarker>()
+        val ellipses = mutableListOf<DxfEllipse>()
+        val preservedSfcFeatures = mutableListOf<DxfSfcFeature>()
+        val unsupportedSfcFeatureCounts = mutableMapOf<String, Int>()
 
         var drawingScaleDenominator: Float? = null
 
@@ -79,38 +83,50 @@ class SfcParser {
 
         var currentSfig = "ROOT"
 
-        // 部分図 (sfig) の配置が恒等でなければ、用紙内外の推測より先に必ずその配置で変換する。
-        // 拡大縮小だけの配置 (原点・回転 0、例: trianglelist 出力の 'ﾍﾞｰｽ' 0.01 倍、
-        // 照査図の '基準座標系:1/100') を飛ばすと、用紙内に見える点だけ未変換で残り図が崩れる。
-        fun activeLocate(): SfigLocate? = locates[currentSfig]?.takeIf {
-            it.x != 0.0 || it.y != 0.0 || it.rot != 0.0 || it.sx != 1.0 || it.sy != 1.0
+        // Compose nested sfig placements as affine maps. Parent is applied after the child-local map.
+        data class Affine(val a: Double, val b: Double, val c: Double, val d: Double, val tx: Double, val ty: Double)
+        data class PointTransform(val x: Double, val y: Double, val appliedRotation: Double)
+        val identity = Affine(1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+        fun affineFor(name: String, visiting: Set<String> = emptySet()): Affine {
+            if (name in visiting) return identity
+            val loc = locates[name] ?: return identity
+            val rad = Math.toRadians(loc.rot)
+            val cosT = kotlin.math.cos(rad); val sinT = kotlin.math.sin(rad)
+            val local = Affine(cosT * loc.sx, -sinT * loc.sy, sinT * loc.sx, cosT * loc.sy, loc.x, loc.y)
+            val parent = loc.parent.takeIf { it.isNotBlank() && it != "0" }?.let { affineFor(it, visiting + name) } ?: identity
+            return Affine(
+                parent.a * local.a + parent.b * local.c,
+                parent.a * local.b + parent.b * local.d,
+                parent.c * local.a + parent.d * local.c,
+                parent.c * local.b + parent.d * local.d,
+                parent.a * local.tx + parent.b * local.ty + parent.tx,
+                parent.c * local.tx + parent.d * local.ty + parent.ty
+            )
         }
 
-        data class PointTransform(val x: Double, val y: Double, val appliedRotation: Double)
+        fun activeAffine(): Affine? {
+            val transform = affineFor(currentSfig)
+            return transform.takeIf { it.a != 1.0 || it.b != 0.0 || it.c != 0.0 || it.d != 1.0 || it.tx != 0.0 || it.ty != 0.0 }
+        }
 
         fun normalizeAngle(degrees: Double): Double {
             val value = ((degrees % 360.0) + 360.0) % 360.0
             return if (value == 0.0) 0.0 else value
         }
         fun addAppliedRotation(ownAngle: Double, transform: PointTransform) = normalizeAngle(ownAngle + transform.appliedRotation)
-        fun applyLocate(px: Double, py: Double, loc: SfigLocate): PointTransform {
-            val rad = Math.toRadians(loc.rot)
-            val lx = px * loc.sx
-            val ly = py * loc.sy
-            val cosT = kotlin.math.cos(rad)
-            val sinT = kotlin.math.sin(rad)
-            return PointTransform(lx * cosT - ly * sinT + loc.x, lx * sinT + ly * cosT + loc.y, loc.rot)
+        fun transformBy(px: Double, py: Double, affine: Affine): PointTransform {
+            val angle = Math.toDegrees(kotlin.math.atan2(affine.c, affine.a))
+            return PointTransform(affine.a * px + affine.b * py + affine.tx, affine.c * px + affine.d * py + affine.ty, angle)
         }
 
         fun transformPoint(px: Double, py: Double): PointTransform {
-            activeLocate()?.let { loc -> return applyLocate(px, py, loc) }
+            activeAffine()?.let { return transformBy(px, py, it) }
             val sw = sheetWidth
             val sh = sheetHeight
             if (sw != null && sh != null && px in -10.0..(sw + 30.0) && py in -10.0..(sh + 30.0)) {
                 return PointTransform(px, py, 0.0)
             }
-            val loc = locates[currentSfig]
-            if (loc != null && (loc.x != 0.0 || loc.y != 0.0 || loc.rot != 0.0)) return applyLocate(px, py, loc)
             if (px < 0.0 && py < -100000.0) {
                 val vpLoc = locates["ビューポート1"] ?: locates.values.firstOrNull { it.x != 0.0 && it.y != 0.0 }
                 if (vpLoc != null) return PointTransform(px * vpLoc.sx + vpLoc.x, py * vpLoc.sy + vpLoc.y, 0.0)
@@ -119,32 +135,30 @@ class SfcParser {
             if (px > 1000.0 || py > 1000.0 || px < -1000.0 || py < -1000.0) return PointTransform(px * scale, py * scale, 0.0)
             return PointTransform(px, py, 0.0)
         }
-        fun transformDim(dim: Double, px: Double, py: Double): Double {
-            activeLocate()?.let { return dim * it.sy }
+        fun transformAxis(dim: Double, px: Double, py: Double, horizontal: Boolean): Double {
+            activeAffine()?.let { return dim * if (horizontal) kotlin.math.hypot(it.a, it.c) else kotlin.math.hypot(it.b, it.d) }
             val sw = sheetWidth
             val sh = sheetHeight
-            if (sw != null && sh != null) {
-                if (px in -10.0..(sw + 30.0) && py in -10.0..(sh + 30.0)) {
-                    return dim
-                }
+            if (sw != null && sh != null && px in -10.0..(sw + 30.0) && py in -10.0..(sh + 30.0)) return dim
+            if (px < 0.0 && py < -100000.0) {
+                val vpLoc = locates["ビューポート1"] ?: locates.values.firstOrNull { it.x != 0.0 && it.y != 0.0 }
+                if (vpLoc != null) return dim * if (horizontal) vpLoc.sx else vpLoc.sy
             }
-            val loc = locates[currentSfig]
-            if (loc != null && (loc.x != 0.0 || loc.y != 0.0)) {
-                return dim * loc.sy
-            }
+            val scale = if (drawingScaleDenominator != null && drawingScaleDenominator!! > 0f) 1.0 / drawingScaleDenominator!!.toDouble() else 0.002
+            return if (px > 1000.0 || py > 1000.0 || px < -1000.0 || py < -1000.0) dim * scale else dim
+        }
+
+        fun transformDim(dim: Double, px: Double, py: Double): Double {
+            activeAffine()?.let { return dim * kotlin.math.hypot(it.b, it.d) }
+            val sw = sheetWidth
+            val sh = sheetHeight
+            if (sw != null && sh != null && px in -10.0..(sw + 30.0) && py in -10.0..(sh + 30.0)) return dim
             if (px < 0.0 && py < -100000.0) {
                 val vpLoc = locates["ビューポート1"] ?: locates.values.firstOrNull { it.x != 0.0 && it.y != 0.0 }
                 if (vpLoc != null) return dim * vpLoc.sy
             }
-            val scale = if (drawingScaleDenominator != null && drawingScaleDenominator!! > 0f) {
-                1.0 / drawingScaleDenominator!!.toDouble()
-            } else {
-                0.002
-            }
-            if (px > 1000.0 || py > 1000.0 || px < -1000.0 || py < -1000.0) {
-                return dim * scale
-            }
-            return dim
+            val scale = if (drawingScaleDenominator != null && drawingScaleDenominator!! > 0f) 1.0 / drawingScaleDenominator!!.toDouble() else 0.002
+            return if (px > 1000.0 || py > 1000.0 || px < -1000.0 || py < -1000.0) dim * scale else dim
         }
 
         val sw = sheetWidth
@@ -179,6 +193,7 @@ class SfcParser {
 
             val args = parseArgs(argsStr)
             if (args.isEmpty()) return@forEach
+            val sourceId = Regex("""#(\d+)\s*=""").find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
 
             when (featureName) {
                 "line_feature" -> {
@@ -195,7 +210,7 @@ class SfcParser {
                         val (x2, y2) = transformPoint(rawX2, rawY2)
                         val len = kotlin.math.hypot(x2 - x1, y2 - y1)
                         if (sw != null && (!isPointInSheet(x1, y1) || !isPointInSheet(x2, y2) || len > 1050.0)) return@forEach
-                        lines.add(DxfLine(x1, y1, x2, y2, color = sfcColorToAci(sfcColor), layer = layer))
+                        lines.add(DxfLine(x1, y1, x2, y2, color = sfcColorToAci(sfcColor), layer = layer, sourceId = sourceId))
                     }
                 }
                 "circle_feature" -> {
@@ -210,7 +225,7 @@ class SfcParser {
                         val (cx, cy) = transformPoint(rawCx, rawCy)
                         val r = transformDim(rawR, rawCx, rawCy)
                         if (sw != null && (!isPointInSheet(cx, cy) || r > 500.0)) return@forEach
-                        circles.add(DxfCircle(cx, cy, r, color = sfcColorToAci(sfcColor), layer = layer))
+                        circles.add(DxfCircle(cx, cy, r, color = sfcColorToAci(sfcColor), layer = layer, sourceId = sourceId))
                     }
                 }
                 "arc_feature" -> {
@@ -232,7 +247,7 @@ class SfcParser {
                         // DxfArc は反時計回りの start→end。時計回りは始終を入れ替える
                         val start = addAppliedRotation(a1, centerTransform)
                         val end = addAppliedRotation(a2, centerTransform)
-                        arcs.add(DxfArc(cx, cy, r, if (ccw) start else end, if (ccw) end else start, color = sfcColorToAci(sfcColor), layer = layer))
+                        arcs.add(DxfArc(cx, cy, r, if (ccw) start else end, if (ccw) end else start, color = sfcColorToAci(sfcColor), layer = layer, sourceId = sourceId))
                     }
                 }
                 "polyline_feature" -> {
@@ -258,7 +273,8 @@ class SfcParser {
                                 vertices = vertices,
                                 isClosed = isClosed,
                                 color = sfcColorToAci(sfcColor),
-                                layer = layer
+                                layer = layer,
+                                sourceId = sourceId
                             ))
                         }
                     }
@@ -277,7 +293,7 @@ class SfcParser {
                         val rawRotation = args[9].toDoubleOrNull() ?: 0.0
                         val alignTenkey = args[11].toIntOrNull() ?: 2
                         val dir = args[12].toIntOrNull() ?: 1
-                        
+
                         val pointTransform = transformPoint(rawX, rawY)
                         val (x, y) = pointTransform
                         val rotation = addAppliedRotation(rawRotation, pointTransform)
@@ -294,11 +310,123 @@ class SfcParser {
                         if (sw != null && (!isPointInSheet(x, y) || height > 25.0)) return@forEach
                         texts.add(DxfText(
                             x = x, y = y, text = text, height = height, rotation = rotation,
-                            color = sfcColorToAci(sfcColor), alignH = alignH, alignV = alignV, layer = layer
+                            color = sfcColorToAci(sfcColor), alignH = alignH, alignV = alignV, layer = layer, sourceId = sourceId
                         ))
                     }
                 }
+                "point_marker_feature" -> {
+                    // OCF SXF reference book 2011, p.3-19: marker scale is paper-space and ignores sfig scale.
+                    if (args.size >= 7) {
+                        val layer = args[0]
+                        if (layer in hiddenLayers) return@forEach
+                        val marker = transformPoint(args[2].toDoubleOrNull() ?: 0.0, args[3].toDoubleOrNull() ?: 0.0)
+                        if (sw != null && !isPointInSheet(marker.x, marker.y)) return@forEach
+                        pointMarkers += DxfPointMarker(
+                            x = marker.x, y = marker.y, markerCode = args[4].toIntOrNull() ?: return@forEach,
+                            rotation = addAppliedRotation(args[5].toDoubleOrNull() ?: 0.0, marker),
+                            scale = args[6].toDoubleOrNull() ?: 1.0,
+                            color = sfcColorToAci(args[1].toIntOrNull() ?: 1), layer = layer, sourceId = sourceId
+                        )
+                    }
+                }
+                "ellipse_feature" -> {
+                    if (args.size >= 9) {
+                        val layer = args[0]
+                        if (layer in hiddenLayers) return@forEach
+                        val rawX = args[4].toDoubleOrNull() ?: 0.0; val rawY = args[5].toDoubleOrNull() ?: 0.0
+                        val center = transformPoint(rawX, rawY)
+                        if (sw != null && (!isPointInSheet(center.x, center.y))) return@forEach
+                        ellipses += DxfEllipse(
+                            center.x, center.y,
+                            transformAxis(args[6].toDoubleOrNull() ?: 0.0, rawX, rawY, true),
+                            transformAxis(args[7].toDoubleOrNull() ?: 0.0, rawX, rawY, false),
+                            addAppliedRotation(args[8].toDoubleOrNull() ?: 0.0, center),
+                            color = sfcColorToAci(args[1].toIntOrNull() ?: 1), layer = layer,
+                            lineType = args[2].toIntOrNull() ?: 1, lineWidth = args[3].toIntOrNull() ?: 0, sourceId = sourceId
+                        )
+                    }
+                }
+                "fill_area_style_colour_feature", "fill_area_style_hatching_feature", "fill_area_style_tiles_feature", "composite_curve_org_feature", "externally_defined_hatch_feature", "drawing_attribute_feature" -> {
+                    val layer = if (featureName in setOf("composite_curve_org_feature", "drawing_attribute_feature")) null else args[0]
+                    if (layer != null && layer in hiddenLayers) return@forEach
+                    val colorIndex = when (featureName) {
+                        "composite_curve_org_feature" -> 0
+                        "fill_area_style_tiles_feature" -> 2
+                        else -> 1
+                    }
+                    var preservedArguments = argsStr
+                    if (featureName == "fill_area_style_hatching_feature") {
+                        preservedArguments = SfcFeatureArguments.mapHatchPatterns(preservedArguments) { hatchColor, hatchLineType, hatchLineWidth, x, y, spacing, angle ->
+                            val point = transformPoint(x, y)
+                            listOf(hatchColor.toDouble(), hatchLineType.toDouble(), hatchLineWidth.toDouble(), point.x, point.y, transformDim(spacing, x, y), addAppliedRotation(angle, point))
+                        }
+                    }
+                    if (featureName == "fill_area_style_tiles_feature") {
+                        val values = SfcFeatureArguments.values(preservedArguments)
+                        val updates = mutableMapOf<Int, String>()
+                        val x = values.getOrNull(3)?.toDoubleOrNull()
+                        val y = values.getOrNull(4)?.toDoubleOrNull()
+                        if (x != null && y != null) {
+                            val point = transformPoint(x, y)
+                            updates[3] = point.x.toString(); updates[4] = point.y.toString()
+                            values.getOrNull(6)?.toDoubleOrNull()?.let { updates[6] = addAppliedRotation(it, point).toString() }
+                            values.getOrNull(9)?.toDoubleOrNull()?.let { updates[9] = addAppliedRotation(it, point).toString() }
+                        }
+                        values.getOrNull(5)?.toDoubleOrNull()?.let { updates[5] = transformDim(it, x ?: 0.0, y ?: 0.0).toString() }
+                        preservedArguments = SfcFeatureArguments.replace(preservedArguments, updates)
+                    }
+                    if (featureName == "linear_dim_feature") {
+                        val values = SfcFeatureArguments.values(preservedArguments)
+                        val updates = mutableMapOf<Int, String>()
+                        val pointIndexes = listOf(4 to 5, 6 to 7, 9 to 10, 11 to 12, 13 to 14, 16 to 17, 18 to 19, 20 to 21, 24 to 25, 29 to 30, 35 to 36)
+                        for ((xi, yi) in pointIndexes) {
+                            val x = values.getOrNull(xi)?.toDoubleOrNull() ?: continue
+                            val y = values.getOrNull(yi)?.toDoubleOrNull() ?: continue
+                            val point = transformPoint(x, y)
+                            updates[xi] = point.x.toString(); updates[yi] = point.y.toString()
+                        }
+                        val tx = values.getOrNull(35)?.toDoubleOrNull() ?: 0.0
+                        val ty = values.getOrNull(36)?.toDoubleOrNull() ?: 0.0
+                        val textPoint = transformPoint(tx, ty)
+                        values.getOrNull(40)?.toDoubleOrNull()?.let { updates[40] = addAppliedRotation(it, textPoint).toString() }
+                        for (index in 37..39) values.getOrNull(index)?.toDoubleOrNull()?.let { updates[index] = transformDim(it, tx, ty).toString() }
+                        preservedArguments = SfcFeatureArguments.replace(preservedArguments, updates)
+                    }
+                    val effectiveColorIndex = if (featureName == "fill_area_style_tiles_feature") 2 else colorIndex
+                    val featureColor = if (featureName in setOf("fill_area_style_hatching_feature", "externally_defined_hatch_feature", "drawing_attribute_feature")) null
+                        else args.getOrNull(effectiveColorIndex)?.toIntOrNull()?.let(::sfcColorToAci)
+                    preservedSfcFeatures += DxfSfcFeature(
+                        sourceId = sourceId ?: return@forEach,
+                        featureType = featureName,
+                        rawArguments = preservedArguments,
+                        layer = layer,
+                        color = featureColor
+                    )
+                }
                 "linear_dim_feature" -> {
+                    // SXF dimensions are preserved as a feature. The text projection below remains available to the viewer.
+                    val layer = args.firstOrNull()
+                    if (layer !in hiddenLayers) {
+                        val values = SfcFeatureArguments.values(argsStr)
+                        val updates = mutableMapOf<Int, String>()
+                        val pointIndexes = listOf(4 to 5, 6 to 7, 9 to 10, 11 to 12, 13 to 14, 16 to 17, 18 to 19, 20 to 21, 24 to 25, 29 to 30, 35 to 36)
+                        for ((xi, yi) in pointIndexes) {
+                            val x = values.getOrNull(xi)?.toDoubleOrNull() ?: continue
+                            val y = values.getOrNull(yi)?.toDoubleOrNull() ?: continue
+                            val point = transformPoint(x, y)
+                            updates[xi] = point.x.toString(); updates[yi] = point.y.toString()
+                        }
+                        val textX = values.getOrNull(35)?.toDoubleOrNull() ?: 0.0
+                        val textY = values.getOrNull(36)?.toDoubleOrNull() ?: 0.0
+                        val textPoint = transformPoint(textX, textY)
+                        values.getOrNull(40)?.toDoubleOrNull()?.let { updates[40] = addAppliedRotation(it, textPoint).toString() }
+                        for (index in 37..39) values.getOrNull(index)?.toDoubleOrNull()?.let { updates[index] = transformDim(it, textX, textY).toString() }
+                        val raw = SfcFeatureArguments.replace(argsStr, updates)
+                        preservedSfcFeatures += DxfSfcFeature(
+                            sourceId = sourceId ?: return@forEach, featureType = featureName, rawArguments = raw,
+                            layer = layer, color = args.getOrNull(1)?.toIntOrNull()?.let(::sfcColorToAci)
+                        )
+                    }
                     // 寸法線フィーチャから寸法テキストを抽出
                     // args[0]=layer, args[1]=color, args[34]=text, args[35]=x, args[36]=y, args[37]=h, args[40]=rot, args[42]=align
                     if (args.size >= 43) {
@@ -321,7 +449,7 @@ class SfcParser {
                         if (sw == null || (isPointInSheet(x, y) && height <= 25.0)) {
                             texts.add(DxfText(
                                 x = x, y = y, text = text, height = height, rotation = rotation,
-                                color = sfcColorToAci(sfcColor), alignH = alignH, alignV = alignV, layer = layer
+                                color = sfcColorToAci(sfcColor), alignH = alignH, alignV = alignV, layer = layer, sourceId = sourceId
                             ))
                         }
                     }
@@ -364,6 +492,7 @@ class SfcParser {
                         }
                     }
                 }
+                else -> if (featureName !in REGENERATED_FEATURES) unsupportedSfcFeatureCounts.merge(featureName, 1, Int::plus)
             }
         }
 
@@ -381,6 +510,10 @@ class SfcParser {
             lwPolylines = lwPolylines,
             texts = texts,
             hatches = hatches,
+            pointMarkers = pointMarkers,
+            ellipses = ellipses,
+            preservedSfcFeatures = preservedSfcFeatures,
+            unsupportedSfcFeatureCounts = unsupportedSfcFeatureCounts.toSortedMap(),
             header = header,
             drawingScaleDenominator = drawingScaleDenominator,
             validationErrors = validationErrors
@@ -547,4 +680,52 @@ class SfcParser {
 
         return errors
     }
+
+    companion object {
+        /** SXF elements regenerated by the normalized writer; all other feature types must parse or be reported. */
+        private val REGENERATED_FEATURES = setOf(
+            "pre_defined_colour_feature", "user_defined_colour_feature", "pre_defined_font_feature", "user_defined_font_feature",
+            "width_feature", "text_font_feature", "layer_feature", "sfig_locate_feature", "sfig_org_feature", "drawing_sheet_feature"
+        )
+
+        /** Feature names defined by SXF 3.1, with explicit parse/preserve/unsupported disposition. */
+        val SXF_FEATURE_POLICIES: Map<String, String> = mapOf(
+            "point_marker_feature" to "parsed and rewritten",
+            "line_feature" to "parsed and rewritten",
+            "polyline_feature" to "parsed and rewritten",
+            "circle_feature" to "parsed and rewritten",
+            "arc_feature" to "parsed and rewritten",
+            "ellipse_feature" to "parsed and rewritten",
+            "ellipse_arc_feature" to "unsupported: ellipse-arc representation is not implemented",
+            "text_string_feature" to "parsed and rewritten",
+            "spline_feature" to "unsupported: spline representation is not implemented",
+            "clothoid_feature" to "unsupported: clothoid representation is not implemented",
+            "sfig_locate_feature" to "regenerated in normalized base coordinates",
+            "externally_defined_symbol_feature" to "unsupported: symbol geometry is not implemented",
+            "linear_dim_feature" to "preserved as native feature",
+            "curve_dim_feature" to "unsupported: curve-dimension representation is not implemented",
+            "angular_dim_feature" to "unsupported: angular-dimension representation is not implemented",
+            "radius_dim_feature" to "unsupported: radius-dimension representation is not implemented",
+            "diameter_dim_feature" to "unsupported: diameter-dimension representation is not implemented",
+            "label_feature" to "unsupported: label representation is not implemented",
+            "balloon_feature" to "unsupported: balloon representation is not implemented",
+            "externally_defined_hatch_feature" to "preserved as native feature",
+            "face_fill_feature" to "parsed as polygon hatch and rewritten",
+            "fill_area_style_colour_feature" to "preserved as native feature",
+            "fill_area_style_hatching_feature" to "preserved as native feature",
+            "fill_area_style_tiles_feature" to "preserved as native feature",
+            "composite_curve_org_feature" to "preserved with source feature IDs and order",
+            "layer_feature" to "regenerated with normalized layer names",
+            "drawing_attribute_feature" to "preserved as native feature",
+            "drawing_sheet_feature" to "regenerated as normalized A1 sheet",
+            "sfig_org_feature" to "regenerated as normalized base group",
+            "pre_defined_colour_feature" to "regenerated from emitted entities",
+            "user_defined_colour_feature" to "unsupported: custom colour definition is not implemented",
+            "pre_defined_font_feature" to "regenerated from emitted entities",
+            "user_defined_font_feature" to "unsupported: custom font definition is not implemented",
+            "width_feature" to "regenerated from emitted entities",
+            "text_font_feature" to "regenerated from emitted entities"
+        )
+    }
+
 }
