@@ -81,4 +81,23 @@ class SfcInPlaceRegressionTest {
         val result = SfcInPlacePatch.apply(source)
         assertTrue(result.changes.none { it.kind == "text_height" }, result.changes.toString())
     }
+
+    @Test
+    fun `簡素化は標準レイヤだけに畳み 非表示レイヤの図形を消し 配置のレイヤ番号も付け替える`() {
+        val source = "DATA;" + eol +
+            block("#10 = layer_feature(\'ROAD\','1')") + block("#20 = layer_feature(\'GROUND\','1')") + block("#30 = layer_feature(\'HIDDEN_X\','0')") +
+            block("#40 = line_feature('1','2','1','1','0','0','10','10')") + block("#50 = line_feature('2','4','1','1','0','0','10','10')") +
+            block("#60 = line_feature('3','4','1','1','0','0','10','10')") +
+            block("#70 = sfig_locate_feature('2','part','0','0','0','1.0','1.0')") + block("#80 = sfig_locate_feature('3','part','0','0','0','1.0','1.0')") + "ENDSEC;" + eol
+        val result = SfcInPlacePatch.apply(source, simplify = true)
+        val rows = result.text.split(eol)
+        val names = rows.filter { "layer_feature" in it }.map { args(it).first() }
+        assertEquals(names.size, names.toSet().size, "unique: $names")
+        assertTrue(names.all { it in setOf("C-STR", "C-BGD", "C-TTL", "C-TTL-FRAM", "C-DOC") }, "standard only: $names")
+        assertTrue(rows.none { "#60 " in it }, "hidden-layer line is removed")
+        assertTrue(rows.none { "#80 " in it }, "hidden-layer placement is removed")
+        for (i in 0 until rows.size - 1) assertTrue(!(rows[i].trim() == "/*SXF" && rows[i + 1].trim() == "SXF*/"), "empty block at $i")
+        val placement = args(rows.first { "#70 " in it })
+        assertTrue(placement[0].toInt() in 1..names.size, "placement layer in range: ${placement[0]} of ${names.size}")
+    }
 }

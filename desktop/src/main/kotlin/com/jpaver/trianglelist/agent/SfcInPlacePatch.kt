@@ -20,6 +20,8 @@ object SfcInPlacePatch {
         "fill_area_style_colour_feature" to 1, "fill_area_style_tiles_feature" to 2)
     private val widthArg = setOf("line_feature", "polyline_feature", "circle_feature", "arc_feature", "ellipse_feature", "ellipse_arc_feature", "spline_feature", "clothoid_feature", "linear_dim_feature", "curve_dim_feature", "angular_dim_feature", "radius_dim_feature", "diameter_dim_feature")
     private val layered = colorArg.keys + setOf("fill_area_style_hatching_feature", "externally_defined_hatch_feature")
+    /** レイヤ番号を第 1 引数に持つが、色を持たない配置。畳んだ後のレイヤ番号に付け替える(付け替えないと範囲外の番号が残る) */
+    private val layerOnly = setOf("sfig_locate_feature")
     private val widthTable = listOf(0.13, 0.18, 0.25, 0.35, 0.50, 0.70, 1.0, 1.4, 2.0)
 
     // 診断用: -Dip.skip=colour,width,text,layer で種類ごとに無効化(CADWe'll 実表示での切り分け)。既定は全部有効。
@@ -29,7 +31,8 @@ object SfcInPlacePatch {
      *  文字が帯になった (2026-11-08 実表示: 幅だけを toString の値に変えた版で再現、高さだけの版は正常)。 */
     private fun num(v: Double): String = String.format(java.util.Locale.ROOT, "%.6f", v)
 
-    fun apply(source: String): Result {
+    /** simplify=true: 基準の標準レイヤ(C-TTL/C-TTL-FRAM/C-BGD/C-STR 等)だけに畳み、非表示レイヤの図形は消す(簡素化オプション)。 */
+    fun apply(source: String, simplify: Boolean = false): Result {
         val lines = source.split(Regex("(?<=\\n)" )).toMutableList()
         val parsed = lines.map { line -> linePattern.matchEntire(line)?.let { Feature(it.groupValues[1], it.groupValues[2], it.groupValues[4], it.groupValues[5]) } }
         val unsupported = sortedMapOf<String, Int>()
@@ -80,13 +83,14 @@ object SfcInPlacePatch {
             val std = standard ?: "C-DOC"
             val colors = usedColors[i].orEmpty().ifEmpty { setOf<Int?>(null) }
             val visibilityValue = visibility[i]
+            if (simplify && visibilityValue == "0") return@forEachIndexed
             for (color in colors) {
                 val base = DenshiLayerMap.fold(std, if (color == 2) 2 else 8)
                 // 原本のレイヤの区分を残す: 標準名 + 元レイヤごとの一意な接尾辞(基準の「任意 4 文字」)。
                 // 同名レイヤを複数置く/別の元レイヤを同名に統合すると CADWe'll の表示が壊れる
                 // (同名は図面全体が消え、5 本に統合した版は一部の線が消えた。17 本を別名で残した版は原本と同じに表示された。2026-11-08)。
                 // 枠の C-TTL / C-TTL-FRAM は名前そのまま(元も 1 レイヤずつ)。
-                val destination = if (base == "C-TTL" || base == "C-TTL-FRAM") base else "$base-L%03d".format(i + 1)
+                val destination = if (simplify || base == "C-TTL" || base == "C-TTL-FRAM") base else "$base-L%03d".format(i + 1)
                 val key = Layer(destination, visibilityValue)
                 var ix = layers.indexOf(key)
                 if (ix < 0) { layers.add(key); ix = layers.lastIndex }
@@ -119,11 +123,27 @@ object SfcInPlacePatch {
             effMemo[name] = result
             return result
         }
+        val removed = mutableListOf<Int>()
         parsed.forEachIndexed { idx, f ->
             if (f == null) return@forEachIndexed
+            if (simplify && f.name in layered) {
+                val li = SfcFeatureArguments.values(f.args).firstOrNull()?.toIntOrNull()?.minus(1)
+                if (li != null && li in visibility.indices && visibility[li] == "0") {
+                    removed += idx; changes += Change(idx + 1, "removed_hidden_layer_entity", lines[idx].trimEnd(), ""); return@forEachIndexed
+                }
+            }
             var updated = f.args
             val args = SfcFeatureArguments.values(f.args)
             val updates = mutableMapOf<Int, String>()
+            if ("layer" !in skip && f.name in layerOnly) {
+                val li = args.firstOrNull()?.toIntOrNull()?.minus(1)
+                if (li != null && li in layerNames.indices) {
+                    val ref = layerRefs.entries.filter { it.key.first == li }.minByOrNull { it.value }?.value
+                    if (ref != null) { if (ref.toString() != args[0]) updates[0] = ref.toString() }
+                    else if (simplify && visibility[li] == "0") { removed += idx; changes += Change(idx + 1, "removed_hidden_layer_entity", lines[idx].trimEnd(), ""); return@forEachIndexed }
+                    else unsupported["layer_reference:${f.name}"] = (unsupported["layer_reference:${f.name}"] ?: 0) + 1
+                }
+            }
             val currentPart = ownerByLine[idx]
             val oldLayer = args.firstOrNull()?.toIntOrNull()?.minus(1).takeIf { f.name in layered }
             if (oldLayer != null && oldLayer in layerNames.indices) {
@@ -261,6 +281,11 @@ object SfcInPlacePatch {
                     if (slot + 2 < lines.size && lines[slot + 2].isBlank()) lines[slot + 2] = ""
                 }
             }
+        }
+        for (idx in removed) {
+            val block = idx > 0 && lines[idx - 1].trim() == "/*SXF" && idx + 1 < lines.size && lines[idx + 1].trim() == "SXF*/"
+            lines[idx] = ""
+            if (block) { lines[idx - 1] = ""; lines[idx + 1] = ""; if (idx + 2 < lines.size && lines[idx + 2].isBlank()) lines[idx + 2] = "" }
         }
         val touched = changes.map { it.line }.toSet()
         val sourceLineCount = lines.size - if (source.endsWith("\n")) 1 else 0

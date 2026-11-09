@@ -15,7 +15,8 @@ import kotlin.system.exitProcess
  */
 fun main(args: Array<String>) {
     if (args.contains("--in-place")) {
-        val positional = args.filterNot { it == "--in-place" }
+        val simplify = "--simplify" in args
+        val positional = args.filterNot { it == "--in-place" || it == "--simplify" }
         if (positional.size != 2) { System.err.println("usage: <in.sfc> <out.sfc> --in-place"); exitProcess(64) }
         try {
             val input = File(positional[0]); val output = File(positional[1])
@@ -25,7 +26,7 @@ fun main(args: Array<String>) {
             val recordFile = File(output.parentFile ?: File("."), output.name + ".変換記録.json")
             require(!recordFile.exists()) { "変換記録が既にあります: ${recordFile.path}" }
             val charset = Charset.forName("MS932")
-            val result = com.jpaver.trianglelist.agent.SfcInPlacePatch.apply(String(input.readBytes(), charset))
+            val result = com.jpaver.trianglelist.agent.SfcInPlacePatch.apply(String(input.readBytes(), charset), simplify)
             val beforeFeatures = com.jpaver.trianglelist.agent.SfcConversionRecord.scan(String(input.readBytes(), charset)).groupingBy { it.second }.eachCount().toSortedMap()
             val afterFeatures = com.jpaver.trianglelist.agent.SfcConversionRecord.scan(result.text).groupingBy { it.second }.eachCount().toSortedMap()
             val record = mapOf("input" to input.name, "output" to output.name, "changes" to result.changes,
