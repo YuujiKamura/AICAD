@@ -156,6 +156,10 @@ object SfcInPlacePatch {
                 val next = if (old == 2) 2 else 8
                 if (next != old) updates[ci] = next.toString()
             } }
+            // 複合曲線の色(第 1 引数)。レイヤ番号ではない(layered には入れない)。A納図が「線色に 緑」と指摘する。
+            if ("colour" !in skip && f.name == "composite_curve_org_feature") args.getOrNull(0)?.toIntOrNull()?.let { old ->
+                val next = if (old == 2) 2 else 8; if (next != old) updates[0] = next.toString()
+            }
             if ("colour" !in skip && f.name == "fill_area_style_hatching_feature") {
                 updated = SfcFeatureArguments.mapHatchPatterns(updated) { c, lt, w, x, y, spacing, angle -> listOf((if (c == 2) 2 else 8).toDouble(), lt.toDouble(), DenshiLayerMap.deliveredWidth(w).toDouble(), x, y, spacing, angle) }
             }
