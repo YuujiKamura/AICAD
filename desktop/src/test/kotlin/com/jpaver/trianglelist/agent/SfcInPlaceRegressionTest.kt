@@ -100,4 +100,29 @@ class SfcInPlaceRegressionTest {
         val placement = args(rows.first { "#70 " in it })
         assertTrue(placement[0].toInt() in 1..names.size, "placement layer in range: ${placement[0]} of ${names.size}")
     }
+
+    @Test
+    fun `縦書きの文字は A納図の自動修正と同じ値に直す 2000_350_14 は 2051 359 14_36 ではなく高さと字間が 359_067 と 14_363`() {
+        // 当初発注図 5 枚の A納図の自動修正結果(縦書き 48 個すべて、縦書き以外は 0 個)から求めた。縦書き(方向=2)は A納図が高さを 1.7545mm と読み 1.8mm に直す。
+        val source = listOf(
+            "#1 = text_string_feature('1','8','2','abc','0','0','2000.000000','350.000000','14.000000','0.00000000000000','0.00000000000000','2','2');",
+            "#2 = sfig_org_feature('part','1');",
+            "#3 = sfig_locate_feature('0','part','0','0','0','0.01','0.01');",
+        ).joinToString(eol) + eol
+        val a = args(SfcInPlacePatch.apply(source).text.lineSequence().first())
+        assertEquals(359.067358, a[7].toDouble(), 2e-3)
+        assertEquals(14.362694, a[8].toDouble(), 2e-3)
+    }
+
+    @Test
+    fun `横書きの文字は縦書きの規則の対象にならない`() {
+        val source = listOf(
+            "#1 = text_string_feature('1','8','2','abc','0','0','350.000000','2000.000000','14.000000','0.00000000000000','0.00000000000000','2','1');",
+            "#2 = sfig_org_feature('part','1');",
+            "#3 = sfig_locate_feature('0','part','0','0','0','0.01','0.01');",
+        ).joinToString(eol) + eol
+        val a = args(SfcInPlacePatch.apply(source).text.lineSequence().first())
+        assertEquals(350.0, a[6].toDouble(), 1e-6)
+        assertEquals(14.0, a[8].toDouble(), 1e-6)
+    }
 }

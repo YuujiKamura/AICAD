@@ -22,6 +22,8 @@ object SfcInPlacePatch {
     private val layered = colorArg.keys + setOf("fill_area_style_hatching_feature", "externally_defined_hatch_feature")
     /** レイヤ番号を第 1 引数に持つが、色を持たない配置。畳んだ後のレイヤ番号に付け替える(付け替えないと範囲外の番号が残る) */
     private val layerOnly = setOf("sfig_locate_feature")
+    /** A納図が縦書き文字の高さと読む値 / 高さ(紙の mm)。A納図の自動修正結果から求めた(1.8 ÷ (359.067358 ÷ 350) ÷ 3.5)。 */
+    private const val VERTICAL_VIEW_RATIO = 0.501298
     private val widthTable = listOf(0.13, 0.18, 0.25, 0.35, 0.50, 0.70, 1.0, 1.4, 2.0)
 
     // 診断用: -Dip.skip=colour,width,text,layer で種類ごとに無効化(CADWe'll 実表示での切り分け)。既定は全部有効。
@@ -183,6 +185,23 @@ object SfcInPlacePatch {
                 if (widthFactor != 1.0) args.getOrNull(7)?.toDoubleOrNull()?.let { updates[7] = num(it * widthFactor) }
                 val scale = effectiveScale(currentPart)
                 val height = args.getOrNull(6)?.toDoubleOrNull()
+                val vertical = args.getOrNull(12) == "2"
+                if (vertical) {
+                    // 縦書き(方向=2)は幅(第 7 引数)と高さ(第 8 引数)が入れ替わる。A納図は縦書きの文字高を「高さ × 0.50125」(1.7545mm 等)と読み、
+                    // 基準の系列(1.8mm 等)に直す: 幅・高さ・字間を同じ比で拡大する。当初発注図 5 枚の A納図の自動修正結果(縦書き 48 個すべて、縦書き以外は 0 個)
+                    // と、直した後の値(2000/350/14 → 2051.813472/359.067358/14.362694)が一致することを確かめて決めた(2026-11-09)。
+                    val charHeight = args.getOrNull(7)?.toDoubleOrNull()
+                    if ("textsize" !in skip && scale != null && charHeight != null && scale > 0.0 && charHeight > 0.0) {
+                        val view = charHeight * scale * VERTICAL_VIEW_RATIO
+                        val standard = DrawingNormalize.standardHeight(view)
+                        val ratio = standard / view
+                        if (abs(standard - view) > 1e-7) {
+                            args.getOrNull(6)?.toDoubleOrNull()?.let { updates[6] = num(it * ratio * widthFactor) }
+                            updates[7] = num(charHeight * ratio)
+                            args.getOrNull(8)?.toDoubleOrNull()?.let { updates[8] = num(it * ratio) }
+                        }
+                    } else unsupported[if (scale == null) "text_height_scale_unresolved" else "text_height_invalid"] = (unsupported[if (scale == null) "text_height_scale_unresolved" else "text_height_invalid"] ?: 0) + 1
+                } else
                 if ("textsize" !in skip && scale != null && height != null && scale > 0.0 && height > 0.0) {
                     val paper = height * scale
                     val standard = DrawingNormalize.standardHeight(paper)
