@@ -189,14 +189,15 @@ object Dns2Review {
             require(bad.isEmpty()) { "予定表と DB が食い違うので書かない:\n" + bad.joinToString("\n") { "  ${it.planLine?.let { l -> "${l} 行目 " } ?: ""}${it.docsName}: ${it.state.label}" } }
             val todo = es.filter { it.state.kind == Kind.ACTION }
             if (todo.isEmpty()) { if (out.isEmpty()) out += "揃っている(予定表 ${plan.size} 件)"; return out }
-            if (thumbnail == null) todo.firstOrNull { it.state == State.PENDING && (it.docType == 6 || it.docType == 2) }?.let { error("${it.docsName}: 図面の登録には縮小画像を作る手段が要る(アプリか --dns2-register から)") }
+            if (thumbnail == null) todo.firstOrNull { (it.state == State.PENDING || it.state == State.CHANGED) && (it.docType == 6 || it.docType == 2) }?.let { error("${it.docsName}: 図面の登録には縮小画像を作る手段が要る(アプリか --dns2-register から)") }
             fun src(f: File) = f.absoluteFile.path.replace('/', '\\').let { s -> if (sourceDrive != null && s.length > 1 && s[1] == ':') sourceDrive + s.substring(2) else s }
             for (e in todo) out += when (e.state) {
                 State.PENDING -> if (e.docType == 6 || e.docType == 2)
                     Dns2Register.register(dns2, null, e.source!!.absoluteFile, e.name, e.scale!!, thumbnail!!(e.source.absoluteFile), src(e.source), now, e.fldId).lines
                     else Dns2Register.registerDoc(dns2, e.fldId!!, e.source!!.absoluteFile, e.name, src(e.source), now).lines
                 State.RENAME -> Dns2Register.renameDoc(dns2, e.docId!!, e.name, now)
-                State.CHANGED -> Dns2Register.replaceFile(dns2, e.docId!!, e.source!!.absoluteFile, src(e.source), now)
+                State.CHANGED -> if (e.docType == 6 || e.docType == 2) Dns2Register.deleteDoc(dns2, e.docId!!)
+                    else Dns2Register.replaceFile(dns2, e.docId!!, e.source!!.absoluteFile, src(e.source), now)
                 State.WRONG_FOLDER -> Dns2Register.moveDoc(dns2, e.docId!!, e.planFldId!!, now)
                 State.UNPLANNED, State.DRAFT_REGISTERED -> Dns2Register.deleteDoc(dns2, e.docId!!)
                 else -> emptyList()

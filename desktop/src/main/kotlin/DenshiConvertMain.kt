@@ -130,6 +130,39 @@ fun main(args: Array<String>) {
         println("wrote ${out.path}: ${r.written} skipped=${r.skipped} fallbacks=${r.fallbacks}")
         exitProcess(0)
     }
+    if (args.isNotEmpty() && (args[0] == "--jisshi-plan1" || args[0] == "--jisshi-marking5")) { // 照査図面から不要朱書きを削除し実施数値を直接書き換え
+        val isPlan1 = args[0] == "--jisshi-plan1"
+        val png = "--png" in args
+        val positional = args.filterNot { it.startsWith("--") }
+        if (positional.size != 2) { System.err.println("usage: ${args[0]} <in.sfc> <out.sfc> [--png]"); exitProcess(64) }
+        val inFile = File(positional[0]); val outFile = File(positional[1])
+        if (!inFile.isFile) { System.err.println("input not found: ${inFile.path}"); exitProcess(2) }
+        if (outFile.exists()) { System.err.println("output exists: ${outFile.path}"); exitProcess(2) }
+        val rule = if (isPlan1) com.jpaver.trianglelist.agent.JisshiInPlace.defaultPlan1Rule()
+                   else com.jpaver.trianglelist.agent.JisshiInPlace.defaultMarking5Rule()
+        val srcText = inFile.readText(Charset.forName("MS932"))
+        val converted = com.jpaver.trianglelist.agent.JisshiInPlace.applySfc(srcText, rule)
+        outFile.writeBytes(converted.toByteArray(Charset.forName("MS932")))
+        println("wrote ${outFile.path}")
+        if (png) {
+            System.setProperty("java.awt.headless", "true")
+            val p = SfcParser().parse(converted)
+            val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheetRect(p)
+            val k = sheet?.let { (it[2] - it[0]) / 841.0 } ?: 1.0
+            val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0
+            val ppm = 4.0
+            val w = (841 * ppm).toInt(); val h = (594 * ppm).toInt()
+            val panel = AwtCadPanel(); panel.setBounds(0, 0, w, h); panel.showGuides = false
+            panel.setParseResult(p.copy(texts = p.texts.filter { it.text.isNotEmpty() }))
+            val scale = ppm / k
+            panel.setView(scale, -ox * scale, (oy + 594 * k) * scale)
+            val img = BufferedImage(w, h, BufferedImage.TYPE_INT_RGB).also { im -> im.createGraphics().also { g -> panel.paint(g); g.dispose() } }
+            val pngOut = File(outFile.parentFile ?: File("."), outFile.nameWithoutExtension + ".png")
+            ImageIO.write(img, "png", pngOut)
+            println("rendered ${pngOut.path} ${img.width}x${img.height}")
+        }
+        exitProcess(0)
+    }
     if (args.isNotEmpty() && args[0] == "--compare") { // 原本と変換後を AICAD ビューワで描き 左=原本 中=変換後 右=差分(赤=原本だけ 青=変換後だけ)を 1 枚に: --compare <原本.sfc> <変換後.sfc> <out.png> [px/mm]
         if (args.size !in 4..5) { System.err.println("usage: --compare <orig.sfc> <conv.sfc> <out.png> [px/mm]"); exitProcess(64) }
         System.setProperty("java.awt.headless", "true")
