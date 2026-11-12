@@ -14,6 +14,12 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
+    if (args.isNotEmpty() && args[0] == "--inspect-layout") {
+        handleInspectLayout(args)
+    }
+    if (args.isNotEmpty() && args[0] == "--stamp") {
+        handleStamp(args)
+    }
     if (args.contains("--in-place")) {
         val simplify = "--simplify" in args
         val positional = args.filterNot { it == "--in-place" || it == "--simplify" }
@@ -534,4 +540,135 @@ fun thumbnailJpeg(sfc: File): ByteArray {
     val img = BufferedImage(200, 200, BufferedImage.TYPE_INT_RGB)
     img.createGraphics().also { g -> g.color = java.awt.Color.WHITE; g.fillRect(0, 0, 200, 200); panel.paint(g); g.dispose() }
     return java.io.ByteArrayOutputStream().also { ImageIO.write(img, "jpg", it) }.toByteArray()
+}
+
+/** --inspect-layout <file.sfc> [--json] の CLI ハンドラ */
+private fun handleInspectLayout(args: Array<String>) {
+    if (args.size < 2) {
+        System.err.println("usage: --inspect-layout <file.sfc> [--json]")
+        exitProcess(64)
+    }
+    val inFile = File(args[1])
+    if (!inFile.isFile) {
+        System.err.println("ファイルが見つかりません: ${inFile.path}")
+        exitProcess(2)
+    }
+    val layout = com.jpaver.trianglelist.agent.SpatialLayoutInspector.inspect(inFile)
+    if ("--json" in args) {
+        val json = com.google.gson.GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create().toJson(layout)
+        println(json)
+    } else {
+        val us = java.util.Locale.US
+        println("=== 空間レイアウト解析: ${inFile.name} ===")
+        println("用紙サイズ: ${layout.paperSize} (${layout.paperWidthMm} x ${layout.paperHeightMm} mm)")
+        println("作図縮尺: 1/${layout.scaleDenominator.toInt()} (作図座標乗数: ${layout.sfcUnitMultiplier})")
+        println("標題欄(タイトル枠): [${String.format(us, "%.1f", layout.titleBoxMm.x0)}, ${String.format(us, "%.1f", layout.titleBoxMm.y0)}] .. [${String.format(us, "%.1f", layout.titleBoxMm.x1)}, ${String.format(us, "%.1f", layout.titleBoxMm.y1)}] mm (幅${String.format(us, "%.1f", layout.titleBoxMm.width)}mm, 高${String.format(us, "%.1f", layout.titleBoxMm.height)}mm)")
+        if (layout.mainTitleText != null) {
+            println("主図面名: 「${layout.mainTitleText}」 (位置: ${String.format(us, "%.1f", layout.mainTitleBoundsMm?.x0)}mm, ${String.format(us, "%.1f", layout.mainTitleBoundsMm?.y0)}mm)")
+        }
+        println("利用可能なアンカー:")
+        layout.anchors.forEach { (k, a) ->
+            println("  - $k: ${a.description} -> (${String.format(us, "%.1f", a.xMm)}mm, ${String.format(us, "%.1f", a.yMm)}mm)")
+        }
+    }
+    exitProcess(0)
+}
+
+/** --stamp <in.sfc> <out.sfc> --text <text> [...] の CLI ハンドラ */
+private fun handleStamp(args: Array<String>) {
+    var text: String? = null
+    var anchor = "title-box-top"
+    var marginMm: Double = 3.0
+    var heightMm: Double = 5.0
+    var color = "red"
+    var layer = "C-TTL"
+    var pngFile: File? = null
+    val positional = mutableListOf<String>()
+
+    var i = 1
+    while (i < args.size) {
+        when (val arg = args[i]) {
+            "--text" -> {
+                if (i + 1 >= args.size) { System.err.println("--text の値が必要です"); exitProcess(64) }
+                text = args[++i]
+            }
+            "--anchor" -> {
+                if (i + 1 >= args.size) { System.err.println("--anchor の値が必要です"); exitProcess(64) }
+                anchor = args[++i]
+            }
+            "--margin-mm" -> {
+                if (i + 1 >= args.size) { System.err.println("--margin-mm の値が必要です"); exitProcess(64) }
+                val v = args[++i].toDoubleOrNull()
+                if (v == null || v < 0.0) { System.err.println("不正な --margin-mm: ${args[i]} (0以上の数値を指定してください)"); exitProcess(64) }
+                marginMm = v
+            }
+            "--height-mm" -> {
+                if (i + 1 >= args.size) { System.err.println("--height-mm の値が必要です"); exitProcess(64) }
+                val v = args[++i].toDoubleOrNull()
+                if (v == null || v <= 0.0) { System.err.println("不正な --height-mm: ${args[i]} (正の数値を指定してください)"); exitProcess(64) }
+                heightMm = v
+            }
+            "--color" -> {
+                if (i + 1 >= args.size) { System.err.println("--color の値が必要です"); exitProcess(64) }
+                color = args[++i]
+            }
+            "--layer" -> {
+                if (i + 1 >= args.size) { System.err.println("--layer の値が必要です"); exitProcess(64) }
+                layer = args[++i]
+            }
+            "--png" -> {
+                if (i + 1 >= args.size) { System.err.println("--png の値が必要です"); exitProcess(64) }
+                pngFile = File(args[++i])
+            }
+            else -> {
+                if (arg.startsWith("--")) {
+                    System.err.println("未知のオプション: $arg")
+                    exitProcess(64)
+                }
+                positional.add(arg)
+            }
+        }
+        i++
+    }
+
+    if (text.isNullOrBlank()) {
+        System.err.println("--text <文字列> が必要です (空文字は不可)")
+        exitProcess(64)
+    }
+    if (positional.size < 2) {
+        System.err.println("usage: --stamp <in.sfc> <out.sfc> --text <text> [--anchor <title-box-top|title-right|...>] [--margin-mm <mm>] [--height-mm <mm>] [--color <red|yellow|white>] [--layer <layer>] [--png <crop.png>]")
+        exitProcess(64)
+    }
+
+    val inFile = File(positional[0])
+    val outFile = File(positional[1])
+
+    if (!inFile.isFile) {
+        System.err.println("入力ファイルが見つかりません: ${inFile.path}")
+        exitProcess(2)
+    }
+    if (inFile.canonicalFile == outFile.canonicalFile) {
+        System.err.println("入力と出力に同じファイルは指定できません: ${inFile.path}")
+        exitProcess(64)
+    }
+
+    val options = com.jpaver.trianglelist.agent.SemanticStamper.StampOptions(
+        text = text,
+        anchor = anchor,
+        marginMm = marginMm,
+        heightMm = heightMm,
+        colorName = color,
+        layer = layer,
+        cropPng = pngFile
+    )
+    val res = com.jpaver.trianglelist.agent.SemanticStamper.stamp(inFile, outFile, options)
+    if (!res.success) {
+        System.err.println("スタンプ失敗: ${res.message}")
+        exitProcess(2)
+    }
+    println(res.message)
+    if (res.cropPngFile != null) {
+        println("局所プレビュー生成: ${res.cropPngFile.absolutePath}")
+    }
+    exitProcess(0)
 }
