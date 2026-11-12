@@ -3,6 +3,7 @@ package com.jpaver.trianglelist.agent
 import com.jpaver.trianglelist.dxf.DxfParseResult
 import com.jpaver.trianglelist.dxf.DxfText
 import com.jpaver.trianglelist.dxf.SfcParser
+import com.jpaver.trianglelist.dxf.SfcFeatureArguments
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
@@ -75,63 +76,39 @@ object SpatialLayoutInspector {
         val paperHeightMm = 594.0
         val paperSize = "A1"
 
-        // 2. 作図スケールと raw SFC 座標系への乗数 (sfcUnitMultiplier) の導出
-        // 生テキストの座標を正規表現で走査し、SfcParserが用紙mmへ縮小する前のスケールを推定
-        val rawCoords = Regex("""text_string_feature\('[^']*','[^']*','[^']*',\\?'([^'\\]*)\\?',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)'""")
-            .findAll(rawSfcText)
-            .mapNotNull { m ->
-                val txt = m.groupValues[1]
-                val rx = m.groupValues[2].toDoubleOrNull() ?: return@mapNotNull null
-                val ry = m.groupValues[3].toDoubleOrNull() ?: return@mapNotNull null
-                val rh = m.groupValues[4].toDoubleOrNull() ?: return@mapNotNull null
-                Triple(txt, Pair(rx, ry), rh)
-            }.toList()
-
-        val declaredScale = parsed.drawingScaleDenominator?.toDouble() ?: 1.0
-
-        // 標題欄テキスト（工事箇所、熊本空港線など）の生X座標を検査
-        val rawTitleText = rawCoords.firstOrNull { it.first.contains("工事箇所") || it.first.contains("熊本空港線") || it.first.contains("舗装補修") }
-        val sfcUnitMultiplier = if (rawTitleText != null && rawTitleText.second.first > 1000.0) {
-            // 生座標が1000mm超（モデル空間単位）の場合、500などの縮尺係数
-            if (declaredScale > 1.0) declaredScale else (rawTitleText.second.first / 733.04)
-        } else {
-            // 生座標が1000mm以内（用紙空間直描き）
-            1.0
-        }
-
-        // 3. 標題欄 (Title Box) の検出 (用紙mm座標)
-        // A1の標準標題欄(JIS/公図基準: 幅100mm, 高さ80mm, X:721..821, Y:20..100)の境界線を探索
-        val titleLineRegex = Regex("""line_feature\('[^']*','[^']*','[^']*','[^']*',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)'""")
-        var detectedBox: RectMm? = null
-        for (m in titleLineRegex.findAll(rawSfcText)) {
-            val rx1 = m.groupValues[1].toDoubleOrNull()?.div(sfcUnitMultiplier) ?: continue
-            val ry1 = m.groupValues[2].toDoubleOrNull()?.div(sfcUnitMultiplier) ?: continue
-            val rx2 = m.groupValues[3].toDoubleOrNull()?.div(sfcUnitMultiplier) ?: continue
-            val ry2 = m.groupValues[4].toDoubleOrNull()?.div(sfcUnitMultiplier) ?: continue
-            if (kotlin.math.abs(ry1 - ry2) < 0.5 && ry1 in 95.0..105.0) {
-                val minX = min(rx1, rx2)
-                val maxX = max(rx1, rx2)
-                if (minX in 710.0..730.0 && maxX in 810.0..830.0) {
-                    detectedBox = RectMm(minX, 20.0, maxX, ry1)
-                    break
-                }
+        // 2. 標題欄上辺の実図形と部分図の配置倍率から座標系を確定する。
+        // 文字座標を既知の位置で割る推測は、縮尺表示の無い舗装展開図で誤判定した。
+        val locateRegex = Regex("""sfig_locate_feature\((.*)\)""")
+        val multipliers = buildSet {
+            add(1.0)
+            for (m in locateRegex.findAll(rawSfcText)) {
+                val a = SfcFeatureArguments.values(m.groupValues[1])
+                val sx = a.getOrNull(5)?.toDoubleOrNull() ?: continue
+                val sy = a.getOrNull(6)?.toDoubleOrNull() ?: continue
+                if (sx > 0.0 && kotlin.math.abs(sx - sy) < 1e-9) add(1.0 / sx)
             }
         }
 
-        val titleBoxTexts = parsed.texts.filter { t ->
-            t.x in 650.0..835.0 && t.y in 10.0..120.0
+        // 3. A1標題欄の上辺を実線から見つける。候補が一意でなければ書き込みを止める。
+        val titleLineRegex = Regex("""line_feature\('[^']*','[^']*','[^']*','[^']*',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)',\s*'([^']*)'""")
+        val borders = multipliers.flatMap { multiplier ->
+            titleLineRegex.findAll(rawSfcText).mapNotNull { m ->
+                val x1 = m.groupValues[1].toDoubleOrNull()?.div(multiplier) ?: return@mapNotNull null
+                val y1 = m.groupValues[2].toDoubleOrNull()?.div(multiplier) ?: return@mapNotNull null
+                val x2 = m.groupValues[3].toDoubleOrNull()?.div(multiplier) ?: return@mapNotNull null
+                val y2 = m.groupValues[4].toDoubleOrNull()?.div(multiplier) ?: return@mapNotNull null
+                if (kotlin.math.abs(y1 - y2) < 0.5 && y1 in 95.0..105.0 && min(x1, x2) in 710.0..730.0 && max(x1, x2) in 810.0..830.0)
+                    multiplier to RectMm(min(x1, x2), 20.0, max(x1, x2), y1)
+                else null
+            }.toList()
         }
-
-        val titleBoxMm: RectMm = detectedBox ?: if (titleBoxTexts.isNotEmpty()) {
-            val minX = max(660.0, titleBoxTexts.minOf { it.x } - 15.0)
-            val maxX = min(835.0, titleBoxTexts.maxOf { it.x + stringWidthWeight(it.text) * it.height } + 10.0)
-            val minY = max(10.0, titleBoxTexts.minOf { it.y } - 8.0)
-            val maxY = min(100.0, titleBoxTexts.maxOf { it.y + it.height } + 4.0)
-            RectMm(minX, minY, maxX, maxY)
-        } else {
-            // 典型的なA1標準標題欄サイズ
-            RectMm(721.0, 20.0, 821.0, 100.0)
+        val uniqueBorders = borders.distinctBy { (multiplier, box) ->
+            listOf(kotlin.math.round(multiplier * 1e6), kotlin.math.round(box.x0 * 10),
+                kotlin.math.round(box.x1 * 10), kotlin.math.round(box.y1 * 10))
         }
+        require(uniqueBorders.size == 1) { "標題欄上辺と座標倍率を一意に特定できません (候補 ${uniqueBorders.size} 件)" }
+        val (sfcUnitMultiplier, titleBoxMm) = uniqueBorders.single()
+        val declaredScale = parsed.drawingScaleDenominator?.toDouble()?.takeIf { it > 1.0 } ?: sfcUnitMultiplier
 
         // 4. 主図面名 (Main Title) の検出
         // 標題欄外で文字高 >= 6.0mm、または「平面図」「横断図」「舗装展開図」「区画線」を含む大文字

@@ -582,6 +582,8 @@ private fun handleStamp(args: Array<String>) {
     var heightMm: Double = 5.0
     var color = "red"
     var layer = "C-TTL"
+    var moveExisting = false
+    var matchText: String? = null
     var pngFile: File? = null
     val positional = mutableListOf<String>()
 
@@ -616,6 +618,11 @@ private fun handleStamp(args: Array<String>) {
                 if (i + 1 >= args.size) { System.err.println("--layer の値が必要です"); exitProcess(64) }
                 layer = args[++i]
             }
+            "--move-existing" -> moveExisting = true
+            "--match-text" -> {
+                if (i + 1 >= args.size) { System.err.println("--match-text の値が必要です"); exitProcess(64) }
+                matchText = args[++i]
+            }
             "--png" -> {
                 if (i + 1 >= args.size) { System.err.println("--png の値が必要です"); exitProcess(64) }
                 pngFile = File(args[++i])
@@ -636,7 +643,7 @@ private fun handleStamp(args: Array<String>) {
         exitProcess(64)
     }
     if (positional.size < 2) {
-        System.err.println("usage: --stamp <in.sfc> <out.sfc> --text <text> [--anchor <title-box-top|title-right|...>] [--margin-mm <mm>] [--height-mm <mm>] [--color <red|yellow|white>] [--layer <layer>] [--png <crop.png>]")
+        System.err.println("usage: --stamp <in.sfc> <out.sfc> --text <text> [--move-existing] [--match-text <元の文字>] [--anchor <title-box-top|title-right|...>] [--margin-mm <mm>] [--height-mm <mm>] [--color <red|yellow|white>] [--layer <layer>] [--png <crop.png>]")
         exitProcess(64)
     }
 
@@ -659,6 +666,8 @@ private fun handleStamp(args: Array<String>) {
         heightMm = heightMm,
         colorName = color,
         layer = layer,
+        moveExisting = moveExisting,
+        matchText = matchText,
         cropPng = pngFile
     )
     val res = com.jpaver.trianglelist.agent.SemanticStamper.stamp(inFile, outFile, options)

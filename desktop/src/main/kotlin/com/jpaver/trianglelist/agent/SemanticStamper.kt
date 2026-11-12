@@ -2,6 +2,7 @@ package com.jpaver.trianglelist.agent
 
 import com.jpaver.trianglelist.cadview.AwtCadPanel
 import com.jpaver.trianglelist.dxf.SfcParser
+import com.jpaver.trianglelist.dxf.SfcFeatureArguments
 import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.charset.Charset
@@ -27,6 +28,8 @@ object SemanticStamper {
         val colorName: String = "red",            // "red", "yellow", "white"
         val layer: String = "C-TTL",              // SFC出力レイヤ (既定: C-TTL)
         val alignH: Int? = null,                  // 0=下左, 1=下中央, 2=下右 (null=アンカー規定)
+        val moveExisting: Boolean = false,        // 同じ文字を追加せず、近くにある既存の文字を移動・サイズ変更
+        val matchText: String? = null,            // moveExisting 時に探す元の文字列 (既定: text)
         val cropPng: File? = null                 // 局所クロップ画像の出力先
     )
 
@@ -56,7 +59,13 @@ object SemanticStamper {
     /**
      * SFC文字列へスタンプして出力ファイルへアトミック書き出しする。
      */
-    fun stampText(sfcContent: String, outputFile: File, options: StampOptions): StampResult {
+    fun stampText(sfcContent: String, outputFile: File, options: StampOptions): StampResult = try {
+        stampTextChecked(sfcContent, outputFile, options)
+    } catch (e: Exception) {
+        StampResult(false, e.message ?: "図面の解析または配置に失敗しました", Double.NaN, Double.NaN, Double.NaN, Double.NaN, options.heightMm, Double.NaN)
+    }
+
+    private fun stampTextChecked(sfcContent: String, outputFile: File, options: StampOptions): StampResult {
         // 1. 空間レイアウトの解析
         val layout = SpatialLayoutInspector.inspect(sfcContent)
 
@@ -105,6 +114,11 @@ object SemanticStamper {
         val sfcH = options.heightMm * sfcUnitMultiplier
         val textWeight = SpatialLayoutInspector.stringWidthWeight(options.text)
         val sfcW = textWeight * sfcH
+
+        if (options.moveExisting) {
+            val moved = moveExistingText(sfcContent, options, targetXMm, targetYMm, finalAlignH)
+            return writeStamp(moved.content, outputFile, options, targetXMm, targetYMm, moved.rawX, moved.rawY, moved.rawHeight)
+        }
 
         // 4. SFCテキストフィーチャ文字列の生成
         val sfcColor = when (options.colorName.lowercase()) {
@@ -172,18 +186,23 @@ object SemanticStamper {
             sfcContent + newline + newBlock
         }
 
+        return writeStamp(newContent, outputFile, options, targetXMm, targetYMm, sfcX, sfcY, sfcH)
+    }
+
+    private fun writeStamp(content: String, outputFile: File, options: StampOptions,
+                           xMm: Double, yMm: Double, xDrawing: Double, yDrawing: Double, hDrawing: Double): StampResult {
         // 6. SFC完全性検証 (機械監査)
-        val validationResult = SfcIntegrityValidator.validateContent(newContent)
+        val validationResult = SfcIntegrityValidator.validateContent(content)
         if (!validationResult.isValid) {
             val errMsg = "SFC完全性検証エラー: " + validationResult.errors.joinToString("; ")
-            return StampResult(false, errMsg, targetXMm, targetYMm, sfcX, sfcY, options.heightMm, sfcH)
+            return StampResult(false, errMsg, xMm, yMm, xDrawing, yDrawing, options.heightMm, hDrawing)
         }
 
         // 7. アトミック書き出し
         outputFile.parentFile?.mkdirs()
         val tmpFile = File(outputFile.parentFile, "${outputFile.name}.tmp")
         try {
-            tmpFile.writeText(newContent, MS932)
+            tmpFile.writeText(content, MS932)
             java.nio.file.Files.move(
                 tmpFile.toPath(),
                 outputFile.toPath(),
@@ -192,31 +211,123 @@ object SemanticStamper {
             )
         } catch (e: Exception) {
             tmpFile.delete()
-            return StampResult(false, "ファイル書き込み例外: ${e.message}", targetXMm, targetYMm, sfcX, sfcY, options.heightMm, sfcH)
+            return StampResult(false, "ファイル書き込み例外: ${e.message}", xMm, yMm, xDrawing, yDrawing, options.heightMm, hDrawing)
         }
 
         // 7. 局所クロップ画像の生成 (自己検証用)
         var cropFileOut: File? = null
         if (options.cropPng != null) {
             try {
-                cropFileOut = renderCropPreview(newContent, targetXMm, targetYMm, options.cropPng)
+                cropFileOut = renderCropPreview(content, xMm, yMm, options.cropPng)
             } catch (e: Exception) {
                 System.err.println("局所プレビュー生成警告: ${e.message}")
             }
         }
 
-        val msg = "スタンプ成功: 「${options.text}」 用紙(${String.format(java.util.Locale.US, "%.1f", targetXMm)}mm, ${String.format(java.util.Locale.US, "%.1f", targetYMm)}mm) / 作図座標(${String.format(java.util.Locale.US, "%.2f", sfcX)}, ${String.format(java.util.Locale.US, "%.2f", sfcY)})"
+        val msg = "スタンプ成功: 「${options.text}」 用紙(${String.format(java.util.Locale.US, "%.1f", xMm)}mm, ${String.format(java.util.Locale.US, "%.1f", yMm)}mm) / 作図座標(${String.format(java.util.Locale.US, "%.2f", xDrawing)}, ${String.format(java.util.Locale.US, "%.2f", yDrawing)})"
         return StampResult(
             success = true,
             message = msg,
-            placedXMm = targetXMm,
-            placedYMm = targetYMm,
-            placedXDrawing = sfcX,
-            placedYDrawing = sfcY,
+            placedXMm = xMm,
+            placedYMm = yMm,
+            placedXDrawing = xDrawing,
+            placedYDrawing = yDrawing,
             heightMm = options.heightMm,
-            heightDrawing = sfcH,
+            heightDrawing = hDrawing,
             cropPngFile = cropFileOut
         )
+    }
+
+    private data class MovedText(val content: String, val rawX: Double, val rawY: Double, val rawHeight: Double)
+
+    private fun moveExistingText(source: String, options: StampOptions, xMm: Double, yMm: Double, alignH: Int): MovedText {
+        val parsed = SfcParser().parse(source)
+        val layout = SpatialLayoutInspector.inspect(source)
+        val match = options.matchText ?: options.text
+        require(match.isNotBlank()) { "既存文字の検索文字列が空です" }
+        data class Candidate(val id: Int, val args: String, val text: com.jpaver.trianglelist.dxf.DxfText, val raw: List<String>)
+        val featureRegex = Regex("""#(\d+)\s*=\s*text_string_feature\((.*)\)""")
+        val candidates = source.lineSequence().mapNotNull { line ->
+            val m = featureRegex.find(line) ?: return@mapNotNull null
+            val raw = SfcFeatureArguments.values(m.groupValues[2])
+            if (raw.getOrNull(3) != match) return@mapNotNull null
+            val id = m.groupValues[1].toInt()
+            val text = parsed.texts.firstOrNull { it.sourceId == id } ?: return@mapNotNull null
+            Candidate(id, m.groupValues[2], text, raw)
+        }.filter { candidate ->
+            val t = candidate.text
+            when {
+                options.anchor.startsWith("title-box-top") ->
+                    t.x in (layout.titleBoxMm.x0 - 10.0)..(layout.titleBoxMm.x1 + 10.0) &&
+                        t.y in (layout.titleBoxMm.y1 - 12.0)..(layout.titleBoxMm.y1 + 15.0)
+                options.anchor == "title-left" || options.anchor == "title-right" ->
+                    layout.mainTitleBoundsMm?.let { box ->
+                        t.x in (box.x0 - 60.0)..(box.x1 + 60.0) && t.y in (box.y0 - 15.0)..(box.y1 + 15.0)
+                    } ?: false
+                else -> false
+            }
+        }.sortedBy { kotlin.math.hypot(it.text.x - xMm, it.text.y - yMm) }.toList()
+        require(candidates.isNotEmpty()) { "指定した標題欄または図面名の近くに既存文字「$match」が見つかりません" }
+        val target = candidates.first()
+        val distance = kotlin.math.hypot(target.text.x - xMm, target.text.y - yMm)
+        val maxDistance = if (options.anchor.startsWith("title-box-top")) 75.0 else 40.0
+        require(distance <= maxDistance) { "既存文字「$match」が指定位置の${maxDistance.toInt()}mm以内にありません" }
+        require(candidates.size == 1 || kotlin.math.hypot(candidates[1].text.x - xMm, candidates[1].text.y - yMm) - distance > 2.0) {
+            "既存文字「$match」の候補が複数あり、対象を特定できません"
+        }
+        require(target.text.rotation.let { kotlin.math.abs(it % 360.0) < 1e-6 }) { "回転文字の移動には対応していません" }
+        val rawHeight = target.raw.getOrNull(6)?.toDoubleOrNull() ?: error("文字高を読み取れません")
+        val rawWidth = target.raw.getOrNull(7)?.toDoubleOrNull() ?: error("文字幅を読み取れません")
+        require(rawHeight > 0.0 && target.text.height > 0.0) { "文字高が不正です" }
+        val unitsPerMm = rawHeight / target.text.height
+        val oldX = target.raw[4].toDoubleOrNull() ?: error("文字X座標を読み取れません")
+        val oldY = target.raw[5].toDoubleOrNull() ?: error("文字Y座標を読み取れません")
+        val newWidthMm = rawWidth / rawHeight * options.heightMm *
+            (SpatialLayoutInspector.stringWidthWeight(options.text) / SpatialLayoutInspector.stringWidthWeight(match))
+        val left = when (alignH) { 1 -> xMm - newWidthMm / 2; 2 -> xMm - newWidthMm; else -> xMm }
+        val right = left + newWidthMm
+        require(left >= 20.0 && right <= layout.paperWidthMm - 20.0 && yMm >= 20.0 && yMm + options.heightMm <= layout.paperHeightMm - 20.0) {
+            "文字が用紙の余白を越えます"
+        }
+        if (options.anchor.startsWith("title-box-top")) require(yMm >= layout.titleBoxMm.y1 + options.marginMm - 1e-6) {
+            "文字が標題欄に重なります"
+        }
+        if (options.anchor == "title-left") require(right <= (layout.mainTitleBoundsMm?.x0 ?: error("図面名がありません")) - options.marginMm + 1e-6) {
+            "文字が図面名に重なります"
+        }
+        if (options.anchor == "title-right") require(left >= (layout.mainTitleBoundsMm?.x1 ?: error("図面名がありません")) + options.marginMm - 1e-6) {
+            "文字が図面名に重なります"
+        }
+        val overlap = parsed.texts.firstOrNull { other ->
+            if (other.sourceId == target.id || other.text.isBlank() || other.height <= 0.0) return@firstOrNull false
+            val w = SpatialLayoutInspector.stringWidthWeight(other.text) * other.height
+            val x0 = when (other.alignH) { 1 -> other.x - w / 2; 2 -> other.x - w; else -> other.x }
+            val y0 = when (other.alignV) { 2 -> other.y - other.height / 2; 3 -> other.y - other.height; else -> other.y }
+            left < x0 + w + 0.4 && right > x0 - 0.4 && yMm < y0 + other.height + 0.4 && yMm + options.heightMm > y0 - 0.4
+        }
+        require(overlap == null) { "文字「${overlap!!.text}」と重なります" }
+        fun num(value: Double) = String.format(java.util.Locale.ROOT, "%.6f", value)
+        val newX = oldX + (xMm - target.text.x) * unitsPerMm
+        val newY = oldY + (yMm - target.text.y) * unitsPerMm
+        val newHeight = options.heightMm * unitsPerMm
+        val changed = SfcFeatureArguments.replace(target.args, mapOf(
+            3 to options.text,
+            4 to num(newX),
+            5 to num(newY),
+            6 to num(newHeight),
+            7 to num(newWidthMm * unitsPerMm),
+            11 to (alignH + 1).toString()
+        ))
+        val featureLine = Regex("""(#${target.id}\s*=\s*text_string_feature\()${Regex.escape(target.args)}(\))""")
+        require(featureLine.findAll(source).count() == 1) { "既存文字の定義を一意に特定できません" }
+        val content = source.replace(featureLine) { it.groupValues[1] + changed + it.groupValues[2] }
+        val verified = SfcParser().parse(content).texts.firstOrNull { it.sourceId == target.id }
+            ?: error("移動後の文字を読み戻せません")
+        require(kotlin.math.abs(verified.x - xMm) < 0.1 && kotlin.math.abs(verified.y - yMm) < 0.1 &&
+            kotlin.math.abs(verified.height - options.heightMm) < 0.1) {
+            "移動後の用紙座標または文字高が指定値と一致しません"
+        }
+        return MovedText(content, newX, newY, newHeight)
     }
 
     /**
