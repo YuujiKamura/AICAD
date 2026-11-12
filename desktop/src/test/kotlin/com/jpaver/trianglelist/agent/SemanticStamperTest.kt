@@ -129,18 +129,17 @@ class SemanticStamperTest {
     fun `実図面5枚の標題欄と縮尺を部分図の配置倍率から特定すること`() {
         assumeTrue("実図面が無い環境では実図面テストをスキップ", sampleDir.isDirectory)
         val examples = mapOf(
-            "完成図面_第1号_平面図.sfc" to (500.0 to 500.0),
-            "完成図面_横断図（1）.SFC" to (100.0 to 1.0),
-            "完成図面_横断図（2）.SFC" to (100.0 to 1.0),
-            "完成図面_第4号_舗装展開図.sfc" to (500.0 to 500.0),
-            "完成図面_第5号_区画線平面図.sfc" to (500.0 to 500.0)
+            "完成図面_第1号_平面図.sfc" to 500.0,
+            "完成図面_横断図（1）.SFC" to 1.0,
+            "完成図面_横断図（2）.SFC" to 1.0,
+            "完成図面_第4号_舗装展開図.sfc" to 500.0,
+            "完成図面_第5号_区画線平面図.sfc" to 500.0
         )
         for ((name, expected) in examples) {
             val file = File(sampleDir, name)
             assertTrue(file.isFile, "実図面が不足しています: $name")
             val layout = SpatialLayoutInspector.inspect(file)
-            assertEquals(expected.first, layout.scaleDenominator, 0.01, name)
-            assertEquals(expected.second, layout.sfcUnitMultiplier, 0.01, name)
+            assertEquals(expected, layout.sfcUnitMultiplier, 0.01, name)
             assertEquals(721.0, layout.titleBoxMm.x0, 0.1, name)
             assertEquals(821.0, layout.titleBoxMm.x1, 0.1, name)
             assertEquals(100.0, layout.titleBoxMm.y1, 0.1, name)

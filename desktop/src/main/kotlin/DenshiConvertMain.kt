@@ -561,7 +561,7 @@ private fun handleInspectLayout(args: Array<String>) {
         val us = java.util.Locale.US
         println("=== 空間レイアウト解析: ${inFile.name} ===")
         println("用紙サイズ: ${layout.paperSize} (${layout.paperWidthMm} x ${layout.paperHeightMm} mm)")
-        println("作図縮尺: 1/${layout.scaleDenominator.toInt()} (作図座標乗数: ${layout.sfcUnitMultiplier})")
+        println("標題欄上辺から求めた作図座標乗数: ${layout.sfcUnitMultiplier} (図面の表記縮尺は確定しません)")
         println("標題欄(タイトル枠): [${String.format(us, "%.1f", layout.titleBoxMm.x0)}, ${String.format(us, "%.1f", layout.titleBoxMm.y0)}] .. [${String.format(us, "%.1f", layout.titleBoxMm.x1)}, ${String.format(us, "%.1f", layout.titleBoxMm.y1)}] mm (幅${String.format(us, "%.1f", layout.titleBoxMm.width)}mm, 高${String.format(us, "%.1f", layout.titleBoxMm.height)}mm)")
         if (layout.mainTitleText != null) {
             println("主図面名: 「${layout.mainTitleText}」 (位置: ${String.format(us, "%.1f", layout.mainTitleBoundsMm?.x0)}mm, ${String.format(us, "%.1f", layout.mainTitleBoundsMm?.y0)}mm)")

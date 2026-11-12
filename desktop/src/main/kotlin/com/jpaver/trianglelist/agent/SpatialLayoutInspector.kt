@@ -39,7 +39,6 @@ object SpatialLayoutInspector {
         val paperSize: String,              // "A1", "A2", "A3", "A0"
         val paperWidthMm: Double,           // 841.0
         val paperHeightMm: Double,          // 594.0
-        val scaleDenominator: Double,       // 500.0, 100.0, 1.0 など
         val sfcUnitMultiplier: Double,      // 作図座標への乗算係数 (1/500図面なら500.0, 用紙直描きなら1.0)
         val titleBoxMm: RectMm,             // 標題欄の外接矩形 (用紙mm)
         val mainTitleText: String?,         // 主図面名 ("平面図", "横断図（1）" など)
@@ -108,7 +107,6 @@ object SpatialLayoutInspector {
         }
         require(uniqueBorders.size == 1) { "標題欄上辺と座標倍率を一意に特定できません (候補 ${uniqueBorders.size} 件)" }
         val (sfcUnitMultiplier, titleBoxMm) = uniqueBorders.single()
-        val declaredScale = parsed.drawingScaleDenominator?.toDouble()?.takeIf { it > 1.0 } ?: sfcUnitMultiplier
 
         // 4. 主図面名 (Main Title) の検出
         // 標題欄外で文字高 >= 6.0mm、または「平面図」「横断図」「舗装展開図」「区画線」を含む大文字
@@ -185,7 +183,6 @@ object SpatialLayoutInspector {
             paperSize = paperSize,
             paperWidthMm = paperWidthMm,
             paperHeightMm = paperHeightMm,
-            scaleDenominator = declaredScale,
             sfcUnitMultiplier = sfcUnitMultiplier,
             titleBoxMm = titleBoxMm,
             mainTitleText = mainTitle?.text,
