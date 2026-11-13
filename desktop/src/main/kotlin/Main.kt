@@ -803,6 +803,20 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                     out.write((o.oneLine() + "\n").toByteArray(Charsets.UTF_8))
                                 }
                             }
+                            line.startsWith("tfv_separate ") -> {
+                                // tfv_separate <in.tfv> => <out.tfv> <prefix> <layerName> [hidden|visible]
+                                val parts = line.removePrefix("tfv_separate ").trim().split(" => ")
+                                val tail = parts.getOrNull(1)?.trim()?.split(" ")?.filter { it.isNotEmpty() }
+                                val visibility = tail?.getOrNull(3) ?: "hidden"
+                                if (parts.size != 2 || tail == null || tail.size !in 3..4 || visibility !in setOf("hidden", "visible")) {
+                                    out.write("error: usage: tfv_separate <in.tfv> => <out.tfv> <prefix> <layerName> [hidden|visible]\n".toByteArray(Charsets.UTF_8))
+                                } else {
+                                    val msg = try {
+                                        com.jpaver.trianglelist.agent.TfvLayerEditor.separateFile(java.io.File(parts[0].trim()), java.io.File(tail[0]), tail[1], tail[2], visibility == "visible")
+                                    } catch (e: Exception) { "error: " + e.message }
+                                    out.write((msg + "\n").toByteArray(Charsets.UTF_8))
+                                }
+                            }
                             line == "layers" -> {
                                 out.write((AgentLayers.listing() + "\n").toByteArray(Charsets.UTF_8))
                             }

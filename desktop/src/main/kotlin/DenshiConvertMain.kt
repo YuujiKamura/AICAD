@@ -14,6 +14,16 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
+    if (args.isNotEmpty() && args[0] == "--tfv-separate") {
+        // --tfv-separate <in.tfv> <out.tfv> <prefix> <layerName> [hidden|visible]  (CP の tfv_separate と同じ)
+        if (args.size !in 5..6 || (args.size == 6 && args[5] !in setOf("hidden", "visible"))) {
+            System.err.println("usage: --tfv-separate <in.tfv> <out.tfv> <prefix> <layerName> [hidden|visible]"); exitProcess(64)
+        }
+        try {
+            println(com.jpaver.trianglelist.agent.TfvLayerEditor.separateFile(File(args[1]), File(args[2]), args[3], args[4], args.getOrNull(5) == "visible"))
+            exitProcess(0)
+        } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
+    }
     if (args.isNotEmpty() && args[0] == "--inspect-layout") {
         handleInspectLayout(args)
     }

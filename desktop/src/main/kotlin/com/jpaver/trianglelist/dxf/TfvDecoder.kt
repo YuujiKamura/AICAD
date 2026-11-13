@@ -193,8 +193,17 @@ class TfvDecoder {
 
     // ---- レイヤ表 ------------------------------------------------------------------------------
 
-    /** レイヤ表を持つブロック(最初に見つかったもの)から、名前と旗を表の順番どおりに読む。 */
+    /**
+     * レイヤ表を持つブロックから名前・旗・層番号を読む。
+     * 実ファイルの形(塊 0x1001)なら [TfvLayerTable] で各レイヤの番号欄の値を層番号にする(表の順番ではない。2026-11-13 横断図(2) で確認)。
+     * その形が無い時だけ、旧来の「13 + 表の順番」で読む。
+     */
     internal fun parseLayerTable(streams: List<ByteArray>): List<Layer> {
+        for (buf in streams) {
+            val body = TfvContainer.innerChunks(buf)?.firstOrNull { it.tag == TfvLayerTable.TAG }?.data ?: continue
+            val t = TfvLayerTable.parse(body) ?: continue
+            return t.entries.map { Layer(it.id, it.name, it.flag) }
+        }
         for (buf in streams) {
             val found = mutableListOf<Pair<String, Int>>()
             var i = 0
