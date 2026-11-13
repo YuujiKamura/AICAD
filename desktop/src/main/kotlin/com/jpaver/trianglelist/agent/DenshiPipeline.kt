@@ -163,6 +163,9 @@ object DenshiPipeline {
         }
         val r = DxfToSfc.convert(parsed, title = input.nameWithoutExtension, fileName = output.name)
         if (r.sfc.isEmpty()) return Outcome(false, listOf("no shapes read: $inPath"))
+        // 輪郭・表題欄が紙外/密集範囲の外として落ちた図面は図面として成り立たない。書かずに ERROR(2026-11-13 第1・5号で WARN のまま ok を返していた)
+        if (r.droppedTitle.isNotEmpty()) return Outcome(false, notes + listOf(
+            "[E6-TITLE-DROPPED] ERROR 輪郭・表題欄の図形が変換で落ちる(書き出さない): ${r.droppedTitle} simplified: ${r.skipped}"))
         output.writeBytes(r.sfc.toByteArray(Charset.forName("MS932")))
         notes += "layers=${r.layers} scale=1/${Math.round(1.0 / r.scale)}"
         if (r.unmapped.isNotEmpty()) notes += "unmapped layers (to C-DOC): ${r.unmapped}"

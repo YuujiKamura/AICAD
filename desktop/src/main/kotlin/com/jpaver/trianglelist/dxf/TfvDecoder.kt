@@ -22,8 +22,19 @@ object TfvCodes {
     /** 線種(レコード +26) → SXF の線種番号。1=実線 2=破線 7=点線 8=一点鎖線 */
     val LINETYPE_TO_SXF: Map<Int, Int> = mapOf(0x01 to 1, 0x1B to 2, 0x20 to 7, 0x21 to 8)
 
-    /** 線幅(レコード +28) → SXF の線幅番号。1=0.13 2=0.18 3=0.25 4=0.35 5=0.5 8=1.4mm */
-    val WIDTH_TO_SXF: Map<Int, Int> = mapOf(0x01 to 1, 0x05 to 5, 0x07 to 1, 0x09 to 2, 0x0A to 3, 0x0B to 4, 0x0C to 8)
+    /**
+     * 線幅(レコード +28) → SXF の線幅番号。1=0.13 2=0.18 3=0.25 4=0.35 5=0.5 8=1.4mm。
+     * 0x08 は 2026-11-13 横断図(1) の約 540 図形(塗り含む)と CADWe'll の SFC の突き合わせで線幅 1(0.13mm)。
+     */
+    val WIDTH_TO_SXF: Map<Int, Int> = mapOf(0x01 to 1, 0x05 to 5, 0x07 to 1, 0x08 to 1, 0x09 to 2, 0x0A to 3, 0x0B to 4, 0x0C to 8)
+
+    /** 種別欄(レコード +14)の印 0x40000000。折れ線(種別 56)に付くと単色の塗り(H の PDF 実験・CADWe'll の SFC の fill_area_style_colour と件数一致) */
+    const val FILL_FLAG: Int = 0x40000000
+
+    /** 長さ 72 のレコードの種別(下位バイト)。56=3頂点の折れ線(印 FILL_FLAG なら塗り) 57=塗り・寸法の局所座標(原点と単位ベクトル。図形ではない) 72=円弧 */
+    const val TYPE_POLY3 = 56
+    const val TYPE_LOCAL_FRAME = 57
+    const val TYPE_ARC = 72
 
     /**
      * 文字の配置フラグ → (水平0左/1中/2右, 垂直0基準/1下/2中/3上)。
@@ -105,6 +116,7 @@ class TfvDecoder(
         val arcs = mutableListOf<DxfArc>()
         val polys = mutableListOf<DxfLwPolyline>()
         val texts = mutableListOf<DxfText>()
+        val hatches = mutableListOf<DxfHatch>()
         val textAligns = mutableListOf<Int>()
 
         for (buf in streams) {
@@ -157,24 +169,36 @@ class TfvDecoder(
                         val x1 = f64(buf, p + 30); val y1 = f64(buf, p + 38); val x2 = f64(buf, p + 46); val y2 = f64(buf, p + 54)
                         if (inBounds(x1, y1) && inBounds(x2, y2) && keep()) lines += DxfLine(x1, y1, x2, y2, colour(), layerName, lineType(), width())
                     }
-                    recLen == 72 -> if (tvalType == 56) { // 3頂点ポリライン
-                        val pts = vertices(buf, p + 38, 3)
-                        if (pts.isNotEmpty() && keep()) polys += DxfLwPolyline(pts, false, colour(), layerName, lineType(), width())
-                    } else { // 円弧。始点→終点は反時計回り(CADWe'll の SXF 出力で確認)
-                        val cx = f64(buf, p + 30); val cy = f64(buf, p + 38); val r = f64(buf, p + 46)
-                        val sx = f64(buf, p + 54); val sy = f64(buf, p + 62); val ex = f64(buf, p + 70); val ey = f64(buf, p + 78)
-                        if (inBounds(cx, cy) && r > 0.0 && keep()) {
-                            val sa = Math.toDegrees(atan2(sy - cy, sx - cx)).let { if (it < 0) it + 360.0 else it }
-                            val ea = Math.toDegrees(atan2(ey - cy, ex - cx)).let { if (it < 0) it + 360.0 else it }
-                            arcs += DxfArc(cx, cy, r, sa, ea, colour(), layerName, lineType(), width())
+                    recLen == 72 -> when (tvalType) {
+                        TfvCodes.TYPE_POLY3 -> { // 3頂点ポリライン。印 FILL_FLAG なら塗り(直後に同じ頂点の輪郭の折れ線が普通は続く)
+                            val pts = vertices(buf, p + 38, 3)
+                            if (pts.isNotEmpty() && keep()) {
+                                if (tval and TfvCodes.FILL_FLAG != 0) hatches += DxfHatch(pts, colour(), layerName, solid = true, lineType = lineType(), lineWidth = width())
+                                else polys += DxfLwPolyline(pts, false, colour(), layerName, lineType(), width())
+                            }
                         }
+                        TfvCodes.TYPE_ARC -> { // 円弧。始点→終点は反時計回り(CADWe'll の SXF 出力で確認)。種別欄の上位(0x10000000 など)は見ない
+                            val cx = f64(buf, p + 30); val cy = f64(buf, p + 38); val r = f64(buf, p + 46)
+                            val sx = f64(buf, p + 54); val sy = f64(buf, p + 62); val ex = f64(buf, p + 70); val ey = f64(buf, p + 78)
+                            if (inBounds(cx, cy) && r > 0.0 && keep()) {
+                                val sa = Math.toDegrees(atan2(sy - cy, sx - cx)).let { if (it < 0) it + 360.0 else it }
+                                val ea = Math.toDegrees(atan2(ey - cy, ex - cx)).let { if (it < 0) it + 360.0 else it }
+                                arcs += DxfArc(cx, cy, r, sa, ea, colour(), layerName, lineType(), width())
+                            }
+                        }
+                        // 局所座標(図形ではない)。円弧と読むと幻の円弧になる(2026-11-13 横断図(1)・第1号: 中心(0,69218.758) 半径 192659 の 1 件)
+                        TfvCodes.TYPE_LOCAL_FRAME -> {}
+                        else -> unknown.getOrPut("type72") { mutableSetOf() } += tvalType
                     }
                     // 文字(種別 112)は長さが偶然 N頂点ポリラインの条件に合うことがあるので、そちらを先に除く
-                    recLen > 72 && (recLen - 24) % 16 == 0 && tvalType != 112 -> { // N頂点ポリライン
+                    recLen > 72 && (recLen - 24) % 16 == 0 && tvalType != 112 -> { // N頂点ポリライン(印 FILL_FLAG なら塗り)
                         val n = i32(buf, p + 30)
                         if (n == (recLen - 24) / 16 && n in 2..10000) {
                             val pts = vertices(buf, p + 38, n)
-                            if (pts.isNotEmpty() && keep()) polys += DxfLwPolyline(pts, false, colour(), layerName, lineType(), width())
+                            if (pts.isNotEmpty() && keep()) {
+                                if (tval and TfvCodes.FILL_FLAG != 0 && n >= 3) hatches += DxfHatch(pts, colour(), layerName, solid = true, lineType = lineType(), lineWidth = width())
+                                else polys += DxfLwPolyline(pts, false, colour(), layerName, lineType(), width())
+                            }
                         }
                     }
                     tvalType == 112 -> { // 文字
@@ -190,7 +214,7 @@ class TfvDecoder(
         }
 
         val parse = DxfParseResult(
-            lines = lines, circles = circles, arcs = arcs, lwPolylines = polys, texts = texts,
+            lines = lines, circles = circles, arcs = arcs, lwPolylines = polys, texts = texts, hatches = hatches,
             monospaceAdvance = CADWELL_ADVANCE,
         )
         return Result(parse, layers, hidden, unknown, textAligns)

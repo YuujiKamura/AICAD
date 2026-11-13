@@ -38,6 +38,7 @@ class TfvLayerSeparateMatrixTest {
             circles.map { Item(if (it.radius == TfvLayerEditor.POINT_R) Kind.POINT else Kind.CIRCLE, null, it.color, it.layer, ring(it.centerX, it.centerY, it.radius), it) } +
             arcs.map { Item(Kind.ARC, null, it.color, it.layer, ring(it.centerX, it.centerY, it.radius), it) } +
             lwPolylines.map { Item(Kind.POLYLINE, null, it.color, it.layer, it.vertices, it) } +
+            hatches.map { Item(Kind.FILL, null, it.color, it.layer, it.vertices, it) } +
             texts.map { Item(Kind.TEXT, it.text, it.color, it.layer, listOf(it.x to it.y), it) }
     }
 

@@ -42,6 +42,7 @@ class SfcFidelityTest {
         return present to (all.size - present.size)
     }
 
+    private val fillLine = Regex("""^#(\d+)\s*=\s*(fill_area_style_colour)_feature\(""", RegexOption.MULTILINE)
     private val shapeLine = Regex("""^#(\d+)\s*=\s*(line|circle|arc|polyline|text_string)_feature\(""", RegexOption.MULTILINE)
 
     private fun convert(c: Case, out: File): File {
@@ -57,6 +58,7 @@ class SfcFidelityTest {
         val tmp = Files.createTempDirectory("fidelity").toFile()
         val ghHidden = mutableMapOf<String, List<String>>()
         val ghBeforeTexts = mutableMapOf<String, List<String>>()
+        val fillCounts = mutableMapOf<String, Int>()
         for (c in cs) {
             val sfc = convert(c, File(tmp, "${c.name}_${c.fixFrame}.sfc"))
             val dec = TfvDecoder().decode(c.tfv)
@@ -76,9 +78,11 @@ class SfcFidelityTest {
                 // tfv 側: 非表示の件数はデコーダの数と一致し、デコード件数は読んだ図形の数と一致する
                 assertEquals(dec.hidden, r.hiddenByLayer, tag)
                 val p = dec.parse
-                assertEquals(p.lines.size + p.circles.size + p.arcs.size + p.lwPolylines.size + p.texts.size, r.decoded, tag)
+                assertEquals(p.lines.size + p.circles.size + p.arcs.size + p.lwPolylines.size + p.texts.size + p.hatches.count { it.solid }, r.decoded, tag)
                 // 流れの恒等式: デコード = 自動修正で除外 + 期待、期待 = 実(差が 0 なので)
-                assertEquals(r.decoded, r.dropsByFate.values.sum() + r.expected, tag)
+                // (塗りの境界の複合曲線は tfv の図形ではなく、塗り 1 件につき 1 件期待に足したものなので除く)
+                val composites = r.expectedByKey[SfcFidelity.otherKey("-", "composite_curve_org_feature")] ?: 0
+                assertEquals(r.decoded, r.dropsByFate.values.sum() + r.expected - composites, tag)
                 assertEquals(r.expected, r.actual, tag)
                 when (c.gh) {
                     Gh.SEPARATED -> {
@@ -100,13 +104,33 @@ class SfcFidelityTest {
                     }
                     Gh.NONE -> {}
                 }
-                // 輪郭・表題欄が落ちたら NG の行が出る(第1号・第5号は用紙枠が無く外れ値除外で落ちる: 2026-11-13 実測)
-                val titleNg = r.lines.any { it.startsWith("NG: 輪郭・表題欄") }
-                assertEquals(titleNg, r.status == "NG", tag)
+                // 2026-11-13 修正後: 全組で NG 0(第1・5号は用紙を輪郭線から決めるので輪郭・表題欄が落ちない)
+                assertTrue(r.status != "NG", "$tag ${r.lines.take(3)}")
+                assertTrue(r.lines.none { it.startsWith("NG: 輪郭・表題欄") }, tag)
+                assertTrue(SfcFidelity.Fate.TRIM_OUTLIER !in r.dropsByFate, "$tag ${r.dropsByFate}")
+                // 輪郭・表題欄(C-TTL*)の図形: tfv(デコード)の件数 = SFC の件数(落ちない)
+                fun ttl(m: Map<SfcFidelity.Key, Int>) = m.filterKeys { it.layer.startsWith("C-TTL") && it.kind != SfcFidelity.Kind.OTHER }.values.sum()
+                val ttlSrc = p.lines.count { DenshiLayerMap.standardLayer(it.layer)?.startsWith("C-TTL") == true } +
+                    p.lwPolylines.count { DenshiLayerMap.standardLayer(it.layer)?.startsWith("C-TTL") == true } +
+                    p.texts.count { DenshiLayerMap.standardLayer(it.layer)?.startsWith("C-TTL") == true && it.text.isNotEmpty() }
+                assertTrue(ttl(r.actualByKey) >= ttlSrc, "$tag 輪郭・表題欄 tfv=$ttlSrc SFC=${ttl(r.actualByKey)}")
+                // 幻の円弧 0、表に無いコード 0(線幅 0x08 を表に足した)
+                assertTrue(r.lines.none { it.startsWith("デコーダの誤読") }, tag)
+                assertTrue(dec.unknownCodes.isEmpty(), "$tag ${dec.unknownCodes}")
+                // 塗り: tfv の塗りレコード = デコードした塗り = SFC の fill_area_style_colour = 複合曲線
+                val fillRecs = SfcFidelity.census(c.tfv.readBytes()).shapes.count { it.kind == SfcFidelity.Kind.FILL && !it.hidden }
+                assertEquals(fillRecs, p.hatches.count { it.solid }, tag)
+                assertEquals(fillRecs, r.actualByKey.filterKeys { it.layer.endsWith("(fill_area_style_colour_feature)") }.values.sum(), tag)
+                assertEquals(fillRecs, r.actualByKey[SfcFidelity.otherKey("-", "composite_curve_org_feature")] ?: 0, tag)
+                fillCounts[c.name] = fillRecs
             }
         }
         // GH 分離の前後で、分離後に非表示になった GH= の文字は分離前の SFC に全て在る
         for ((n, hidden) in ghHidden) ghBeforeTexts[n]?.let { before -> assertEquals(hidden, before, n) }
+        // 塗りの実測(2026-11-13): 横断図(1) 6 件(CADWe'll の SFC の塗り 6 件と一致)、横断図(2) 7 件、平面図類 0 件
+        val want = mapOf("横断図1" to 6, "横断図1_GH分離前" to 6, "横断図2" to 7, "横断図2_GH分離前" to 7, "第1号" to 0, "第4号" to 0, "第5号" to 0)
+        for ((n, k) in fillCounts) assertEquals(want[n], k, "塗り $n")
+        println("SfcFidelity 塗り: $fillCounts")
     }
 
     @Test
@@ -114,11 +138,11 @@ class SfcFidelityTest {
         val (cs, skipped) = cases()
         println("SfcFidelity 陰性対照: ${cs.size} 組, skip=$skipped")
         val tmp = Files.createTempDirectory("fidelity-neg").toFile()
-        var n = 0
+        var n = 0; var nFill = 0
         for (c in cs) {
             val sfc = convert(c, File(tmp, "${c.name}_${c.fixFrame}.sfc"))
             val text = String(sfc.readBytes(), ms932)
-            val firstOfKind = shapeLine.findAll(text).groupBy { it.groupValues[2] }.mapValues { it.value.first() }
+            val firstOfKind = (shapeLine.findAll(text) + fillLine.findAll(text)).groupBy { it.groupValues[2] }.mapValues { it.value.first() }
             for ((kind, m) in firstOfKind) {
                 val lineStart = m.range.first
                 val lineEnd = text.indexOf("\r\n", lineStart).let { if (it < 0) text.length else it + 2 }
@@ -131,10 +155,11 @@ class SfcFidelityTest {
                 assertEquals(0, r.extra, tag)
                 assertEquals(if (kind == "text_string") 1 else 0, r.missingTexts.size, tag)
                 assertTrue(r.lines.any { it.endsWith("欠落(原因不明)") }, tag)
+                if (kind == "fill_area_style_colour") nFill++
                 n++
             }
         }
-        println("SfcFidelity 陰性対照: $n 件")
+        println("SfcFidelity 陰性対照: $n 件(うち塗りを削った $nFill 件)")
     }
 
     /** 案件フォルダの SFC(CADWe'll が書いたもの)と tfv。SFC が tfv より新しい組だけ、tfv の値そのままと一致すること(参考モード) */

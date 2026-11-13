@@ -62,7 +62,8 @@ class TfvDecoderTest {
     private fun vLine(layer: Int, col: Int, lt: Int, w: Int, x: Double = 1000.0, y1: Double = 0.0, y2: Double = 5000.0) = record(32, layer, col, lt, w, dbl(x, y1, y2))
     private fun freeLine(layer: Int, col: Int, lt: Int, w: Int) = record(16, layer, col, lt, w, dbl(0.0, 0.0, 3000.0, 4000.0))
     private fun circle(layer: Int, col: Int, lt: Int, w: Int) = record(64, layer, col, lt, w, dbl(2000.0, 2000.0, 500.0))
-    private fun arc(layer: Int, col: Int, lt: Int, w: Int) = record(48, layer, col, lt, w, dbl(0.0, 0.0, 1000.0, 1000.0, 0.0, 0.0, 1000.0))
+    /** 円弧の種別欄は実ファイルでは 0x10000048(下位 72)。2026-11-13 まで 48 で組んでいたが、デコーダが種別を見ていなかったので通っていた */
+    private fun arc(layer: Int, col: Int, lt: Int, w: Int) = record(0x10000048, layer, col, lt, w, dbl(0.0, 0.0, 1000.0, 1000.0, 0.0, 0.0, 1000.0))
     private fun poly3(layer: Int, col: Int, lt: Int, w: Int) = record(56, layer, col, lt, w, le(3, 4) + le(0, 4) + dbl(0.0, 0.0, 100.0, 0.0, 100.0, 100.0))
     private fun polyN(layer: Int, col: Int, lt: Int, w: Int, n: Int) =
         record(80, layer, col, lt, w, le(n, 4) + le(0, 4) + dbl(*DoubleArray(2 * n) { (it * 10).toDouble() }))
@@ -227,6 +228,71 @@ class TfvDecoderTest {
             assertTrue("C-BMK" !in layers, "非表示の D-BMK-SRVR は出力に入らない: $layers")
             assertTrue(o.lines.last().contains("error=0 warn=0"), o.lines.toString())
         } finally { dir.deleteRecursively() }
+    }
+
+    // ---- 長さ 72 のレコードの種別・印 / N頂点の折れ線の印(塗り・幻の円弧・線幅 0x08 の修正 2026-11-13) ------------
+
+    /**
+     * 軸: 形 {長さ 72(3 頂点の折れ線・円弧・局所座標), N頂点(n=5)} × 種別の下位 {56, 57, 72, 未知 99} × 種別の上位 {0, 0x10000000, 0x40000000(塗り), 0x03000000}
+     * × 線幅 {表の全コード, 未知 0x02}。長さ 72 で 種別 57 は局所座標(図形でない)、72 は円弧、56 は折れ線(印 0x40000000 なら塗り)。
+     * N頂点(長さで決まる)は種別の下位を見ず、印 0x40000000 なら塗り。
+     */
+    @Test
+    fun `長さ72とN頂点のレコードは種別の下位と塗りの印で形が決まり 幻の円弧を出さない`() {
+        val L = id("D-BGD")
+        val p3 = le(3, 4) + le(0, 4) + dbl(0.0, 0.0, 100.0, 0.0, 100.0, 100.0)
+        val arcData = dbl(0.0, 0.0, 1000.0, 1000.0, 0.0, 0.0, 1000.0)
+        // 実ファイルの種別 57: 原点と単位ベクトル(0,0,1,0,0,1)、寸法の局所座標(69218.758, 192659.342 …)
+        val frame57 = listOf(dbl(0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0), dbl(0.0, 69218.758, 192659.342, 69219.758, 192659.342, 69218.758, 192660.342))
+        val widths = TfvCodes.WIDTH_TO_SXF.keys + 0x02
+        var n = 0
+        for (shape in listOf("72", "N5")) for (low in listOf(56, 57, 72, 99)) for (high in listOf(0, 0x10000000, TfvCodes.FILL_FLAG, 0x03000000)) for (w in widths) {
+            val tval = high or low
+            val datas: List<ByteArray> = when (shape) {
+                "72" -> if (low == 57) frame57 else listOf(if (low == 72) arcData else p3)
+                else -> listOf(le(5, 4) + le(0, 4) + dbl(*DoubleArray(10) { (it * 10).toDouble() }))
+            }
+            for (data in datas) {
+                val r = decode(record(tval, L, 1, 1, w, data))
+                val p = r.parse
+                val tag = "shape=$shape tval=0x${tval.toString(16)} w=$w"
+                val len72 = shape != "N5"
+                val fill = high == TfvCodes.FILL_FLAG
+                val expectArc = len72 && low == 72
+                val expectFill = (len72 && low == 56 && fill) || (!len72 && fill)
+                val expectPoly = (len72 && low == 56 && !fill) || (!len72 && !fill)
+                assertEquals(if (expectArc) 1 else 0, p.arcs.size, tag)
+                assertEquals(if (expectFill) 1 else 0, p.hatches.size, tag)
+                assertEquals(if (expectPoly) 1 else 0, p.lwPolylines.size, tag)
+                assertEquals(0, p.lines.size + p.circles.size + p.texts.size, tag)
+                if (expectFill) p.hatches.single().let { h ->
+                    assertTrue(h.solid && !h.displayOnly, tag)
+                    assertEquals(if (len72) 3 else 5, h.vertices.size, tag)
+                    assertEquals(TfvCodes.WIDTH_TO_SXF[w] ?: 0, h.lineWidth, tag)
+                }
+                // 未知の種別(長さ 72 の 99)だけ type72 に返る。57 は既知(図形でない)
+                assertEquals(if (len72 && low == 99) setOf(99) else null, r.unknownCodes["type72"], tag)
+                assertEquals(if (w in TfvCodes.WIDTH_TO_SXF && (expectArc || expectFill || expectPoly)) null else if (expectArc || expectFill || expectPoly) setOf(w) else null, r.unknownCodes["width"], tag)
+                n++
+            }
+        }
+        println("長さ72/N頂点 × 種別 × 印 × 線幅: $n 件")
+    }
+
+    /** 塗りの組(実ファイルの並び): 種別 57(局所座標) → 56+印(塗り) → 56(輪郭)。塗り 1・輪郭の折れ線 1・円弧 0 */
+    @Test
+    fun `実ファイルの塗りの組は塗り1と輪郭1になり 局所座標は読まない`() {
+        val L = id("D-BGD")
+        val tri = le(3, 4) + le(0, 4) + dbl(90341.519, 175558.994, 90156.943, 176684.477, 89966.520, 175559.969)
+        for (copies in 1..3) {
+            val recs = (0 until copies).flatMap {
+                listOf(record(0x40000039, L, 1, 1, 0x08, dbl(0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0)), record(0x40000038, L, 1, 1, 0x08, tri), record(0x38, L, 1, 1, 0x08, tri))
+            }
+            val p = decode(*recs.toTypedArray()).parse
+            assertEquals(copies, p.hatches.size, "copies=$copies"); assertEquals(copies, p.lwPolylines.size); assertEquals(0, p.arcs.size)
+            assertEquals(p.hatches.map { it.vertices }, p.lwPolylines.map { it.vertices })
+            assertTrue(p.hatches.all { it.lineWidth == 1 } && p.lwPolylines.all { it.lineWidth == 1 }, "線幅 0x08 → SXF 1")
+        }
     }
 
     @Test

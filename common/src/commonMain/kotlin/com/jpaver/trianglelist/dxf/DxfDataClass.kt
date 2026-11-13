@@ -139,7 +139,17 @@ data class DxfHatch(
     val vertices: List<Pair<Double, Double>>,
     val color: Int = 7,
     val layer: String = "0",
-    val trueColor: Int? = null
+    val trueColor: Int? = null,
+    /** 単色の塗り(tfv の塗り)。SFC には境界の複合曲線 + fill_area_style_colour_feature で書く。false(DXF の HATCH 等)は輪郭線だけ書く */
+    val solid: Boolean = false,
+    /**
+     * 表示専用。SFC の fill_area_style_colour_feature を描くために SfcParser が作る(元の feature は preservedSfcFeatures で別に保持)。
+     * SFC へ書き出す側(DxfToSfc)はこれを書かない(書くと塗りが二重になる)
+     */
+    val displayOnly: Boolean = false,
+    val lineType: Int = 1,
+    val lineWidth: Int = 0,
+    val sourceId: Int? = null,
 )
 
 

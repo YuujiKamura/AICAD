@@ -39,7 +39,9 @@ object TfvLayerEditor {
     // ---- 図形 ------------------------------------------------------------------------------------------
 
     enum class Kind(val key: String) {
-        TEXT("text"), LINE("line"), CIRCLE("circle"), ARC("arc"), POLYLINE("polyline"), POINT("point");
+        TEXT("text"), LINE("line"), CIRCLE("circle"), ARC("arc"), POLYLINE("polyline"), POINT("point"),
+        /** 単色の塗り(折れ線に印 [com.jpaver.trianglelist.dxf.TfvCodes.FILL_FLAG])。TfvDecoder は DxfHatch(solid) で読む */
+        FILL("fill");
         companion object { fun of(key: String): Kind = entries.firstOrNull { it.key == key } ?: error("unknown type '$key' (${entries.joinToString(",") { it.key }})") }
     }
 
@@ -179,11 +181,14 @@ object TfvLayerEditor {
                 else -> null
             }
             len == 0x30 -> { val x1 = f(16); val y1 = f(24); val x2 = f(32); val y2 = f(40); if (inB(x1, y1) && inB(x2, y2)) Triple(Kind.LINE, null, listOf(x1 to y1, x2 to y2)) else null }
-            len == 72 -> if (type == 56) verts(d, p + 24, 3, end)?.let { Triple(Kind.POLYLINE, null, it) }
-                else { val cx = f(16); val cy = f(24); val r = f(32); if (inB(cx, cy) && r > 0.0) Triple(Kind.ARC, null, ring(cx, cy, r)) else null }
+            len == 72 -> when (type) {
+                TfvCodes.TYPE_POLY3 -> verts(d, p + 24, 3, end)?.let { Triple(if (tval and TfvCodes.FILL_FLAG != 0) Kind.FILL else Kind.POLYLINE, null, it) }
+                TfvCodes.TYPE_ARC -> { val cx = f(16); val cy = f(24); val r = f(32); if (inB(cx, cy) && r > 0.0) Triple(Kind.ARC, null, ring(cx, cy, r)) else null }
+                else -> null // 57 = 局所座標(図形でない)
+            }
             len > 72 && (len - 24) % 16 == 0 && type != T_TEXT -> {
                 val n = i32(d, p + 16)
-                if (n == (len - 24) / 16 && n in 2..10000) verts(d, p + 24, n, end)?.let { Triple(Kind.POLYLINE, null, it) } else null
+                if (n == (len - 24) / 16 && n in 2..10000) verts(d, p + 24, n, end)?.let { Triple(if (tval and TfvCodes.FILL_FLAG != 0 && n >= 3) Kind.FILL else Kind.POLYLINE, null, it) } else null
             }
             type == T_TEXT -> {
                 val t = textOf(d, p, len) ?: return null

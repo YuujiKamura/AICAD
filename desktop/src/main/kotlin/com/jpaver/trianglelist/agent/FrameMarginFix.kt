@@ -51,7 +51,7 @@ object FrameMarginFix {
     private fun isTitleLayer(layer: String) = DenshiLayerMap.standardLayer(layer) == "C-TTL"
 
     fun apply(src: DxfParseResult, targetMarginMm: Double = SheetFrame.SPECS.getValue(1).marginMm): Result? {
-        val sheet = DxfToSfc.findSheetRect(src) ?: return null
+        val sheet = DxfToSfc.findSheet(src) ?: return null
         val sx = SHEET_W / (sheet[2] - sheet[0]) // 紙mm / モデル
         fun px(x: Double) = (x - sheet[0]) * sx
         fun py(y: Double) = (y - sheet[1]) * sx
