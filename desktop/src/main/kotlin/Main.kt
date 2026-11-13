@@ -804,16 +804,17 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                 }
                             }
                             line.startsWith("tfv_separate ") -> {
-                                // tfv_separate <in.tfv> => <out.tfv> <prefix> <layerName> [hidden|visible]
+                                // tfv_separate <in.tfv> => <out.tfv> <prefix> <layerName> [hidden|visible]  (旧構文)
+                                // tfv_separate <in.tfv> => <out.tfv> name=<layer> [hidden|visible] text~=^DL= type=text color=2 layer=D-BGD bbox=x1,y1,x2,y2 ...
+                                val editor = com.jpaver.trianglelist.agent.TfvLayerEditor
                                 val parts = line.removePrefix("tfv_separate ").trim().split(" => ")
                                 val tail = parts.getOrNull(1)?.trim()?.split(" ")?.filter { it.isNotEmpty() }
-                                val visibility = tail?.getOrNull(3) ?: "hidden"
-                                if (parts.size != 2 || tail == null || tail.size !in 3..4 || visibility !in setOf("hidden", "visible")) {
-                                    out.write("error: usage: tfv_separate <in.tfv> => <out.tfv> <prefix> <layerName> [hidden|visible]\n".toByteArray(Charsets.UTF_8))
+                                if (parts.size != 2 || tail == null || tail.size < 3) {
+                                    out.write("error: usage: tfv_separate <in.tfv> => <out.tfv> ${editor.SPEC_USAGE.replace("\n", " ")}\n".toByteArray(Charsets.UTF_8))
                                 } else {
                                     val msg = try {
-                                        com.jpaver.trianglelist.agent.TfvLayerEditor.separateFile(java.io.File(parts[0].trim()), java.io.File(tail[0]), tail[1], tail[2], visibility == "visible")
-                                    } catch (e: Exception) { "error: " + e.message }
+                                        editor.separateFile(java.io.File(parts[0].trim()), java.io.File(tail[0]), editor.parseSpec(tail.drop(1)))
+                                    } catch (e: Exception) { "error: " + e.message?.replace("\n", " ") }
                                     out.write((msg + "\n").toByteArray(Charsets.UTF_8))
                                 }
                             }

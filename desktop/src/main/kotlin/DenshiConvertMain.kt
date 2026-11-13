@@ -15,12 +15,15 @@ import kotlin.system.exitProcess
  */
 fun main(args: Array<String>) {
     if (args.isNotEmpty() && args[0] == "--tfv-separate") {
-        // --tfv-separate <in.tfv> <out.tfv> <prefix> <layerName> [hidden|visible]  (CP の tfv_separate と同じ)
-        if (args.size !in 5..6 || (args.size == 6 && args[5] !in setOf("hidden", "visible"))) {
-            System.err.println("usage: --tfv-separate <in.tfv> <out.tfv> <prefix> <layerName> [hidden|visible]"); exitProcess(64)
+        // --tfv-separate <in.tfv> <out.tfv> <prefix> <layerName> [hidden|visible]  (旧構文、CP の tfv_separate と同じ)
+        // --tfv-separate <in.tfv> <out.tfv> name=<layer> [hidden|visible] text~=^DL= type=text color=2 layer=D-BGD bbox=x1,y1,x2,y2 ...
+        val editor = com.jpaver.trianglelist.agent.TfvLayerEditor
+        val spec = if (args.size < 5) null else runCatching { editor.parseSpec(args.drop(3)) }.getOrElse { System.err.println(it.message); null }
+        if (spec == null) {
+            System.err.println("usage: --tfv-separate <in.tfv> <out.tfv> ${editor.SPEC_USAGE}"); exitProcess(64)
         }
         try {
-            println(com.jpaver.trianglelist.agent.TfvLayerEditor.separateFile(File(args[1]), File(args[2]), args[3], args[4], args.getOrNull(5) == "visible"))
+            println(editor.separateFile(File(args[1]), File(args[2]), spec))
             exitProcess(0)
         } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
     }
