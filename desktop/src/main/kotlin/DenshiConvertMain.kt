@@ -24,6 +24,14 @@ fun main(args: Array<String>) {
             exitProcess(0)
         } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
     }
+    if (args.isNotEmpty() && args[0] == "--tfv-inspect") {
+        // --tfv-inspect layers <a.tfv> | texts <a.tfv> [--layer 名] [--match 正規表現] | diff <a.tfv> <b.tfv>  (CP の tfv_inspect と同じ)
+        try {
+            println(com.jpaver.trianglelist.agent.TfvInspector.run(args.drop(1)))
+            exitProcess(0)
+        } catch (e: IllegalArgumentException) { System.err.println(e.message); exitProcess(64) }
+        catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
+    }
     if (args.isNotEmpty() && args[0] == "--inspect-layout") {
         handleInspectLayout(args)
     }

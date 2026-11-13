@@ -817,6 +817,13 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                     out.write((msg + "\n").toByteArray(Charsets.UTF_8))
                                 }
                             }
+                            line.startsWith("tfv_inspect ") -> {
+                                // tfv_inspect layers <a.tfv> | texts <a.tfv> [=> --layer 名] [=> --match 正規表現] | diff <a.tfv> => <b.tfv>
+                                val msg = try {
+                                    com.jpaver.trianglelist.agent.TfvInspector.run(com.jpaver.trianglelist.agent.TfvInspector.parseCpLine(line.removePrefix("tfv_inspect ")))
+                                } catch (e: Exception) { "error: " + e.message }
+                                out.write((msg + "\n").toByteArray(Charsets.UTF_8))
+                            }
                             line == "layers" -> {
                                 out.write((AgentLayers.listing() + "\n").toByteArray(Charsets.UTF_8))
                             }
