@@ -803,6 +803,18 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                     out.write((o.oneLine() + "\n").toByteArray(Charsets.UTF_8))
                                 }
                             }
+                            line.startsWith("sfc_fidelity ") -> {
+                                // sfc_fidelity <in.tfv> => <out.sfc> [fixframe|nofixframe] → "OK|WARN|NG <件数要約> | <表の行> ..."
+                                var rest = line.removePrefix("sfc_fidelity ").trim()
+                                val ff = when { rest.endsWith(" nofixframe") -> false; rest.endsWith(" fixframe") -> true; else -> null }
+                                if (ff != null) rest = rest.substringBeforeLast(' ').trim()
+                                val parts = rest.split(" => ")
+                                val msg = if (parts.size != 2) "error: usage: sfc_fidelity <in.tfv> => <out.sfc> [fixframe|nofixframe]"
+                                else try {
+                                    com.jpaver.trianglelist.agent.SfcFidelity.compare(java.io.File(parts[0].trim()), java.io.File(parts[1].trim()), ff).oneLine()
+                                } catch (e: Exception) { "error: " + e.message }
+                                out.write((msg + "\n").toByteArray(Charsets.UTF_8))
+                            }
                             line.startsWith("tfv_separate ") -> {
                                 // tfv_separate <in.tfv> => <out.tfv> <prefix> <layerName> [hidden|visible]
                                 val parts = line.removePrefix("tfv_separate ").trim().split(" => ")
