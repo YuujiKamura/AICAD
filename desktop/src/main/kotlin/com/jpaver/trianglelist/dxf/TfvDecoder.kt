@@ -51,7 +51,12 @@ object TfvCodes {
  * - レイヤ表: `0f LL 00 00 00 <名前 LL バイト> 0a 05 14 <旗>` の並び。旗 0x03=表示 0x01=補助 0x00=非表示。図形の層番号 = 13 + 表の順番。
  * - 図形レコード: `03 00 05 00 1e <長さ4> 0f <長さ4>` の後に、種別(4) 層番号(2) ? (2) 色(4) 線種(2) 線幅(2) と座標が続く。
  */
-class TfvDecoder {
+class TfvDecoder(
+    /** true なら非表示レイヤの図形も出力に含める(数えるだけの道具 TfvInspector 用)。hidden の集計は同じ */
+    private val includeHidden: Boolean = false,
+    /** true なら図形のレイヤ欄を名前でなく "#層番号" で返す(同じ名前のレイヤが複数あっても区別して数える用) */
+    private val layerIdAsName: Boolean = false,
+) {
 
     data class Layer(val id: Int, val name: String, val flag: Int) {
         /** 旗 0 は非表示。0x01(補助線)は表示のみ */
@@ -115,7 +120,7 @@ class TfvDecoder {
                 val ltCode = buf[p + 26].toInt() and 0xFF
                 val wCode = buf[p + 28].toInt() and 0xFF
                 val layer = byId[layerId]
-                val layerName = layer?.name ?: "?$layerId"
+                val layerName = if (layerIdAsName) "#$layerId" else layer?.name ?: "?$layerId"
 
                 fun colour(): Int {
                     val sxf = TfvCodes.COLOUR_TO_SXF[colourCode]
@@ -125,7 +130,7 @@ class TfvDecoder {
                 fun lineType(): Int = TfvCodes.LINETYPE_TO_SXF[ltCode] ?: run { unknown.getOrPut("linetype") { mutableSetOf() } += ltCode; 1 }
                 fun width(): Int = TfvCodes.WIDTH_TO_SXF[wCode] ?: run { unknown.getOrPut("width") { mutableSetOf() } += wCode; 0 }
                 fun keep(): Boolean {
-                    if (layer != null && !layer.visible) { hidden.merge(layerName, 1, Int::plus); return false }
+                    if (layer != null && !layer.visible) { hidden.merge(layerName, 1, Int::plus); return includeHidden }
                     return true
                 }
 
