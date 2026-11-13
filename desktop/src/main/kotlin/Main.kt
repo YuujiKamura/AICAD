@@ -815,6 +815,14 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                 } catch (e: Exception) { "error: " + e.message }
                                 out.write((msg + "\n").toByteArray(Charsets.UTF_8))
                             }
+                            line.startsWith("pdf ") -> {
+                                // pdf <in.tfv|in.sfc> => <out.pdf>  (A1 横、紙の線幅・埋込フォント)
+                                val parts = line.removePrefix("pdf ").trim().split(" => ")
+                                val msg = if (parts.size != 2) "error: usage: pdf <in.tfv|in.sfc> => <out.pdf>"
+                                    else try { com.jpaver.trianglelist.pdf.DrawingPdfExporter.export(java.io.File(parts[0].trim()), java.io.File(parts[1].trim())).oneLine() }
+                                    catch (e: Exception) { "error: " + e.message }
+                                out.write((msg + "\n").toByteArray(Charsets.UTF_8))
+                            }
                             line.startsWith("tfv_separate ") -> {
                                 // tfv_separate <in.tfv> => <out.tfv> <prefix> <layerName> [hidden|visible]  (旧構文)
                                 // tfv_separate <in.tfv> => <out.tfv> name=<layer> [hidden|visible] text~=^DL= type=text color=2 layer=D-BGD bbox=x1,y1,x2,y2 ...

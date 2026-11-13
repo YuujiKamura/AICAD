@@ -35,6 +35,13 @@ fun main(args: Array<String>) {
         } catch (e: IllegalArgumentException) { System.err.println(e.message); exitProcess(64) }
         catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
     }
+    if (args.isNotEmpty() && args[0] == "--pdf") { // 紙(A1 横)の PDF に: --pdf <in.tfv|in.sfc> <out.pdf>  (CP の pdf と同じ)
+        if (args.size != 3) { System.err.println("usage: --pdf <in.tfv|in.sfc> <out.pdf>"); exitProcess(64) }
+        val r = try { com.jpaver.trianglelist.pdf.DrawingPdfExporter.export(File(args[1]), File(args[2])) }
+            catch (e: Exception) { com.jpaver.trianglelist.pdf.DrawingPdfExporter.Result(false, listOf("失敗: ${e.message}")) }
+        r.lines.forEach { println(it) }
+        exitProcess(if (r.ok) 0 else 2)
+    }
     if (args.isNotEmpty() && args[0] == "--inspect-layout") {
         handleInspectLayout(args)
     }

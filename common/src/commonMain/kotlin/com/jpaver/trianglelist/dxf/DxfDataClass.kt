@@ -106,7 +106,16 @@ data class DxfText(
     val alignH: Int = 0, // 水平アライメント（0=左、1=中央、2=右）
     val alignV: Int = 0, // 垂直アライメント（0=ベースライン、1=下、2=中央、3=上）
     val layer: String = "0",
-    val sourceId: Int? = null
+    val sourceId: Int? = null,
+    /**
+     * 等幅 CAD 文字の全角 1 字の幅(ワールド単位)。null = 指定なし([DxfParseResult.monospaceAdvance] かフォント本来の送り)。
+     * 送り = 全角 [charWidth] / 半角 [charWidth]/2 に [charSpacing] を足したもの(tfv の文字レコード、SXF の width/spacing)。
+     */
+    val charWidth: Double? = null,
+    /** 文字間隔(ワールド単位)。[charWidth] がある時だけ使う */
+    val charSpacing: Double = 0.0,
+    /** 縦書き(1 字ずつ下へ並べる。半角と括弧類は 90° 回して置く)。tfv の文字フラグ / SXF の direct=2 */
+    val vertical: Boolean = false,
 )
 
 /**
