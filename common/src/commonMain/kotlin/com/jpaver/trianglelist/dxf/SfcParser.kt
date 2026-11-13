@@ -172,6 +172,12 @@ class SfcParser {
         // 閉じる。各行の所属部分図 = その行より後ろで最初に現れる sfig_org の名前 (無ければ ROOT)。
         val allLines = sfcText.lines()
         val compositeMembersById = collectCompositeMembers(allLines, commandRegex)
+        // fill_area_style_colour_feature の外形の番号 = ファイル中の composite_curve_org_feature の通し番号(1 から)。
+        // CADWe'll の SFC(横断図(1) 2026-11-12: 塗り 6 件が '1'〜'6'、背景の Area_control が '7')と山口県の公開 SFC で確認
+        val compositeOrder = allLines.mapNotNull { l ->
+            val m = commandRegex.find(l.trim()) ?: return@mapNotNull null
+            if (m.groupValues[1] == "composite_curve_org_feature") Regex("""#(\d+)\s*=""").find(l)?.groupValues?.get(1)?.toIntOrNull() else null
+        }
         val ownerOf = arrayOfNulls<String>(allLines.size)
         run {
             var next = "ROOT"
@@ -404,6 +410,13 @@ class SfcParser {
                         color = featureColor,
                         compositeMembers = if (featureName == "composite_curve_org_feature") compositeMembersById[sourceId] ?: emptyList() else emptyList()
                     )
+                    if (featureName == "fill_area_style_colour_feature") {
+                        // 描画用の写し(displayOnly)。外形の複合曲線の構成要素(読み込み済みの折れ線)の頂点を塗る
+                        val outer = args.getOrNull(2)?.toIntOrNull()?.let { compositeOrder.getOrNull(it - 1) }
+                        val memberIds = outer?.let { compositeMembersById[it] }?.map { it.sourceId }.orEmpty()
+                        val vertices = memberIds.flatMap { mid -> lwPolylines.lastOrNull { it.sourceId == mid }?.vertices.orEmpty() }
+                        if (vertices.size >= 3) hatches.add(DxfHatch(vertices, color = featureColor ?: 7, layer = layer ?: "0", displayOnly = true, sourceId = sourceId))
+                    }
                 }
                 "linear_dim_feature" -> {
                     // SXF dimensions are preserved as a feature. The text projection below remains available to the viewer.

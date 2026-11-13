@@ -26,7 +26,10 @@ import java.nio.charset.Charset
  */
 object SfcFidelity {
 
-    /** FILL = tfv の塗り(種別 57)。TfvDecoder は読まない(2026-11-13 横断図(2) の矢印の黒塗り 7 件で確認) */
+    /**
+     * FILL = tfv の塗り(種別 56 の折れ線に印 0x40000000、[TfvCodes.FILL_FLAG])。横断図(1) の矢印の黒塗り 6 件 = CADWe'll の SFC の fill_area_style_colour 6 件。
+     * 種別 57(長さ 72)は塗り・寸法の局所座標で図形ではない(2026-11-13)。
+     */
     enum class Kind(val label: String) { LINE("線"), CIRCLE("円"), ARC("円弧"), POLYLINE("折れ線"), TEXT("文字"), FILL("塗り"), OTHER("その他") }
 
     /** 突き合わせの単位。色・線種・線幅は SXF の番号(文字は線種・線幅 0) */
@@ -130,7 +133,7 @@ object SfcFidelity {
     /** tfv の図形レコード 1 件。[kind] が null は図形の形に当てはまらなかったレコード */
     data class TfvRecord(val kind: Kind?, val rawType: String, val layerId: Int, val layer: String, val hidden: Boolean,
                          val colour: Int, val lineType: Int, val width: Int, val text: String?,
-                         /** 種別の上位の印 0x40000000。塗りの直後に来る境界の折れ線に付く(同じ形の普通の折れ線が続く) */
+                         /** 塗りの直後にある、塗りと同じ頂点の普通の折れ線(塗りの輪郭)。CADWe'll の SFC では複合曲線の構成要素になる */
                          val fillBoundary: Boolean = false,
                          /** 測点ポイント(長さ 32・種別 8)。デコーダは半径 250 の円にする。CADWe'll の SFC では point_marker_feature */
                          val pointMarker: Boolean = false,
@@ -162,6 +165,7 @@ object SfcFidelity {
         val out = mutableListOf<TfvRecord>()
         for (buf in buffers) {
             var p = 0
+            var lastFill: ByteArray? = null
             while (p <= buf.size - 14) {
                 val len = recordLen(buf, p)
                 if (len == null) { p++; continue }
@@ -176,8 +180,9 @@ object SfcFidelity {
                     len == 32 -> null
                     len == 0x28 -> when (tval) { 24, 32 -> Kind.LINE; 64 -> Kind.CIRCLE; else -> null }
                     len == 0x30 -> Kind.LINE
-                    len == 72 -> when (tt) { 56 -> Kind.POLYLINE; 72 -> Kind.ARC; 57 -> Kind.FILL; else -> null }
-                    len > 72 && (len - 24) % 16 == 0 && tt != 112 -> { val n = i32(buf, p + 30); if (n == (len - 24) / 16 && n in 2..10000) Kind.POLYLINE else null }
+                    len == 72 -> when (tt) { TfvCodes.TYPE_POLY3 -> if (tval and TfvCodes.FILL_FLAG != 0) Kind.FILL else Kind.POLYLINE; TfvCodes.TYPE_ARC -> Kind.ARC; else -> null }
+                    len > 72 && (len - 24) % 16 == 0 && tt != 112 -> { val n = i32(buf, p + 30)
+                        if (n == (len - 24) / 16 && n in 2..10000) (if (tval and TfvCodes.FILL_FLAG != 0 && n >= 3) Kind.FILL else Kind.POLYLINE) else null }
                     tt == 112 -> Kind.TEXT
                     else -> null
                 }
@@ -188,7 +193,7 @@ object SfcFidelity {
                     if (kind == Kind.TEXT) 0 else TfvCodes.LINETYPE_TO_SXF[lt] ?: 1,
                     if (kind == Kind.TEXT) 0 else TfvCodes.WIDTH_TO_SXF[w] ?: 0,
                     if (kind == Kind.TEXT) textOf(buf, p, len) else null,
-                    kind != Kind.FILL && (tval and 0x40000000) != 0,
+                    kind == Kind.POLYLINE && lastFill != null && polyBytes(buf, p, len).contentEquals(lastFill),
                     len == 32 && tt == 8,
                     when {
                         len == 32 && tt == 8 -> geomSig(f64(buf, p + 30), f64(buf, p + 38), 250.0)
@@ -196,11 +201,15 @@ object SfcFidelity {
                         else -> null
                     },
                 )
+                lastFill = if (kind == Kind.FILL) polyBytes(buf, p, len) else null
                 p += 14 + len
             }
         }
         return TfvCensus(out, source)
     }
+
+    /** 折れ線レコードの頂点部分(+30 から末尾)。塗りと輪郭の頂点が同じかを比べる用 */
+    private fun polyBytes(buf: ByteArray, p: Int, len: Int): ByteArray = buf.copyOfRange(p + 30, p + 14 + len)
 
     private fun recordLen(buf: ByteArray, p: Int): Int? {
         for (k in MARKER.indices) if (buf[p + k] != MARKER[k]) return null
@@ -284,9 +293,10 @@ object SfcFidelity {
             arcs = parse.arcs.map { it.copy(sourceId = reg(Kind.ARC, it.layer, it.color, it.lineType, it.lineWidth)) },
             lwPolylines = parse.lwPolylines.map { it.copy(sourceId = reg(Kind.POLYLINE, it.layer, it.color, it.lineType, it.lineWidth)) },
             texts = parse.texts.map { it.copy(sourceId = reg(Kind.TEXT, it.layer, it.color, 0, 0, it.text)) },
+            hatches = parse.hatches.map { if (it.solid && !it.displayOnly) it.copy(sourceId = reg(Kind.FILL, it.layer, it.color, it.lineType, it.lineWidth)) else it },
         )
         fun ids(r: DxfParseResult): Set<Int> = (r.lines.map { it.sourceId } + r.circles.map { it.sourceId } + r.arcs.map { it.sourceId } +
-            r.lwPolylines.map { it.sourceId } + r.texts.map { it.sourceId }).filterNotNull().toSet()
+            r.lwPolylines.map { it.sourceId } + r.texts.map { it.sourceId } + r.hatches.map { it.sourceId }).filterNotNull().toSet()
 
         val fates = mutableMapOf<Int, Fate>()
         if (fixFrame) FrameMarginFix.apply(p)?.let { p = it.fixed }
@@ -302,7 +312,7 @@ object SfcFidelity {
         val emitted = readSfc(r.sfc).shapes.filter { it.id in sources }.associateBy { it.id }
         emitted.keys.forEach { fates[it] = Fate.EMITTED }
         // DxfToSfc で落ちた図形の理由: 空文字/2 点未満 → 用紙枠の外(1% の余裕) → それ以外は用紙の端
-        val sheet = DxfToSfc.findSheetRect(p)
+        val sheet = DxfToSfc.findSheet(p)
         fun outside(x0: Double, y0: Double, x1: Double, y1: Double): Boolean {
             val s = sheet ?: return true // 用紙枠が無い時の除外は呼び出し側で TRIM_OUTLIER にする
             val tx = (s[2] - s[0]) * 0.01; val ty = (s[3] - s[1]) * 0.01
@@ -316,6 +326,11 @@ object SfcFidelity {
         for (q in p.lwPolylines) if (q.sourceId in left) fates[q.sourceId!!] = when {
             q.vertices.size < 2 -> Fate.EMPTY
             outside(q.vertices.minOf { it.first }, q.vertices.minOf { it.second }, q.vertices.maxOf { it.first }, q.vertices.maxOf { it.second }) -> outsideFate
+            else -> Fate.PAPER_EDGE
+        }
+        for (h in p.hatches) if (h.sourceId in left) fates[h.sourceId!!] = when {
+            h.vertices.size < 3 -> Fate.EMPTY
+            outside(h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }) -> outsideFate
             else -> Fate.PAPER_EDGE
         }
         for (t in p.texts) if (t.sourceId in left) fates[t.sourceId!!] = if (t.text.isEmpty()) Fate.EMPTY else if (outside(t.x, t.y, t.x, t.y)) outsideFate else Fate.PAPER_EDGE
@@ -384,19 +399,22 @@ object SfcFidelity {
             dec.parse.arcs.forEach { add(Kind.ARC, it.layer, it.color, it.lineType, it.lineWidth) }
             dec.parse.lwPolylines.forEach { add(Kind.POLYLINE, it.layer, it.color, it.lineType, it.lineWidth) }
             dec.parse.texts.forEach { add(Kind.TEXT, it.layer, it.color, 0, 0, it.text) }
+            dec.parse.hatches.filter { it.solid && !it.displayOnly }.forEach { add(Kind.FILL, it.layer, it.color, it.lineType, it.lineWidth) }
             m
         }
 
         // 期待: AICAD の SFC = やり直しで出力された図形。
         // それ以外 = tfv のレコードの値そのまま(SFC に同名レイヤがあれば非表示の図形も)。CADWe'll の書き方: 塗り → fill_area_style_colour、
         // 塗りの境界 → composite_curve_org、測点ポイント → point_marker(2026-11-12 の CADWe'll 出力 SFC で確認)
-        val expectedShapes: List<Pair<Key, String?>> = if (rp != null) rp.emitted.values.map { it.key to it.text }
-        else census.shapes.filter { !it.hidden || it.layer in inv.layers }.map { r ->
+        // 塗り 1 件 = 境界の複合曲線(composite_curve_org) 1 件 + 塗り(fill_area_style_colour) 1 件。複合曲線は tfv の図形ではないので塗りの数だけ期待に足す
+        val compositeKey = otherKey("-", "composite_curve_org_feature")
+        val expectedShapes: List<Pair<Key, String?>> = if (rp != null) rp.emitted.values.map { it.key to it.text } +
+            rp.emitted.values.filter { it.featureType == "fill_area_style_colour_feature" }.map { compositeKey to null }
+        else census.shapes.filter { !it.hidden || it.layer in inv.layers }.flatMap { r ->
             when {
-                r.kind == Kind.FILL -> otherKey(r.layer, "fill_area_style_colour_feature") to null
-                r.fillBoundary -> otherKey("-", "composite_curve_org_feature") to null
-                r.pointMarker -> otherKey(r.layer, "point_marker_feature") to null
-                else -> Key(r.kind!!, r.layer, r.colour, r.lineType, r.width) to r.text
+                r.kind == Kind.FILL -> listOf(otherKey(r.layer, "fill_area_style_colour_feature") to null, compositeKey to null)
+                r.pointMarker -> listOf(otherKey(r.layer, "point_marker_feature") to null)
+                else -> listOf(Key(r.kind!!, r.layer, r.colour, r.lineType, r.width) to r.text)
             }
         }
         val expectedByKey = expectedShapes.groupingBy { it.first }.eachCount()
@@ -477,9 +495,8 @@ object SfcFidelity {
         val fills = census.shapes.filter { it.kind == Kind.FILL && !it.hidden }
         if (fills.isNotEmpty()) {
             val boundary = census.shapes.count { it.fillBoundary && !it.hidden }
-            out += "塗り(tfv 種別 57)は TfvDecoder が読まないので SFC に出ない: ${fills.size} 件 — " +
-                fills.groupingBy { it.layer }.eachCount().entries.joinToString(", ") { "${it.key}×${it.value}" } +
-                "。塗りの境界(印 0x40000000 の折れ線)$boundary 件は普通の折れ線として読まれ、同じ形の輪郭線と重なるので重複削除に数えられる"
+            out += "塗り(種別 56 + 印 0x40000000): ${fills.size} 件 — " + fills.groupingBy { it.layer }.eachCount().entries.joinToString(", ") { "${it.key}×${it.value}" } +
+                "。うち輪郭の折れ線(同じ頂点)が続くもの $boundary 件(SFC では複合曲線の構成要素として 1 本)"
         }
         if (census.unclassified.isNotEmpty()) {
             out += "(参考) 図形の形に当てはまらない tfv レコード: " + census.unclassified.groupingBy { "${it.rawType} レイヤ=${it.layer}" }.eachCount().entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key} ×${it.value}" }

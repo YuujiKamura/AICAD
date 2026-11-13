@@ -35,7 +35,7 @@ object FrameSnap {
      * 図の内容を変えるので、利用者が補正を選んだ時(--fix-frame)だけ使う。
      */
     fun apply(src: DxfParseResult, tolMm: Double = 0.1, clipLines: Boolean = false): Result? {
-        val sheet = DxfToSfc.findSheetRect(src) ?: return null
+        val sheet = DxfToSfc.findSheet(src) ?: return null
         val sx = SHEET_W / (sheet[2] - sheet[0])
         fun px(x: Double) = (x - sheet[0]) * sx
         fun py(y: Double) = (y - sheet[1]) * sx

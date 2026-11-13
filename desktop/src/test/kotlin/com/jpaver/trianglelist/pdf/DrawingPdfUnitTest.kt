@@ -125,9 +125,11 @@ class DrawingPdfUnitTest {
             val bodies = (List(outlines) { polyBody(0x38, tri) } + listOf(polyBody(tval, tri))).toTypedArray()
             val bytes = tfv(*bodies)
             val decoded = TfvDecoder().decode(bytes).parse
-            assertEquals(outlines + 1, decoded.lwPolylines.size)
-            val fills = TfvTextStyles.readFills(bytes)
             val filled = tval == 0x40000038
+            // TfvDecoder は塗りを DxfHatch(solid) で返す。applyFills は二重にしない
+            assertEquals(if (filled) outlines else outlines + 1, decoded.lwPolylines.size)
+            assertEquals(if (filled) 1 else 0, decoded.hatches.count { it.solid })
+            val fills = TfvTextStyles.readFills(bytes)
             assertEquals(if (filled) 1 else 0, fills.size)
             val r = TfvTextStyles.applyFills(decoded, fills)
             assertEquals("tval=$tval outlines=$outlines hatches", if (filled) 1 else 0, r.hatches.size)

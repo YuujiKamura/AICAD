@@ -123,6 +123,8 @@ object DxfToSfc {
         val skipped: Map<String, Int>,
         /** 検出した輪郭の余白(左,下,右,上 mm)。輪郭が見つからなければ null */
         val frameMargins: List<Double>? = null,
+        /** 紙外・密集範囲の外として除外した輪郭・表題欄(C-TTL / C-TTL-FRAM)の図形(レイヤ → 件数)。空でなければ図面として成り立たない */
+        val droppedTitle: Map<String, Int> = emptyMap(),
     )
 
     private val STANDARD_DENOMINATORS = listOf(1, 2, 5, 10, 20, 25, 30, 40, 50, 100, 150, 200, 250, 300, 500, 1000, 2000, 2500, 5000)
@@ -130,6 +132,9 @@ object DxfToSfc {
     private const val SHEET_H = 594.0
     private const val MARGIN = 0.0 // 枠が紙いっぱい(841x594)の図面を 1/N で収めるため余白は取らない
     private const val MIN_ITEMS_FOR_TRIM = 200
+    /** [Result.skipped] の鍵の頭。後ろに (基準レイヤ) が付く */
+    const val PAPER_OUTSIDE_PREFIX = "紙外の図形を除外"
+    const val TRIM_PREFIX = "用紙枠が無く密集範囲の外として除外"
     private const val TRIM = 0.005
     /** SXF 定義済み色番号 → 名前(pre_defined_colour_feature で宣言する。番号は固定、宣言順は無関係)。1〜8 と 15 は CADWe'll の出力で確認済み */
     internal val SXF_COLOUR_NAMES: Map<Int, String> = mapOf(1 to "black", 2 to "red", 3 to "green", 4 to "blue", 5 to "yellow", 6 to "magenta", 7 to "cyan", 8 to "white", 15 to "lightgray")
@@ -178,6 +183,47 @@ object DxfToSfc {
         }
         return best
     }
+
+    /** 土木 CAD 製図基準 表1-2 の A1 の輪郭(外枠)の余白 */
+    const val FRAME_MARGIN_MM = 20.0
+
+    /**
+     * 用紙の外形線(紙の端の矩形)が無い図面の用紙矩形を、輪郭線(外枠)から求める(H の PDF 出力 2026-11-13 と同じ考え方)。
+     * 輪郭線 = 軸に平行な矩形(4 本の線、または頂点 4〜6 の折れ線)で、縦横比が A1 の輪郭 (841-40):(594-40) の ±0.5%。
+     * 最大のものを取り、余白 20mm を外へ足す。完成図面_第1号_平面図.tfv: 輪郭 400500×277000 → 1/500(CADWe'll の SFC の sfig 尺度 0.002 と一致)。
+     *
+     * なぜ要るか: AICAD の SFC 変換は紙の端の矩形を「用紙の端の線/矩形を除去」で消す。その SFC を CADWe'll で開いて tfv に保存し直すと
+     * (2026-11-12 の 完成図面_第1・5号)、tfv に紙の端の矩形が無くなり、[findSheetRect] が null → 密集範囲の外れ値除外で輪郭・表題欄が消えていた。
+     */
+    internal fun innerFrameSheet(p: DxfParseResult): DoubleArray? {
+        val iw = SHEET_W - 2 * FRAME_MARGIN_MM; val ih = SHEET_H - 2 * FRAME_MARGIN_MM
+        val rects = mutableListOf<DoubleArray>()
+        for (pl in p.lwPolylines) {
+            if (pl.vertices.size !in 4..6) continue
+            val x0 = pl.vertices.minOf { it.first }; val x1 = pl.vertices.maxOf { it.first }
+            val y0 = pl.vertices.minOf { it.second }; val y1 = pl.vertices.maxOf { it.second }
+            val eps = maxOf(x1 - x0, y1 - y0) * 1e-6
+            if (pl.vertices.all { (x, y) -> (Math.abs(x - x0) < eps || Math.abs(x - x1) < eps) && (Math.abs(y - y0) < eps || Math.abs(y - y1) < eps) }) rects += doubleArrayOf(x0, y0, x1, y1)
+        }
+        val hs = p.lines.filter { it.y1 == it.y2 && it.x1 != it.x2 }.map { doubleArrayOf(minOf(it.x1, it.x2), maxOf(it.x1, it.x2), it.y1) }
+        val vs = p.lines.filter { it.x1 == it.x2 && it.y1 != it.y2 }.map { doubleArrayOf(minOf(it.y1, it.y2), maxOf(it.y1, it.y2), it.x1) }
+        fun near(a: Double, b: Double, eps: Double) = Math.abs(a - b) < eps
+        for ((x0, x1, ya) in hs) for ((bx0, bx1, yb) in hs) {
+            if (yb <= ya) continue
+            val eps = (x1 - x0) * 1e-6
+            if (!near(x0, bx0, eps) || !near(x1, bx1, eps)) continue
+            fun side(x: Double) = vs.any { (v0, v1, vx) -> near(vx, x, eps) && near(v0, ya, eps) && near(v1, yb, eps) }
+            if (side(x0) && side(x1)) rects += doubleArrayOf(x0, ya, x1, yb)
+        }
+        val best = rects.filter { r -> val w = r[2] - r[0]; val h = r[3] - r[1]; h > 0 && Math.abs(w / h - iw / ih) / (iw / ih) < 0.005 }
+            .maxByOrNull { (it[2] - it[0]) * (it[3] - it[1]) } ?: return null
+        val k = (best[2] - best[0]) / iw
+        val m = FRAME_MARGIN_MM * k
+        return doubleArrayOf(best[0] - m, best[1] - m, best[2] + m, best[3] + m)
+    }
+
+    /** 用紙矩形: 紙の端の矩形([findSheetRect])、無ければ輪郭線から([innerFrameSheet])。どちらも無ければ null */
+    fun findSheet(src: DxfParseResult): DoubleArray? = findSheetRect(src) ?: innerFrameSheet(src)
 
     /** 折れ線が軸平行な矩形(頂点4〜6、重複・閉じ点を許す)なら 2、他は 0 */
     private fun rectKind(v: List<Pair<Double, Double>>): Int {
@@ -233,6 +279,10 @@ object DxfToSfc {
         class Item(
             var layer: String, val x0: Double, val y0: Double, val x1: Double, val y1: Double, val kind: Int,
             val colour: Int, val lineType: Int, widthOverride: Int, val sourceId: Int? = null,
+            /** 単色の塗り。build は使わず、境界の複合曲線と一緒に最後に書く */
+            val fill: com.jpaver.trianglelist.dxf.DxfHatch? = null,
+            /** 元の折れ線(塗りの輪郭と同じ頂点なら、単独では書かず塗りの複合曲線の構成要素として書く) */
+            val poly: com.jpaver.trianglelist.dxf.DxfLwPolyline? = null,
             val build: (idx: Int, wi: Int) -> String,
         ) {
             /** 図形自身の線幅があればそれ、無ければレイヤごとの既定 */
@@ -268,15 +318,22 @@ object DxfToSfc {
             val col = aciToSxf(p.color); val lt = sxfLineType(p.lineType)
             val layer = DenshiLayerMap.fold(std(p.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             val pts = if (p.isClosed) p.vertices + p.vertices.first() else p.vertices
-            items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices), col, lt, p.lineWidth, sourceId = p.sourceId) { idx, wi ->
+            items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices), col, lt, p.lineWidth, sourceId = p.sourceId, poly = p) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
                 "polyline_feature('$idx','$dc','$lt','$wi','${pts.size}','($xs)','($ys)')"
             }
         }
         for (h in src.hatches) {
-            // ハッチは輪郭線として出す（塗りつぶしは未対応。件数を skipped に残す）
+            if (h.displayOnly) continue // SFC の塗りを描くための写し。元の feature は preserved で書く
             if (h.vertices.size < 3) { skipped.merge("hatch<3点", 1, Int::plus); continue }
+            if (h.solid) { // 単色の塗り: 境界の複合曲線 + fill_area_style_colour_feature(書くのは最後)
+                val col = aciToSxf(h.color); val lt = sxfLineType(h.lineType)
+                val layer = DenshiLayerMap.fold(std(h.layer), col); used += layer
+                items += Item(layer, h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }, 0, col, lt, h.lineWidth, sourceId = h.sourceId, fill = h) { _, _ -> "" }
+                continue
+            }
+            // それ以外(DXF の HATCH など。模様が分からない)は輪郭線として出す。件数を skipped に残す
             skipped.merge("hatch塗り(輪郭のみ出力)", 1, Int::plus)
             val col = aciToSxf(h.color)
             val layer = DenshiLayerMap.fold(std(h.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
@@ -346,14 +403,14 @@ object DxfToSfc {
         // 離れた図形を除外する（図形が少ない・除外が5%超なら除外しない）。
         var kept: List<Item> = items
         if (items.isEmpty()) return Result("", unmapped, emptyList(), 1.0, skipped + ("no-bounds-for-preserved-features" to preserved.size))
-        val sheetRect = findSheetRect(src)
+        val sheetRect = findSheet(src)
         var fx0: Double; var fy0: Double; var fx1: Double; var fy1: Double
         if (sheetRect != null) {
             fx0 = sheetRect[0]; fy0 = sheetRect[1]; fx1 = sheetRect[2]; fy1 = sheetRect[3]
             val tx = (fx1 - fx0) * 0.01; val ty = (fy1 - fy0) * 0.01
             val inside = items.filter { it.x1 >= fx0 - tx && it.x0 <= fx1 + tx && it.y1 >= fy0 - ty && it.y0 <= fy1 + ty }
             kept = inside
-            items.filter { it !in inside }.groupingBy { it.layer }.eachCount().forEach { (l, n) -> skipped["紙外の図形を除外($l)"] = n }
+            items.filter { it !in inside }.groupingBy { it.layer }.eachCount().forEach { (l, n) -> skipped["$PAPER_OUTSIDE_PREFIX($l)"] = n }
         } else {
             if (items.size >= MIN_ITEMS_FOR_TRIM) {
                 fun q(sorted: List<Double>, p: Double) = sorted[((sorted.size - 1) * p).toInt()]
@@ -364,7 +421,7 @@ object DxfToSfc {
                 val dropped = items.size - inside.size
                 if (dropped * 20 <= items.size) {
                     kept = inside
-                    items.filter { it !in inside }.groupingBy { it.layer }.eachCount().forEach { (l, n) -> skipped["紙外の図形を除外($l)"] = n }
+                    items.filter { it !in inside }.groupingBy { it.layer }.eachCount().forEach { (l, n) -> skipped["$TRIM_PREFIX($l)"] = n }
                 }
             }
             fx0 = kept.minOf { it.x0 }; fy0 = kept.minOf { it.y0 }; fx1 = kept.maxOf { it.x1 }; fy1 = kept.maxOf { it.y1 }
@@ -393,6 +450,22 @@ object DxfToSfc {
             val drop = frame.paperEdge.toSet()
             kept = kept.filterIndexed { i, _ -> i !in drop }
         }
+
+        val droppedTitle = skipped.entries.mapNotNull { (k, n) ->
+            val layer = listOf(PAPER_OUTSIDE_PREFIX, TRIM_PREFIX).firstNotNullOfOrNull { pre -> k.takeIf { it.startsWith("$pre(") }?.removePrefix("$pre(")?.removeSuffix(")") }
+            if (layer != null && layer.startsWith("C-TTL")) layer to n else null
+        }.groupBy({ it.first }, { it.second }).mapValues { it.value.sum() }
+
+        // ---- 2c. 単色の塗り: 同じレイヤ・同じ頂点の折れ線(tfv では塗りの直後の輪郭)を境界の複合曲線の構成要素にする ----------
+        // CADWe'll の SFC(横断図(1) 2026-11-12)と同じ形: polyline_feature(閉じた境界) → composite_curve_org_feature → fill_area_style_colour_feature。
+        // 輪郭の折れ線がある塗りは複合曲線を表示(印 1)、無ければ非表示(印 0)。
+        val fillItems = kept.filter { it.fill != null }
+        val boundaryOf = mutableMapOf<Item, Item>()
+        run {
+            val free = kept.filter { it.poly != null }.groupBy { it.layer to it.poly!!.vertices }.mapValues { it.value.toMutableList() }
+            for (f in fillItems) free[f.layer to f.fill!!.vertices]?.removeFirstOrNull()?.let { boundaryOf[f] = it }
+        }
+        val boundaryItems = boundaryOf.values.toSet()
 
         // ---- 3. レイヤ表（使った物だけ。TTL・TTL-FRAM は枠が無くても先頭に確保しない） -----------
         val usedByItems = kept.map { it.layer }.toSet() + rawLayers.values + compositeMemberLayers.values
@@ -448,9 +521,11 @@ object DxfToSfc {
         val reservedIds = (kept.mapNotNull { it.sourceId } + preserved.map { it.sourceId } + compositeMemberIds).toSet()
         val emittedIds = mutableSetOf<Int>()
         var id = 10
+        var composites = 0 // fill_area_style_colour_feature の外形の番号 = ファイル中の composite_curve_org_feature の通し番号(1 から)
         fun ent(body: String, preferredId: Int? = null) {
             val actual = preferredId ?: run { while (id in reservedIds || id in emittedIds) id += 10; id }
             require(emittedIds.add(actual)) { "duplicate SFC feature id: $actual" }
+            if (body.startsWith("composite_curve_org_feature(")) composites++
             sb.append("/*SXF\r\n#").append(actual).append(" = ").append(body).append("\r\nSXF*/\r\n")
             if (actual == id) id += 10
         }
@@ -480,7 +555,7 @@ object DxfToSfc {
         // Preserve source IDs so SXF fill features continue to reference the corresponding curve definitions.
         data class Emission(val sourceId: Int, val body: () -> String, val preferredId: Int, val members: List<com.jpaver.trianglelist.dxf.DxfSfcFeatureMember> = emptyList())
         val emissions = mutableListOf<Emission>()
-        for (item in kept) if (item.sourceId != null && item.sourceId !in compositeMemberIds) emissions += Emission(item.sourceId!!, { item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)) }, item.sourceId!!)
+        for (item in kept) if (item.sourceId != null && item.sourceId !in compositeMemberIds && item.fill == null && item !in boundaryItems) emissions += Emission(item.sourceId!!, { item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)) }, item.sourceId!!)
         for (feature in preserved) emissions += Emission(feature.sourceId, { preservedBody(feature, layerIdx) }, feature.sourceId, feature.compositeMembers)
         emissions.sortedBy { it.sourceId }.forEach { emission ->
             for (member in emission.members) {
@@ -495,7 +570,20 @@ object DxfToSfc {
             }
             ent(emission.body(), emission.preferredId)
         }
-        for (item in kept) if (item.sourceId == null) ent(item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)))
+        for (item in kept) if (item.sourceId == null && item.fill == null && item !in boundaryItems) ent(item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)))
+        // 塗りは最後に書く(元の SFC から保持した複合曲線の通し番号をずらさないため)
+        for (f in fillItems) {
+            val h = f.fill!!
+            val b = boundaryOf[f]
+            val li = layerIdx.getValue(f.layer)
+            val dc = DenshiLayerMap.colourFor(f.layer, f.colour)
+            val bw = DenshiLayerMap.deliveredWidth(b?.width ?: f.width); val blt = b?.lineType ?: f.lineType
+            val bdc = DenshiLayerMap.colourFor(f.layer, b?.colour ?: f.colour)
+            val pts = h.vertices + h.vertices.first()
+            ent("polyline_feature('$li','$bdc','$blt','$bw','${pts.size}','(${pts.joinToString(",") { fmt(it.first) }})','(${pts.joinToString(",") { fmt(it.second) }})')", b?.sourceId)
+            ent("composite_curve_org_feature('$bdc','$blt','$bw','${if (b != null) 1 else 0}')")
+            ent("fill_area_style_colour_feature('$li','$dc','$composites','0','()')", f.sourceId)
+        }
         ent("sfig_org_feature(\\'ﾍﾞｰｽ\\','2')")
         ent("sfig_locate_feature('0',\\'ﾍﾞｰｽ\\','${fmt(ox)}','${fmt(oy)}','0.00000000000000','${"%.14f".format(Locale.ROOT, scale)}','${"%.14f".format(Locale.ROOT, scale)}')")
         ent("drawing_sheet_feature(\\'${title}\\','1','1','841','594')")
@@ -503,6 +591,6 @@ object DxfToSfc {
         apnd("ENDSEC;")
         apnd("END-ISO-10303-21;")
 
-        return Result(sb.toString(), unmapped, layers, scale, skipped, frameMargins)
+        return Result(sb.toString(), unmapped, layers, scale, skipped, frameMargins, droppedTitle)
     }
 }

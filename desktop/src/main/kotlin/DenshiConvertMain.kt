@@ -191,7 +191,7 @@ fun main(args: Array<String>) {
         if (png) {
             System.setProperty("java.awt.headless", "true")
             val p = SfcParser().parse(converted)
-            val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheetRect(p)
+            val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheet(p)
             val k = sheet?.let { (it[2] - it[0]) / 841.0 } ?: 1.0
             val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0
             val ppm = 4.0
@@ -213,7 +213,7 @@ fun main(args: Array<String>) {
         val ppm = if (args.size == 5) args[4].toDouble() else 1.0
         fun draw(path: String): BufferedImage {
             val p = SfcParser().parse(File(path).readText(Charset.forName("MS932")))
-            val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheetRect(p)
+            val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheet(p)
             val k = sheet?.let { (it[2] - it[0]) / 841.0 } ?: 1.0
             val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0
             val w = (841 * ppm).toInt(); val h = (594 * ppm).toInt()
@@ -244,7 +244,7 @@ fun main(args: Array<String>) {
         val inF = File(args[1])
         val p = if (inF.extension.equals("sfc", true)) SfcParser().parse(inF.readText(Charset.forName("MS932")))
             else DenshiPipeline.load(inF) ?: run { System.err.println("unsupported input"); exitProcess(2) }
-        val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheetRect(p)
+        val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheet(p)
         val k = sheet?.let { (it[2] - it[0]) / 841.0 } ?: 1.0 // モデル / 紙mm
         val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0
         val r = if (args.size >= 7) args.slice(3 until 7).map { it.toDouble() } else listOf(0.0, 0.0, 841.0, 594.0)
@@ -308,7 +308,7 @@ fun main(args: Array<String>) {
     if (args.isNotEmpty() && args[0] == "--text-overlaps") { // 紙の上で重なる文字の組: --text-overlaps <in.tfv|in.dxf>
         if (args.size != 2) { System.err.println("usage: --text-overlaps <in.tfv|in.dxf>"); exitProcess(64) }
         val p = DenshiPipeline.load(File(args[1])) ?: run { System.err.println("unsupported input"); exitProcess(2) }
-        val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheetRect(p)
+        val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheet(p)
         val sx = sheet?.let { 841.0 / (it[2] - it[0]) } ?: 1.0
         fun mm(t: com.jpaver.trianglelist.dxf.DxfText) = "(%.0f,%.0f)".format((t.x - (sheet?.get(0) ?: 0.0)) * sx, (t.y - (sheet?.get(1) ?: 0.0)) * sx)
         val pairs = com.jpaver.trianglelist.agent.TextOverlap.find(p)

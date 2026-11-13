@@ -55,7 +55,7 @@ object DrawingPdfExporter {
         if (ext != "tfv" && ext != "sfc") return Result(false, listOf("unsupported input (tfv/sfc only): ${input.extension}"))
         val p = load(input) ?: return Result(false, listOf("cannot read: ${input.path}"))
         val notes = mutableListOf<String>()
-        val sheet = DxfToSfc.findSheetRect(p) ?: innerFrameSheet(p)?.also { notes += "sheet from inner frame (A1 margin ${FRAME_MARGIN_MM}mm)" }
+        val sheet = DxfToSfc.findSheetRect(p) ?: DxfToSfc.innerFrameSheet(p)?.also { notes += "sheet from inner frame (A1 margin ${FRAME_MARGIN_MM}mm)" }
         if (sheet == null) notes += "sheet frame not found: drawn at 1 unit = 1 paper mm"
         val k = sheet?.let { (it[2] - it[0]) / PAPER_W_MM } ?: 1.0 // ワールド単位 / 紙 mm
         val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0
@@ -94,39 +94,10 @@ object DrawingPdfExporter {
     }
 
     /** 土木 CAD 製図基準の A1 の輪郭線(図面枠)の余白 */
-    const val FRAME_MARGIN_MM = 20.0
+    const val FRAME_MARGIN_MM = DxfToSfc.FRAME_MARGIN_MM
 
-    /**
-     * 用紙の外形線が無い図面(tfv の 第1号・第4号・第5号 は輪郭線 1.4mm の矩形だけ)の用紙矩形を、輪郭線から求める。
-     * 輪郭線 = 軸に平行な矩形(4 本の線、または頂点 4〜6 の折れ線)で、縦横比が A1 の輪郭 (841-40):(594-40) の ±0.5%。
-     * 最大のものを取り、余白 20mm を外へ足す。完成図面_第1号_平面図.tfv: 輪郭 400500×277000 → 1/500(CADWe'll の SFC の sfig 尺度 0.002 と一致)。
-     */
-    internal fun innerFrameSheet(p: DxfParseResult): DoubleArray? {
-        val iw = PAPER_W_MM - 2 * FRAME_MARGIN_MM; val ih = PAPER_H_MM - 2 * FRAME_MARGIN_MM
-        val rects = mutableListOf<DoubleArray>()
-        for (pl in p.lwPolylines) {
-            if (pl.vertices.size !in 4..6) continue
-            val x0 = pl.vertices.minOf { it.first }; val x1 = pl.vertices.maxOf { it.first }
-            val y0 = pl.vertices.minOf { it.second }; val y1 = pl.vertices.maxOf { it.second }
-            val eps = maxOf(x1 - x0, y1 - y0) * 1e-6
-            if (pl.vertices.all { (x, y) -> (Math.abs(x - x0) < eps || Math.abs(x - x1) < eps) && (Math.abs(y - y0) < eps || Math.abs(y - y1) < eps) }) rects += doubleArrayOf(x0, y0, x1, y1)
-        }
-        val hs = p.lines.filter { it.y1 == it.y2 && it.x1 != it.x2 }.map { doubleArrayOf(minOf(it.x1, it.x2), maxOf(it.x1, it.x2), it.y1) }
-        val vs = p.lines.filter { it.x1 == it.x2 && it.y1 != it.y2 }.map { doubleArrayOf(minOf(it.y1, it.y2), maxOf(it.y1, it.y2), it.x1) }
-        fun near(a: Double, b: Double, eps: Double) = Math.abs(a - b) < eps
-        for ((x0, x1, ya) in hs) for ((bx0, bx1, yb) in hs) {
-            if (yb <= ya) continue
-            val eps = (x1 - x0) * 1e-6
-            if (!near(x0, bx0, eps) || !near(x1, bx1, eps)) continue
-            fun side(x: Double) = vs.any { (v0, v1, vx) -> near(vx, x, eps) && near(v0, ya, eps) && near(v1, yb, eps) }
-            if (side(x0) && side(x1)) rects += doubleArrayOf(x0, ya, x1, yb)
-        }
-        val best = rects.filter { r -> val w = r[2] - r[0]; val h = r[3] - r[1]; h > 0 && Math.abs(w / h - iw / ih) / (iw / ih) < 0.005 }
-            .maxByOrNull { (it[2] - it[0]) * (it[3] - it[1]) } ?: return null
-        val k = (best[2] - best[0]) / iw
-        val m = FRAME_MARGIN_MM * k
-        return doubleArrayOf(best[0] - m, best[1] - m, best[2] + m, best[3] + m)
-    }
+    /** 輪郭線から用紙矩形を求める。SFC 変換と同じ判定([DxfToSfc.innerFrameSheet]) */
+    internal fun innerFrameSheet(p: DxfParseResult): DoubleArray? = DxfToSfc.innerFrameSheet(p)
 
     private class EmbeddedFont(val name: String, val pdf: PDFont, val awt: Font, val awtNames: List<String>, private val res: Closeable?) : Closeable {
         override fun close() { res?.close() }

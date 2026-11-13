@@ -25,7 +25,7 @@ object DrawingNormalize {
     fun standardHeight(mm: Double): Double = TEXT_HEIGHTS_MM.minWith(compareBy<Double> { Math.round(kotlin.math.abs(it - mm) * 1e9) }.thenByDescending { it })
 
     fun apply(src: DxfParseResult): Result {
-        val sheet = DxfToSfc.findSheetRect(src)
+        val sheet = DxfToSfc.findSheet(src)
         val sx = sheet?.let { 841.0 / (it[2] - it[0]) }
 
         var textHeights = 0

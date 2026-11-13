@@ -126,7 +126,9 @@ class DxfToSfcTest {
             val far = (0 until 3).map { DxfLine(outlier, outlier, outlier + 10, outlier + 10, 7, "ROAD") }
             val r = DxfToSfc.convert(DxfParseResult(lines = inner + frame + far), "t", "t.sfc", now = fixed)
             assertEquals(500L, Math.round(1.0 / r.scale), "outlier=$outlier")
-            assertEquals(3, r.skipped["紙外の図形を除外(C-BGD)"], "outlier=$outlier skipped=${r.skipped}")
+            // 用紙枠が無いので密集範囲の外として除外(2026-11-13 から紙外とは別の鍵)
+            assertEquals(3, r.skipped["${DxfToSfc.TRIM_PREFIX}(C-BGD)"], "outlier=$outlier skipped=${r.skipped}")
+            assertEquals(emptyMap(), r.droppedTitle)
             assertEquals(404, SfcParser().parse(r.sfc).lines.size)
         }
     }

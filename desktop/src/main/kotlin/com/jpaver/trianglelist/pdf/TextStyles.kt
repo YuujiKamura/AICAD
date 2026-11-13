@@ -38,7 +38,7 @@ object TfvTextStyles {
     /**
      * 塗りつぶしの折れ線(頂点の並び)。種別欄(レコード +14 の i32)の bit30(0x40000000)が立った折れ線は塗りつぶし。
      * 2026-11-13 完成図面_横断図（1）: 矢じりの三角形が「種別 0x38 の輪郭」と「種別 0x40000038 の同じ頂点」の 2 件で入っていて、
-     * 後者の 6 件 = CADWe'll の PDF の塗りつぶし 6 件(As の引出線の矢じり)。TfvDecoder は折れ線として読むので輪郭しか出ない。
+     * 後者の 6 件 = CADWe'll の PDF の塗りつぶし 6 件(As の引出線の矢じり)。2026-11-13 から TfvDecoder も塗り(DxfHatch.solid)として読む。
      */
     fun readFills(bytes: ByteArray): List<List<Pair<Double, Double>>> = scan(bytes).second
 
@@ -69,6 +69,8 @@ object TfvTextStyles {
     fun applyFills(p: DxfParseResult, fills: List<List<Pair<Double, Double>>>): DxfParseResult {
         if (fills.isEmpty()) return p
         val want = fills.groupingBy { it }.eachCount().toMutableMap()
+        // TfvDecoder が既に塗り(DxfHatch.solid)にしたものは足さない(2026-11-13 から TfvDecoder が塗りを読む)
+        for (h in p.hatches) if (h.solid) want[h.vertices]?.let { if (it > 0) want[h.vertices] = it - 1 }
         val polys = mutableListOf<com.jpaver.trianglelist.dxf.DxfLwPolyline>()
         val hatches = p.hatches.toMutableList()
         for (pl in p.lwPolylines) {
