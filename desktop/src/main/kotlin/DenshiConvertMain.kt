@@ -143,6 +143,16 @@ fun main(args: Array<String>) {
         }
         exitProcess(if (bad > 0) 2 else 0)
     }
+    if (args.isNotEmpty() && args[0] == "--sfc-fidelity") { // tfv(正本)と変換した SFC の件数突き合わせ表: --sfc-fidelity <in.tfv> <out.sfc> [fixframe|nofixframe]  終了コード 0=OK/WARN 2=NG
+        if (args.size !in 3..4 || (args.size == 4 && args[3] !in setOf("fixframe", "nofixframe"))) {
+            System.err.println("usage: --sfc-fidelity <in.tfv> <out.sfc> [fixframe|nofixframe]"); exitProcess(64)
+        }
+        try {
+            val r = com.jpaver.trianglelist.agent.SfcFidelity.compare(File(args[1]), File(args[2]), args.getOrNull(3)?.let { it == "fixframe" })
+            r.lines.forEach { println(it) }
+            exitProcess(if (r.status == "NG") 2 else 0)
+        } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
+    }
     if (args.isNotEmpty() && args[0] == "--to-tfv") { // 図面(tfv/dxf/sfc 以外は不可)を CADWe'll の tfv に: --to-tfv <ひな形.tfv> <入力.dxf|.tfv> <出力.tfv> [--normalize]
         if (args.size !in 4..6) { System.err.println("usage: --to-tfv <template.tfv> <in.dxf|in.tfv> <out.tfv> [--normalize] [--keep-template]"); exitProcess(64) }
         val out = File(args[3]); if (out.exists()) { System.err.println("output exists: ${args[3]}"); exitProcess(2) }
