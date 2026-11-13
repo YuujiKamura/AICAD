@@ -803,6 +803,14 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                     out.write((o.oneLine() + "\n").toByteArray(Charsets.UTF_8))
                                 }
                             }
+                            line.startsWith("pdf ") -> {
+                                // pdf <in.tfv|in.sfc> => <out.pdf>  (A1 横、紙の線幅・埋込フォント)
+                                val parts = line.removePrefix("pdf ").trim().split(" => ")
+                                val msg = if (parts.size != 2) "error: usage: pdf <in.tfv|in.sfc> => <out.pdf>"
+                                    else try { com.jpaver.trianglelist.pdf.DrawingPdfExporter.export(java.io.File(parts[0].trim()), java.io.File(parts[1].trim())).oneLine() }
+                                    catch (e: Exception) { "error: " + e.message }
+                                out.write((msg + "\n").toByteArray(Charsets.UTF_8))
+                            }
                             line.startsWith("tfv_separate ") -> {
                                 // tfv_separate <in.tfv> => <out.tfv> <prefix> <layerName> [hidden|visible]
                                 val parts = line.removePrefix("tfv_separate ").trim().split(" => ")

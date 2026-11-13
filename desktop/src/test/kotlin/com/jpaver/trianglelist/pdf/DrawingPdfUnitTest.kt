@@ -1,0 +1,236 @@
+package com.jpaver.trianglelist.pdf
+
+import com.jpaver.trianglelist.cadview.AwtCadPanel
+import com.jpaver.trianglelist.cadview.PaperStroke
+import com.jpaver.trianglelist.dxf.DxfArc
+import com.jpaver.trianglelist.dxf.DxfLine
+import com.jpaver.trianglelist.dxf.DxfLwPolyline
+import com.jpaver.trianglelist.dxf.DxfParseResult
+import com.jpaver.trianglelist.dxf.DxfText
+import com.jpaver.trianglelist.dxf.TfvDecoder
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.awt.image.BufferedImage
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.Charset
+import java.util.zip.Deflater
+
+/** PDF 出力の部品(線幅・線種・文字の幅/縦書きの読み取り・用紙矩形・円弧の向き・縦書きの描画)を、軸の全組合せで確かめる */
+class DrawingPdfUnitTest {
+
+    // ---- PaperStroke ------------------------------------------------------------------------------
+
+    @Test
+    fun widthMmAllCodesTimesDpi() {
+        val table = listOf(0.13, 0.18, 0.25, 0.35, 0.5, 0.7, 1.0, 1.4, 2.0)
+        for (code in -1..10) for (dpi in listOf<Int?>(null, 300, 600)) {
+            val mm = table[(if (code in 1..9) code else 1) - 1]
+            val expected = if (dpi == null) mm else Math.max(1, Math.round(mm / 25.4 * dpi).toInt()) * 25.4 / dpi
+            assertEquals("code=$code dpi=$dpi", expected, PaperStroke.widthMm(code, dpi), 1e-12)
+        }
+        // CADWe'll の PDF の実測値(pt)と一致
+        val pt = { c: Int -> Math.round(PaperStroke.widthMm(c, 600) * 72 / 25.4 * 100) / 100.0 }
+        assertEquals(0.36, pt(1), 0.0); assertEquals(0.48, pt(2), 0.0); assertEquals(0.72, pt(3), 0.0); assertEquals(3.96, pt(8), 0.0)
+    }
+
+    @Test
+    fun strokeDashAllLineTypesTimesLengths() {
+        val k = 500.0
+        for (lt in 0..12) for (len in listOf<Double?>(null, 0.1, 5.0, 10.0, 20.0, 100.0)) {
+            val s = PaperStroke.stroke(lt, 1, k, null, len)
+            val pattern = PaperStroke.SXF_DASH_MM[lt]
+            assertEquals("lt=$lt len=$len width", (0.13 * k).toFloat(), s.lineWidth, 1e-3f)
+            if (pattern == null || (len != null && len < pattern.sum())) {
+                assertNull("lt=$lt len=$len solid", s.dashArray)
+            } else {
+                assertArrayEquals("lt=$lt len=$len dash", pattern.map { (it * k).toFloat() }.toFloatArray(), s.dashArray, 1e-3f)
+            }
+        }
+    }
+
+    // ---- tfv の文字(幅・間隔・縦書き)と塗りつぶし ----------------------------------------------------
+
+    private val ms932 = Charset.forName("MS932")
+
+    private fun le(n: Int) = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN)
+
+    private fun record(body: ByteArray): ByteArray {
+        val b = ByteArrayOutputStream()
+        b.write(byteArrayOf(0x03, 0x00, 0x05, 0x00, 0x1E)); b.write(le(4).putInt(body.size).array())
+        b.write(0x0F); b.write(le(4).putInt(body.size).array()); b.write(body)
+        return b.toByteArray()
+    }
+
+    private fun textBody(x: Double, y: Double, h: Double, w: Double, sp: Double, verticalFlag: Int, align: Int, text: String): ByteArray {
+        val head = le(80).putInt(112).putShort(13).putShort(0).putInt(8).putShort(1).putShort(1) // 種別 層 ? 色 線種 線幅
+            .putDouble(x).putDouble(y).putDouble(0.0).putDouble(h).putDouble(w).putDouble(sp).putDouble(0.0)
+            .put(0x09).put(0x00).put(verticalFlag.toByte()).put(0x00).put(0x64).put(0x40).put(0x02).put(align.toByte()).array()
+        val b = ByteArrayOutputStream()
+        b.write(head); b.write("ＭＳ ゴシック".toByteArray(ms932)); b.write(0); b.write(text.toByteArray(ms932)); b.write(0); b.write(ByteArray(8))
+        return b.toByteArray()
+    }
+
+    private fun polyBody(tval: Int, pts: List<Pair<Double, Double>>): ByteArray {
+        val bb = le(24 + pts.size * 16).putInt(tval).putShort(13).putShort(0).putInt(8).putShort(1).putShort(1).putInt(pts.size).putInt(0)
+        pts.forEach { (x, y) -> bb.putDouble(x).putDouble(y) }
+        return bb.array()
+    }
+
+    private fun tfv(vararg bodies: ByteArray): ByteArray {
+        val raw = ByteArrayOutputStream().also { o -> bodies.forEach { o.write(record(it)) } }.toByteArray()
+        val d = Deflater(); d.setInput(raw); d.finish()
+        val z = ByteArrayOutputStream(); val buf = ByteArray(1 shl 16)
+        while (!d.finished()) z.write(buf, 0, d.deflate(buf))
+        return "TFAS".toByteArray() + ByteArray(4) + z.toByteArray()
+    }
+
+    @Test
+    fun tfvTextStylesAllFlagsTimesAligns() {
+        // 軸: 縦フラグ {0x20 横, 0x21 縦, 0x22 その他} × 配置コード {1, 2, 0x40} × 間隔 {0, 70}
+        for (flag in listOf(0x20, 0x21, 0x22)) for (align in listOf(1, 2, 0x40)) for (sp in listOf(0.0, 70.0)) {
+            val bytes = tfv(textBody(1000.0, 2000.0, 1750.0, 1500.0, sp, flag, align, "白線(実線）"))
+            val decoded = TfvDecoder().decode(bytes).parse
+            assertEquals("decoder reads the text", 1, decoded.texts.size)
+            val styles = TfvTextStyles.read(bytes)
+            assertEquals(1, styles.size)
+            val t = TfvTextStyles.apply(decoded, styles).texts.single()
+            val vertical = (flag and 1) != 0
+            assertEquals("flag=$flag vertical", vertical, t.vertical)
+            assertEquals(1500.0, t.charWidth!!, 0.0)
+            assertEquals(sp, t.charSpacing, 0.0)
+            val expectAlign = if (vertical && align == 0x40) (1 to 1) else (decoded.texts.single().alignH to decoded.texts.single().alignV)
+            assertEquals("flag=$flag align=$align", expectAlign, t.alignH to t.alignV)
+        }
+    }
+
+    @Test
+    fun tfvTextStylesUnmatchedTextIsUnchanged() {
+        val styles = listOf(TfvTextStyles.Style(1.0, 2.0, "A", 9.0, 1.0, true, 0x40))
+        val t = DxfText(1.0, 2.0, "B", 5.0)
+        assertEquals(t, TfvTextStyles.apply(DxfParseResult(texts = listOf(t)), styles).texts.single())
+    }
+
+    @Test
+    fun tfvFillsAllTvalTimesCopies() {
+        // 軸: 種別 {0x38 輪郭, 0x40000038 塗り} × 同じ頂点の輪郭の本数 {0, 1, 2}
+        val tri = listOf(0.0 to 0.0, 100.0 to 0.0, 50.0 to 80.0)
+        for (tval in listOf(0x38, 0x40000038)) for (outlines in 0..2) {
+            val bodies = (List(outlines) { polyBody(0x38, tri) } + listOf(polyBody(tval, tri))).toTypedArray()
+            val bytes = tfv(*bodies)
+            val decoded = TfvDecoder().decode(bytes).parse
+            assertEquals(outlines + 1, decoded.lwPolylines.size)
+            val fills = TfvTextStyles.readFills(bytes)
+            val filled = tval == 0x40000038
+            assertEquals(if (filled) 1 else 0, fills.size)
+            val r = TfvTextStyles.applyFills(decoded, fills)
+            assertEquals("tval=$tval outlines=$outlines hatches", if (filled) 1 else 0, r.hatches.size)
+            assertEquals("tval=$tval outlines=$outlines polys", if (filled) outlines else outlines + 1, r.lwPolylines.size)
+            if (filled) assertEquals(tri, r.hatches.single().vertices)
+        }
+    }
+
+    // ---- SFC の文字 ---------------------------------------------------------------------------------
+
+    @Test
+    fun sfcTextStylesHorizontalAndVertical() {
+        // 完成図面_横断図（1）.SFC の実際の行(CADWe'll の出力)
+        val sfc = """
+            #2950 = text_string_feature('6','8','2',\'NO.23\','15509.116337','49605.528613','500.000000','1250.000000','0.000000','0.00000000000000','0.00000000000000','2','1')
+            #8030 = text_string_feature('11','8','1',\'白線(実線）\','11955.181388','41337.216411','1995.000000','350.000000','14.000000','0.00000000000000','0.00000000000000','2','2')
+        """.trimIndent()
+        for (s in listOf(1.0, 0.01, 5.0)) { // SfcParser が掛けた倍率
+            val p = DxfParseResult(texts = listOf(
+                DxfText(0.0, 0.0, "NO.23", 500.0 * s, sourceId = 2950),
+                DxfText(0.0, 0.0, "白線(実線）", 1995.0 / 6 * s, sourceId = 8030),
+                DxfText(0.0, 0.0, "x", 1.0, sourceId = 99),
+            ))
+            val r = SfcTextStyles.apply(p, sfc).texts
+            assertFalse(r[0].vertical); assertEquals(500.0 * s, r[0].charWidth!!, 1e-9) // 半角 5 字で幅 1250 → 全角 1 字 500
+            assertTrue(r[1].vertical); assertEquals(350.0 * s, r[1].height, 1e-9); assertEquals(350.0 * s, r[1].charWidth!!, 1e-9); assertEquals(14.0 * s, r[1].charSpacing, 1e-9)
+            assertNull(r[2].charWidth)
+        }
+    }
+
+    // ---- 用紙矩形(輪郭線から) --------------------------------------------------------------------
+
+    @Test
+    fun innerFrameSheetAllShapesTimesRatios() {
+        for (shape in listOf("lines", "polyline")) for (ratioOk in listOf(true, false)) for (k in listOf(1.0, 100.0, 500.0)) {
+            val x0 = 20.0 * k; val y0 = 20.0 * k
+            val x1 = x0 + 801.0 * k; val y1 = y0 + (if (ratioOk) 554.0 else 500.0) * k
+            val p = if (shape == "lines") DxfParseResult(lines = listOf(
+                DxfLine(x0, y0, x1, y0), DxfLine(x1, y0, x1, y1), DxfLine(x1, y1, x0, y1), DxfLine(x0, y1, x0, y0)))
+            else DxfParseResult(lwPolylines = listOf(DxfLwPolyline(listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1))))
+            val r = DrawingPdfExporter.innerFrameSheet(p)
+            if (!ratioOk) { assertNull("$shape k=$k", r); continue }
+            assertNotNull("$shape k=$k", r)
+            assertArrayEquals("$shape k=$k", doubleArrayOf(0.0, 0.0, 841.0 * k, 594.0 * k), r, 1e-6 * k)
+        }
+    }
+
+    // ---- AwtCadPanel: 円弧の向き・縦書き・字形の無い字 -----------------------------------------------
+
+    private fun render(p: DxfParseResult, size: Int = 200, setup: (AwtCadPanel) -> Unit = {}): BufferedImage {
+        System.setProperty("java.awt.headless", "true")
+        val panel = AwtCadPanel(); panel.setBounds(0, 0, size, size); panel.showGuides = false
+        setup(panel)
+        panel.setParseResult(p)
+        panel.setView(1.0, 0.0, size.toDouble()) // ワールド (0,0) = 画面左下、Y 上向き
+        return BufferedImage(size, size, BufferedImage.TYPE_INT_RGB).also { img -> img.createGraphics().also { g -> panel.paint(g); g.dispose() } }
+    }
+
+    private fun dark(img: BufferedImage, x: Int, y: Int, r: Int = 2): Boolean {
+        for (dy in -r..r) for (dx in -r..r) {
+            val xx = x + dx; val yy = y + dy
+            if (xx !in 0 until img.width || yy !in 0 until img.height) continue
+            val c = img.getRGB(xx, yy)
+            if (((c shr 16 and 255) + (c shr 8 and 255) + (c and 255)) / 3 < 160) return true
+        }
+        return false
+    }
+
+    @Test
+    fun arcOrientationAllQuadrantsTimesModes() {
+        // 軸: 象限(始角 0/90/180/270、90° 反時計回り) × 筆(画面 1px / 紙の線幅)
+        for (q in 0..3) for (paper in listOf(false, true)) {
+            val sa = q * 90.0
+            val img = render(DxfParseResult(arcs = listOf(DxfArc(100.0, 100.0, 60.0, sa, sa + 90.0, lineWidth = 3))), setup = { if (paper) it.paperUnitsPerMm = 8.0 })
+            fun screen(deg: Double) = Pair((100 + 60 * Math.cos(Math.toRadians(deg))).toInt(), (200 - (100 + 60 * Math.sin(Math.toRadians(deg)))).toInt())
+            val (mx, my) = screen(sa + 45.0)
+            val (ox, oy) = screen(sa + 45.0 + 180.0)
+            assertTrue("q=$q paper=$paper arc drawn at its own quadrant", dark(img, mx, my))
+            assertFalse("q=$q paper=$paper not mirrored", dark(img, ox, oy))
+        }
+    }
+
+    @Test
+    fun verticalTextAllOrientationsTimesFonts() {
+        // 軸: 縦書き {横, 縦} × 文字列 {全角だけ, 括弧と半角を含む} × フォント {同梱, MS ゴシック}
+        for (vertical in listOf(false, true)) for (text in listOf("白線実線", "白線(実線）")) for (font in listOf<java.awt.Font?>(null, java.awt.Font("MS Gothic", java.awt.Font.PLAIN, 1))) {
+            val t = DxfText(40.0, if (vertical) 20.0 else 160.0, text, 20.0, alignH = 0, alignV = if (vertical) 1 else 0, charWidth = 20.0, charSpacing = 1.0, vertical = vertical)
+            val img = render(DxfParseResult(texts = listOf(t)), setup = { it.textFont = font })
+            var minX = 999; var maxX = -1; var minY = 999; var maxY = -1
+            for (y in 0 until img.height) for (x in 0 until img.width) if (dark(img, x, y, 0)) { minX = minOf(minX, x); maxX = maxOf(maxX, x); minY = minOf(minY, y); maxY = maxOf(maxY, y) }
+            assertTrue("drawn", maxX >= 0)
+            val w = maxX - minX; val h = maxY - minY
+            if (vertical) assertTrue("vertical '$text' font=$font: h=$h > w=$w", h > 2 * w) else assertTrue("horizontal '$text' font=$font: w=$w > h=$h", w > 2 * h)
+        }
+    }
+
+    @Test
+    fun glyphMissingInBaseFontIsStillDrawn() {
+        // さわらびゴシックに φ が無い(上水道φ600 の φ が落ちていた)。代わりのフォントで描く
+        if (AwtCadPanel.baseFont().canDisplay('φ')) return
+        val img = render(DxfParseResult(texts = listOf(DxfText(80.0, 80.0, "φ", 40.0, charWidth = 40.0))))
+        var n = 0
+        for (y in 0 until img.height) for (x in 0 until img.width) if (dark(img, x, y, 0)) n++
+        assertTrue("φ drawn ($n px)", n > 20)
+    }
+}

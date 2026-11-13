@@ -12,6 +12,8 @@ dependencies {
     implementation(compose.ui)
     implementation("org.apache.poi:poi-ooxml:5.4.1")
     implementation("org.apache.pdfbox:pdfbox:3.0.2")
+    // tfv/SFC → PDF(DrawingPdfExporter): Graphics2D を PDF のベクタ・埋込フォント文字にする。Apache-2.0
+    implementation("de.rototor.pdfbox:graphics2d:3.0.5")
     implementation("com.google.code.gson:gson:2.10.1")
 
     // LWJGL (OpenGL viewer)

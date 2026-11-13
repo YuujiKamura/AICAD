@@ -48,6 +48,16 @@ class AwtCadPanel : JPanel() {
 
         fun baseFont(): Font = japaneseFont ?: Font("SansSerif", Font.PLAIN, 1)
 
+        /** 縦書きで 90° 回す全角の字(括弧・長音・ダッシュ・波ダッシュ・三点リーダ・等号・矢印) */
+        internal const val VERTICAL_ROTATED = "（）［］｛｝「」『』【】〔〕〈〉《》ー－～〜―‐…‥＝→←"
+
+        /** 字形の無い字の代わり: Windows の MS ゴシック → Java の論理フォント Dialog(OS のフォントへ振り分ける) の順で、描ける方 */
+        private val fallbackFonts: List<Font> by lazy {
+            listOf(Font("MS Gothic", Font.PLAIN, 1), Font(Font.DIALOG, Font.PLAIN, 1))
+        }
+
+        internal fun fallbackFontFor(c: Char): Font? = fallbackFonts.firstOrNull { it.canDisplay(c) }
+
         // ACI カラーテーブル (0-255) — java.awt.Color 版（全インスタンスで共有）
         private val aciColorTable: Array<Color> = arrayOf(
         Color(0, 0, 0),          // 0: ByBlock
@@ -311,6 +321,18 @@ class AwtCadPanel : JPanel() {
 
     /** 方眼と原点の十字を描くか(縮小画像など、図面だけを描きたい時は false) */
     var showGuides = true
+
+    /**
+     * 紙の線幅・線種で描く時の「ワールド単位 / 紙 mm」。null(既定) = 従来どおり全線を画面 1px の実線で描く(ビューワ)。
+     * 値がある時は SXF 線幅番号 → 紙 mm([PaperStroke.SXF_WIDTH_MM])を太さに、SXF 線種番号を破線パターンにする(PDF 出力)。
+     */
+    var paperUnitsPerMm: Double? = null
+
+    /** 紙の線幅を丸める解像度(dpi)。CADWe'll の PDF は 600dpi のドットに丸めた幅(0.13mm → 0.36pt)。null = 丸めない */
+    var lineWidthDpi: Int? = null
+
+    /** 文字のフォント(null = [baseFont])。PDF ではフォントを埋め込むために MS ゴシックを渡す */
+    var textFont: Font? = null
     /** 判定枠(LabelBox)と文字の基準点アンカーを重ねて描くか(boxes on 連動) */
     var showLabelBoxes = false
     var labelMetrics: com.jpaver.trianglelist.label.LabelMetrics = com.jpaver.trianglelist.label.LabelMetrics.Approximate
@@ -546,19 +568,31 @@ class AwtCadPanel : JPanel() {
         g2d.draw(Line2D.Double(0.0, -crossSize, 0.0, crossSize))
     }
 
+    /** 線 1 本の筆。[paperUnitsPerMm] が無ければ従来の画面 1px 実線 */
+    private fun strokeFor(lineType: Int, lineWidth: Int, lengthWorld: Double? = null): Stroke {
+        val k = paperUnitsPerMm ?: return BasicStroke((1.0 / scale).toFloat())
+        return PaperStroke.stroke(lineType, lineWidth, k, lineWidthDpi, lengthWorld?.let { it / k })
+    }
+
     private fun drawLines(g2d: Graphics2D, lines: List<DxfLine>) {
-        val strokeWidth = (1.0 / scale).toFloat()
-        g2d.stroke = BasicStroke(strokeWidth)
         lines.forEach { line ->
+            val stroke = strokeFor(line.lineType, line.lineWidth, Math.hypot(line.x2 - line.x1, line.y2 - line.y1))
+            g2d.stroke = stroke
             g2d.color = aciToAwtColor(line.color)
-            g2d.draw(Line2D.Double(line.x1, line.y1, line.x2, line.y2))
+            if ((stroke as? BasicStroke)?.dashArray != null && paperUnitsPerMm != null) {
+                // 破線・鎖線は両端から中央へ向けて描き、両端を線(長い方)で始める(CADWe'll の PDF の一点鎖線と同じ)
+                val mx = (line.x1 + line.x2) / 2.0; val my = (line.y1 + line.y2) / 2.0
+                g2d.draw(Line2D.Double(line.x1, line.y1, mx, my))
+                g2d.draw(Line2D.Double(line.x2, line.y2, mx, my))
+            } else {
+                g2d.draw(Line2D.Double(line.x1, line.y1, line.x2, line.y2))
+            }
         }
     }
 
     private fun drawCircles(g2d: Graphics2D, circles: List<DxfCircle>) {
-        val strokeWidth = (1.0 / scale).toFloat()
-        g2d.stroke = BasicStroke(strokeWidth)
         circles.forEach { circle ->
+            g2d.stroke = strokeFor(circle.lineType, circle.lineWidth)
             g2d.color = aciToAwtColor(circle.color)
             val d = circle.radius * 2.0
             g2d.draw(Ellipse2D.Double(
@@ -570,17 +604,18 @@ class AwtCadPanel : JPanel() {
     }
 
     private fun drawArcs(g2d: Graphics2D, arcs: List<DxfArc>) {
-        val strokeWidth = (1.0 / scale).toFloat()
-        g2d.stroke = BasicStroke(strokeWidth)
         arcs.forEach { arc ->
+            g2d.stroke = strokeFor(arc.lineType, arc.lineWidth)
             g2d.color = aciToAwtColor(arc.color)
             val d = arc.radius * 2.0
 
-            // DXF: Y軸反転済みなので角度も反転
-            val startAngle = -arc.startAngle
-            val endAngle = -arc.endAngle
-            var sweepAngle = endAngle - startAngle
-            if (sweepAngle > 0) sweepAngle -= 360.0
+            // 角度は元の(Y 上向きの)座標で反時計回り。Y を反転した座標を画面にそのまま写すので、元の角度 θ の点は画面でも
+            // 見た目の角度 θ(上が 90°)にある。Arc2D の角度も画面の見た目の反時計回りなので、反転せずにそのまま渡す。
+            // (2026-11-13: 以前は角度を反転していて、円弧が上下逆に描かれていた。完成図面_横断図（1）の縁石の下の弧が
+            //  CADWe'll の PDF では下向きの椀、AICAD では上向きのドームになっていた)
+            val startAngle = arc.startAngle
+            var sweepAngle = (arc.endAngle - arc.startAngle) % 360.0
+            if (sweepAngle <= 0) sweepAngle += 360.0
 
             // Arc2D は開始角度と extent（スイープ角度）で指定
             g2d.draw(Arc2D.Double(
@@ -594,10 +629,9 @@ class AwtCadPanel : JPanel() {
     }
 
     private fun drawPolylines(g2d: Graphics2D, polylines: List<DxfLwPolyline>) {
-        val strokeWidth = (1.0 / scale).toFloat()
-        g2d.stroke = BasicStroke(strokeWidth)
         polylines.forEach { polyline ->
             if (polyline.vertices.size < 2) return@forEach
+            g2d.stroke = strokeFor(polyline.lineType, polyline.lineWidth)
             g2d.color = aciToAwtColor(polyline.color)
 
             val path = GeneralPath()
@@ -630,13 +664,23 @@ class AwtCadPanel : JPanel() {
             // 呼び出し側で個別に filter していたが、panel 自体には guard が無かった)。
             if (text.text.isEmpty()) return@forEach
 
-            val font = baseFont().deriveFont(fontSize)
+            val font = (textFont ?: baseFont()).deriveFont(fontSize)
             g2d.font = font
             val frc = g2d.fontRenderContext
+            if (text.vertical) {
+                drawVerticalText(g2d, text, font)
+                return@forEach
+            }
             val textLayout = TextLayout(text.text, font, frc)
-            // 等幅 CAD 文字 (CADWe'll 等): 全角 = 文字高 × monospaceAdvance、半角 = その半分で送る
-            val cells = monospaceAdvance?.let { k -> text.text.map { c -> fontSize * k * cadCharWeight(c) } }
-            val textWidth = cells?.sum() ?: textLayout.advance.toDouble()
+            // 等幅 CAD 文字: 文字ごとの幅が分かっていれば 全角 = charWidth、半角 = その半分 に文字間隔を足して送る。
+            // 分からなければ (CADWe'll 等) 全角 = 文字高 × monospaceAdvance、半角 = その半分で送る
+            val cw = text.charWidth
+            val cells = if (cw != null) text.text.map { c -> cw * cadCharWeight(c) + text.charSpacing }
+                else monospaceAdvance?.let { k -> text.text.map { c -> fontSize * k * cadCharWeight(c) } }
+            // 末尾の文字間隔は文字列の幅に入れない(CADWe'll の中央・右寄せの位置と一致)
+            val textWidth = cells?.let { it.sum() - (if (cw != null) text.charSpacing else 0.0) } ?: textLayout.advance.toDouble()
+            // 字の幅を文字高と違う値にした文字(tfv の幅欄)は、字形を横に縮める
+            val glyphScaleX = if (cw != null && kotlin.math.abs(cw - fontSize) > 1e-6 * fontSize) cw / fontSize else 1.0
             val ascent = textLayout.ascent.toDouble()
             val descent = textLayout.descent.toDouble()
             val textHeight = ascent + descent
@@ -670,7 +714,7 @@ class AwtCadPanel : JPanel() {
                     var cx = alignedX
                     text.text.forEachIndexed { i, c ->
                         if (!c.isWhitespace()) {
-                            TextLayout(c.toString(), font, frc).draw(g2d, cx.toFloat(), baselineY.toFloat())
+                            drawGlyph(g2d, c, font, cx, baselineY, glyphScaleX)
                         }
                         cx += cells[i]
                     }
@@ -689,6 +733,66 @@ class AwtCadPanel : JPanel() {
             }
         }
     }
+
+    /**
+     * 1 字を (x, baseline) に描く。フォントに字形が無い字(さわらびゴシックの φ など)は代わりのフォントで描く。
+     * drawString で描くので、PDF(PdfBoxGraphics2D)では輪郭ではなく埋め込みフォントの文字になる。
+     */
+    private fun drawGlyph(g2d: Graphics2D, c: Char, font: Font, x: Double, baseline: Double, scaleX: Double = 1.0) {
+        val f = if (font.canDisplay(c)) font else fallbackFontFor(c)?.deriveFont(font.size2D) ?: font
+        g2d.font = f
+        if (scaleX == 1.0) {
+            g2d.drawString(c.toString(), x.toFloat(), baseline.toFloat())
+        } else {
+            val saved = g2d.transform
+            g2d.translate(x, baseline)
+            g2d.scale(scaleX, 1.0)
+            g2d.drawString(c.toString(), 0f, 0f)
+            g2d.transform = saved
+        }
+        g2d.font = font
+    }
+
+    /**
+     * 縦書き: 1 字ずつ下へ並べる。全角は立てたまま、半角と括弧・長音などは 90° 右へ回して置く(CADWe'll の PDF と同じ)。
+     * 字の送り = 全角 charWidth(無ければ文字高)、半角はその半分、に文字間隔を足したもの。
+     * 配置: 水平(0左/1中/2右)は列の幅に、垂直(3上/2中/1,0下)は列の長さに対して。
+     */
+    private fun drawVerticalText(g2d: Graphics2D, text: DxfText, font: Font) {
+        val size = font.size2D.toDouble()
+        val cw = text.charWidth ?: size
+        val sp = text.charSpacing
+        val cells = text.text.map { c -> cw * cadCharWeight(c) }
+        val length = cells.sum() + sp * (cells.size - 1)
+        val left = when (text.alignH) { 1 -> text.x - cw / 2.0; 2 -> text.x - cw; else -> text.x }
+        // 反転済み座標(y 下向き)。上寄せ = 基準点が列の上端
+        val top = when (text.alignV) { 3 -> text.y; 2 -> text.y - length / 2.0; else -> text.y - length }
+        val lm = font.getLineMetrics("国", g2d.fontRenderContext)
+        val asc = lm.ascent.toDouble(); val desc = lm.descent.toDouble()
+        val em = asc + desc
+        val saved = g2d.transform
+        if (text.rotation != 0.0) g2d.rotate(Math.toRadians(-text.rotation), text.x, text.y)
+        var y = top
+        text.text.forEachIndexed { i, c ->
+            if (!c.isWhitespace()) {
+                if (rotatesInVertical(c)) {
+                    // 90° 右回り: 字の上側が列の右へ向く。字の高さ(em)を列の幅に収める
+                    val t = g2d.transform
+                    g2d.translate(left + cw * desc / em, y)
+                    g2d.rotate(Math.PI / 2)
+                    drawGlyph(g2d, c, font, 0.0, 0.0, cells[i] / (size * cadCharWeight(c)))
+                    g2d.transform = t
+                } else {
+                    drawGlyph(g2d, c, font, left, y + asc, cw / size)
+                }
+            }
+            y += cells[i] + sp
+        }
+        g2d.transform = saved
+    }
+
+    /** 縦書きで 90° 回して置く字: 半角と、全角の括弧・長音・ダッシュ類 */
+    private fun rotatesInVertical(c: Char): Boolean = cadCharWeight(c) < 1.0 || c in VERTICAL_ROTATED
 
     /** 等幅 CAD 文字の送り比 (全角 = 1.0、ASCII・半角カナ = 0.5) */
     private fun cadCharWeight(c: Char): Double {
