@@ -150,7 +150,7 @@ class DrawingPdfUnitTest {
         for (s in listOf(1.0, 0.01, 5.0)) { // SfcParser が掛けた倍率
             val p = DxfParseResult(texts = listOf(
                 DxfText(0.0, 0.0, "NO.23", 500.0 * s, sourceId = 2950),
-                DxfText(0.0, 0.0, "白線(実線）", 1995.0 / 6 * s, sourceId = 8030),
+                DxfText(0.0, 0.0, "白線(実線）", 350.0 * s, sourceId = 8030), // SfcParser は縦書きの文字高 = 字の幅(文字範囲幅)
                 DxfText(0.0, 0.0, "x", 1.0, sourceId = 99),
             ))
             val r = SfcTextStyles.apply(p, sfc).texts
