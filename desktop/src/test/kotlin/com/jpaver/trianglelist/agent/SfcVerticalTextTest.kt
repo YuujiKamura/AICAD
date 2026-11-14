@@ -97,7 +97,9 @@ class SfcVerticalTextTest {
             } else {
                 assertEquals("1", a[12], tag)
                 assertEquals(h, a[6].toDouble(), 1e-6, "$tag 文字範囲高 = 文字高")
-                assertEquals(com.jpaver.trianglelist.datamanager.sjisByteLength(s) * h * (loaded.monospaceAdvance?.div(2.0) ?: 0.5), a[7].toDouble(), 1e-6, "$tag 文字範囲幅")
+                // 横書きも tfv の字の幅と間隔から書く(2026-11-14。それまでは文字高からの推定値で、表題欄の行が枠から出た)
+                assertEquals(s.sumOf { weight(it) * w } + sp * (s.length - 1), a[7].toDouble(), 1e-6, "$tag 文字範囲幅 = 送りの和と間隔")
+                assertEquals(sp, a[8].toDouble(), 1e-6, "$tag 文字間隔")
             }
             val back = SfcParser().parse(sfc).texts.single { it.text == s }
             assertEquals(vertical, back.vertical, "$tag 読み戻し")
@@ -106,7 +108,9 @@ class SfcVerticalTextTest {
                 assertEquals(back.height, back.charWidth!!, 1e-9, "$tag 縦書きの文字高 = 字の幅")
                 assertEquals(sp / w, back.charSpacing / back.charWidth!!, 1e-9, "$tag 間隔/字の幅")
             } else {
-                assertEquals(null, back.charWidth, tag)
+                // 横書きも文字範囲幅と間隔から字の幅を戻す(2026-11-14)
+                assertEquals(w / h, back.charWidth!! / back.height, 1e-6, "$tag 字の幅/文字高")
+                assertEquals(sp / w, back.charSpacing / back.charWidth!!, 1e-6, "$tag 間隔/字の幅")
             }
             n++
         }

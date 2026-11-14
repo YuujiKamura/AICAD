@@ -320,11 +320,13 @@ class SfcParser {
                         val (alignH, alignV) = tenkeyToAlign(alignTenkey)
 
                         if (sw != null && (!isPointInSheet(x, y) || height > 25.0)) return@forEach
+                        val weights = text.sumOf { c -> if (c.code in 0x20..0x7E || c.code in 0xFF61..0xFF9F) 0.5 else 1.0 }
+                        val rawCharWidth = if (!vertical && weights > 0.0) (rawWidth - rawSpacing * (text.length - 1).coerceAtLeast(0)) / weights else rawWidth
                         texts.add(DxfText(
                             x = x, y = y, text = text, height = height, rotation = rotation,
                             color = sfcColorToAci(sfcColor), alignH = alignH, alignV = alignV, layer = layer, sourceId = sourceId,
-                            charWidth = if (vertical) height else null,
-                            charSpacing = if (vertical) transformDim(rawSpacing, rawX, rawY) else 0.0,
+                            charWidth = rawCharWidth.takeIf { it > 0.0 }?.let { transformDim(it, rawX, rawY) },
+                            charSpacing = transformDim(rawSpacing, rawX, rawY),
                             vertical = vertical,
                         ))
                     }
@@ -591,15 +593,17 @@ class SfcParser {
                 i++
                 continue
             } else if (c == ',' && !inQuote) {
-                tokens.add(current.toString().trim())
+                tokens.add(current.toString())
                 current.clear()
                 i++
                 continue
             }
-            current.append(c)
+            // 引用符の外の空白は区切りの飾りなので捨てる。引用符の中の空白は文字列の一部なので残す
+            // (前後の空白を落とすと字数が変わり、文字範囲幅から戻す字の幅と書き出し位置がずれる)。
+            if (inQuote || !c.isWhitespace()) current.append(c)
             i++
         }
-        tokens.add(current.toString().trim())
+        tokens.add(current.toString())
 
         return tokens.map { token ->
             var t = token

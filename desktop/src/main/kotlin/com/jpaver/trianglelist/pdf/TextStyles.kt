@@ -159,7 +159,7 @@ object TfvTextStyles {
 }
 
 /**
- * SFC の text_string_feature から 字の幅・文字間隔・縦書き を付ける(SfcParser は文字高と角度しか持たない)。
+ * SFC の text_string_feature から字の幅・文字間隔・縦書きを補う。
  * SXF: text_string_feature(layer, color, font, str, x, y, height, width, spacing, angle, slant, b_pnt, direct)。
  * 横書き(direct=1): height = 字の高さ、width = 文字列全体の幅。縦書き(direct=2): height = 列全体の長さ、width = 字の幅。
  * (完成図面_横断図（1）.SFC: 「NO.23」 height 500 width 1250 = 半角 5 字 × 250、「白線(実線）」 height 1995 = 全角 5 字 × 350 + 半角 175 + 間隔 14 × 5)
@@ -174,6 +174,8 @@ object SfcTextStyles {
         return p.copy(texts = p.texts.map { t ->
             val a = t.sourceId?.let { args[it] } ?: return@map t
             if (a.size < 13 || t.text.isEmpty()) return@map t
+            // SfcParser が既に同じ式で復元した文字には二重適用しない。
+            if (t.charWidth != null) return@map t
             val rawH = a[6].toDoubleOrNull() ?: return@map t
             val rawW = a[7].toDoubleOrNull() ?: return@map t
             val rawSp = a[8].toDoubleOrNull() ?: 0.0
