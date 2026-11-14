@@ -33,6 +33,23 @@ fun main(args: Array<String>) {
             exitProcess(0)
         } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
     }
+    if (args.isNotEmpty() && args[0] == "--tfv-restyle") {
+        // --tfv-restyle <現在.tfv> <元.tfv> <出力.tfv> [--report <tsv>]: 文字の字の幅・間隔を元の図面の値に戻す(TfvTextRestyle)
+        val rest = args.drop(1)
+        val reportAt = rest.indexOf("--report")
+        val report = if (reportAt >= 0) rest.getOrNull(reportAt + 1)?.let(::File) else null
+        val files = if (reportAt >= 0) rest.take(reportAt) else rest
+        if (files.size != 3) { System.err.println("usage: --tfv-restyle <current.tfv> <original.tfv> <out.tfv> [--report <tsv>]"); exitProcess(64) }
+        try {
+            val out = File(files[2])
+            require(out.absoluteFile != File(files[0]).absoluteFile) { "出力を入力と同じにしない(元を残す)" }
+            val r = com.jpaver.trianglelist.agent.TfvTextRestyle.restyle(File(files[0]).readBytes(), File(files[1]).readBytes())
+            out.writeBytes(r.bytes)
+            report?.writeText(com.jpaver.trianglelist.agent.TfvTextRestyle.tsv(r.rows))
+            println(r.oneLine())
+            exitProcess(0)
+        } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
+    }
     if (args.isNotEmpty() && args[0] == "--tfv-inspect") {
         // --tfv-inspect layers <a.tfv> | texts <a.tfv> [--layer 名] [--match 正規表現] | diff <a.tfv> <b.tfv>  (CP の tfv_inspect と同じ)
         try {
