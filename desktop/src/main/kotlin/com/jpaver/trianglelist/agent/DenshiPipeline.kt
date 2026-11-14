@@ -2,6 +2,7 @@ package com.jpaver.trianglelist.agent
 
 import com.jpaver.trianglelist.dxf.DxfParseResult
 import com.jpaver.trianglelist.dxf.DxfParser
+import com.jpaver.trianglelist.dxf.scaledEntities
 import com.jpaver.trianglelist.dxf.SfcParser
 import com.jpaver.trianglelist.dxf.TfvDecoder
 import java.io.File
@@ -69,15 +70,8 @@ object DenshiPipeline {
     internal fun toModelSpace(p: DxfParseResult): DxfParseResult {
         val d = p.drawingScaleDenominator?.toDouble()?.takeIf { it > 0.0 && it != 1.0 } ?: return p
         fun v(l: List<Pair<Double, Double>>) = l.map { it.first * d to it.second * d }
-        return p.copy(
-            lines = p.lines.map { it.copy(x1 = it.x1 * d, y1 = it.y1 * d, x2 = it.x2 * d, y2 = it.y2 * d) },
-            circles = p.circles.map { it.copy(centerX = it.centerX * d, centerY = it.centerY * d, radius = it.radius * d) },
-            arcs = p.arcs.map { it.copy(centerX = it.centerX * d, centerY = it.centerY * d, radius = it.radius * d) },
-            lwPolylines = p.lwPolylines.map { it.copy(vertices = v(it.vertices)) },
-            texts = p.texts.map { it.copy(x = it.x * d, y = it.y * d, height = it.height * d) },
-            hatches = p.hatches.map { it.copy(vertices = v(it.vertices)) },
-            pointMarkers = p.pointMarkers.map { it.copy(x = it.x * d, y = it.y * d) },
-            ellipses = p.ellipses.map { it.copy(centerX = it.centerX * d, centerY = it.centerY * d, radiusX = it.radiusX * d, radiusY = it.radiusY * d) },
+        // 図形の拡大は DxfScale.kt の 1 か所(項目を並べて掛けない。掛け忘れの元)
+        return p.scaledEntities(d).copy(
             preservedSfcFeatures = p.preservedSfcFeatures.map { feature ->
                 val values = com.jpaver.trianglelist.dxf.SfcFeatureArguments.values(feature.rawArguments)
                 val updates = mutableMapOf<Int, String>()

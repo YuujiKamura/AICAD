@@ -1,6 +1,7 @@
 package com.jpaver.trianglelist.agent
 
 import com.jpaver.trianglelist.dxf.DxfParseResult
+import com.jpaver.trianglelist.dxf.resized
 import kotlin.math.abs
 import kotlin.math.round
 
@@ -37,9 +38,8 @@ object DrawingNormalize {
             val std = standardHeight(paper)
             if (abs(std - paper) < 1e-9) t else {
                 textHeights++
-                // 字の幅・文字間隔も同じ比で(縦書きは字の幅が SFC の文字範囲幅 = 字の大きさになる)
-                val r = std / paper
-                t.copy(height = std / sx, charWidth = t.charWidth?.times(r), charSpacing = t.charSpacing * r)
+                // 文字高・字の幅・文字間隔を同じ比で(DxfScale.kt の resized。縦書きは字の幅が SFC の文字範囲幅になる)
+                t.resized(std / paper)
             }
         }
 
