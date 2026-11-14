@@ -119,8 +119,10 @@ object LayoutReport {
         records.forEachIndexed { i, r ->
             val b = boxes[i]
             val cell = cellAt(b.cx, b.cy, rulings)
-            val epsilon = sheet?.let { (it[2]-it[0])/841.0*.5 } ?: 0.0
-            if (cell != null && !cell.contains(b, maxOf(r.height*.08, epsilon)))
+            // 文字の輪郭が罫線を越えたらはみ出し。許すのは計算の誤差ぶん(紙の上で 0.05mm)だけ。
+            // 以前は 0.5mm か文字高の 8% まで許していて、罫線に 0.35mm 掛かった表題欄の行を見逃した(2026-11-14)。
+            val epsilon = sheet?.let { (it[2]-it[0])/841.0*.05 } ?: 0.0
+            if (cell != null && !cell.contains(b, epsilon))
                 findings += Finding("overflow", listOf(i), "${r.content}: cell=$cell actual=$b")
             sourceDirections[r.index]?.let { expected ->
                 if (expected != r.vertical)
@@ -161,7 +163,13 @@ object LayoutReport {
         val w = sheet[2] - sheet[0]; val h = sheet[3] - sheet[1]
         val minX = sheet[0] + .80 * w; val maxY = sheet[1] + .25 * h
         val tolerance = w / 841.0 * .25; val minLength = w / 841.0 * 8
-        return model.lines.mapNotNull { l ->
+        // 罫線は線分だけでなく折れ線(矩形で描いた枠・表題欄の外周)にもある。線分だけ見ると外周の辺が
+        // 見つからず、外周に接するセルが「セル無し」になって、はみ出しを見逃す(2026-11-14 に 2.9mm を見逃した)。
+        val polySegments = model.lwPolylines.flatMap { p ->
+            val v = if (p.isClosed && p.vertices.size > 2) p.vertices + p.vertices.first() else p.vertices
+            v.zipWithNext { a, b -> com.jpaver.trianglelist.dxf.DxfLine(a.first, a.second, b.first, b.second) }
+        }
+        return (model.lines + polySegments).mapNotNull { l ->
             val y1 = -l.y1; val y2 = -l.y2
             if (abs(l.x1 - l.x2) < tolerance && abs(y1-y2) > minLength &&
                 l.x1 > minX && minOf(l.y1,l.y2) < maxY)

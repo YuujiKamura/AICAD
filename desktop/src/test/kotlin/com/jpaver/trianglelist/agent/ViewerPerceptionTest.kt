@@ -100,6 +100,25 @@ class ViewerPerceptionTest {
         assertEquals(1,result.summary.wrongDirection)
     }
 
+    /**
+     * はみ出し量 × 縮尺 × 罫線の描き方(線分 / 閉じた折れ線)の全組合せ。
+     * 罫線を越えたら数える(許すのは紙の上 0.05mm の誤差だけ)。2026-11-14 に 0.35mm のはみ出しを見逃した。
+     */
+    @Test fun titleCellOverflowCountsAnyCrossingOfTheRuling() {
+        val overhangsMm = mapOf(-1.0 to 0, 0.0 to 0, 0.04 to 0, 0.06 to 1, 0.35 to 1, 3.0 to 1)
+        for (scale in listOf(1.0, 100.0, 500.0)) for (asPolyline in listOf(false, true)) for ((mm, expected) in overhangsMm) {
+            fun u(v: Double) = v * scale
+            val box = listOf(u(700.0) to u(10.0), u(820.0) to u(10.0), u(820.0) to u(100.0), u(700.0) to u(100.0))
+            val model = if (asPolyline)
+                DxfParseResult(lwPolylines = listOf(com.jpaver.trianglelist.dxf.DxfLwPolyline(box, isClosed = true)))
+            else DxfParseResult(lines = (box + box.first()).zipWithNext { a, b -> DxfLine(a.first, a.second, b.first, b.second) })
+            // セルの左の罫線 x=700 から mm だけ左へ出た文字(負なら内側)
+            val record = drawn(0, "row", u(700.0 - mm), u(-60.0), u(760.0), u(-50.0))
+            val result = LayoutReport.analyze(listOf(record), model, emptyMap(), doubleArrayOf(0.0, 0.0, u(841.0), u(594.0)))
+            assertEquals("はみ出し ${mm}mm 縮尺 1/$scale 折れ線=$asPolyline", expected, result.summary.overflow)
+        }
+    }
+
     @Test fun referencePositionDeviationIsDetected() {
         val record = drawn(0,"A",100.0,-100.0,110.0,-90.0)
         val result = LayoutReport.analyze(listOf(record),DxfParseResult(),emptyMap(),
