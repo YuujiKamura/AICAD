@@ -31,6 +31,15 @@ class CanvasUtilTests {
     }
 
     @Test
+    fun flipYAxis_ellipse() {
+        val ellipse = DxfEllipse(5.0, -6.0, 7.0, 4.0, 30.0)
+        val flipped = CanvasUtil.flipYAxis(DxfParseResult(ellipses = listOf(ellipse))).ellipses.single()
+        assertEquals(5.0, flipped.centerX)
+        assertEquals(6.0, flipped.centerY)
+        assertEquals(30.0, flipped.rotation)
+    }
+
+    @Test
     fun flipYAxis_polyline() {
         val poly = DxfLwPolyline(vertices = listOf(1.0 to 2.0, 3.0 to -4.0))
         val result = CanvasUtil.flipYAxis(DxfParseResult(lwPolylines = listOf(poly)))

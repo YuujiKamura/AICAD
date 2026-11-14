@@ -43,7 +43,8 @@ object DenshiPipeline {
             if (r.hidden.isNotEmpty()) notes += "hidden layers dropped: ${r.hidden}"
             if (r.unknownCodes.isNotEmpty()) notes += "unknown tfv codes (add to TfvCodes): ${r.unknownCodes}"
             // 字の幅・文字間隔・縦書き(TfvDecoder は読まない)を付ける。付けないと縦書きが横書き(direct=1)で書かれる(2026-11-14)
-            Loaded(com.jpaver.trianglelist.pdf.TfvTextStyles.apply(r.parse, com.jpaver.trianglelist.pdf.TfvTextStyles.read(bytes)), notes)
+            val styles = com.jpaver.trianglelist.pdf.TfvTextStyles
+            Loaded(styles.applyFills(styles.apply(r.parse, styles.read(bytes)), styles.readFills(bytes)), notes)
         }
         "dxf" -> {
             val bytes = file.readBytes()
@@ -54,7 +55,8 @@ object DenshiPipeline {
         // 発注者から届いた SFC(変更図面など)を、基準のレイヤ・用紙の SFC に直す入口。SFC は Shift_JIS
         "sfc" -> {
             val text = String(file.readBytes(), Charset.forName("MS932"))
-            Loaded(toModelSpace(withLayerNames(SfcParser().parse(text), sfcLayerNames(text))), emptyList())
+            val parsed = toModelSpace(withLayerNames(SfcParser().parse(text), sfcLayerNames(text)))
+            Loaded(com.jpaver.trianglelist.pdf.SfcTextStyles.apply(parsed, text), emptyList())
         }
         else -> null
     }

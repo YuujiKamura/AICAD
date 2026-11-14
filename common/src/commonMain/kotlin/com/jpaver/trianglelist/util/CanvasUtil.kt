@@ -27,6 +27,7 @@ object CanvasUtil {
         hatches = parseResult.hatches.map { hatch ->
             hatch.copy(vertices = hatch.vertices.map { (x, y) -> x to -y })
         },
+        ellipses = parseResult.ellipses.map { it.copy(centerY = -it.centerY) },
         header = parseResult.header?.copy(
             acadVer = parseResult.header.acadVer,
             insUnits = parseResult.header.insUnits,

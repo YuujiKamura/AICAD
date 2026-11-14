@@ -48,6 +48,15 @@ class AwtCadPanel : JPanel() {
 
         fun baseFont(): Font = japaneseFont ?: Font("SansSerif", Font.PLAIN, 1)
 
+        /**
+         * CADWe'll と同じ書体(MS ゴシック)。Windows に入っていればそれ、無ければ [baseFont]。
+         * アプリ画面・PNG・PDF の図面描画はこれで描く(2026-11-14: アプリ画面だけ別の書体・別の文字組みで、字幅が CADWe'll と違っていた)。
+         */
+        val cadFont: Font by lazy {
+            val ms = Font("MS Gothic", Font.PLAIN, 1)
+            if (ms.getFamily(java.util.Locale.ENGLISH).equals("MS Gothic", ignoreCase = true)) ms else baseFont()
+        }
+
         /** 縦書きで 90° 回す全角の字(括弧・長音・ダッシュ・波ダッシュ・三点リーダ・等号・矢印) */
         internal const val VERTICAL_ROTATED = "（）［］｛｝「」『』【】〔〕〈〉《》ー－～〜―‐…‥＝→←"
 
@@ -335,6 +344,17 @@ class AwtCadPanel : JPanel() {
     var textFont: Font? = null
     /** 判定枠(LabelBox)と文字の基準点アンカーを重ねて描くか(boxes on 連動) */
     var showLabelBoxes = false
+
+    /**
+     * 描いた文字の記録先。null でなければ [paint] のたびに空にしてから、描いた文字 1 つごとに [DrawnText] を足す。
+     * 矩形は描画と同じ計算(同じフォント・同じ送り・同じ回転)から出した実寸の字形の外形(反転済みワールド座標)。後から推定し直さない。
+     */
+    var textRecorder: MutableList<DrawnText>? = null
+
+    /** 図形を描き始めた時の変換(ワールド → 出力)。字形の外形をワールド座標に戻すのに使う */
+    private var worldBase: AffineTransform? = null
+    /** 1 文字列の描画中に集める字形の外形(ワールド座標の四隅) */
+    private var glyphSink: MutableList<DrawnText.Glyph>? = null
     var labelMetrics: com.jpaver.trianglelist.label.LabelMetrics = com.jpaver.trianglelist.label.LabelMetrics.Approximate
 
     init {
@@ -440,6 +460,9 @@ class AwtCadPanel : JPanel() {
         drawCircles(g2d, data.circles)
         drawArcs(g2d, data.arcs)
         drawPolylines(g2d, data.lwPolylines)
+        drawEllipses(g2d, data.ellipses)
+        textRecorder?.clear()
+        worldBase = AffineTransform(g2d.transform)
         drawTexts(g2d, data.texts, data.monospaceAdvance)
         if (showLabelBoxes) {
             parseResult?.let { drawLabelBoxes(g2d, it) }
@@ -650,26 +673,75 @@ class AwtCadPanel : JPanel() {
         }
     }
 
+    private fun drawEllipses(g2d: Graphics2D, ellipses: List<DxfEllipse>) {
+        ellipses.forEach { e ->
+            g2d.stroke = strokeFor(e.lineType, e.lineWidth)
+            g2d.color = aciToAwtColor(e.color)
+            val saved = g2d.transform
+            g2d.rotate(Math.toRadians(-e.rotation), e.centerX, e.centerY)
+            g2d.draw(Ellipse2D.Double(e.centerX - e.radiusX, e.centerY - e.radiusY, e.radiusX * 2, e.radiusY * 2))
+            g2d.transform = saved
+        }
+    }
+
+    /** いまの変換で描いた局所の矩形 [r] を、ワールド座標の四隅にする */
+    private fun toWorldCorners(g2d: Graphics2D, r: Rectangle2D): List<Point2D.Double> {
+        val toWorld = (worldBase ?: AffineTransform()).createInverse().apply { concatenate(g2d.transform) }
+        return listOf(Point2D.Double(r.minX, r.minY), Point2D.Double(r.maxX, r.minY), Point2D.Double(r.maxX, r.maxY), Point2D.Double(r.minX, r.maxY))
+            .map { p -> Point2D.Double().also { toWorld.transform(p, it) } }
+    }
+
+    private fun toWorldShape(g2d: Graphics2D, shape: Shape): Shape {
+        val toWorld = (worldBase ?: AffineTransform()).createInverse().apply { concatenate(g2d.transform) }
+        return toWorld.createTransformedShape(shape)
+    }
+
+    /** 集めた字形から 1 文字列の記録を作る。外形 = 文字列の向き(回転)に沿った、字形全部を囲む矩形 */
+    private fun recordText(index: Int, text: DxfText, glyphs: List<DrawnText.Glyph>) {
+        val rec = textRecorder ?: return
+        if (glyphs.isEmpty()) return
+        val rad = Math.toRadians(text.rotation) // 反転済み座標では画面の見た目で反時計回り = -rotation の回転
+        val back = AffineTransform.getRotateInstance(rad, text.x, text.y)
+        val fwd = AffineTransform.getRotateInstance(-rad, text.x, text.y)
+        var minX = Double.MAX_VALUE; var minY = Double.MAX_VALUE; var maxX = -Double.MAX_VALUE; var maxY = -Double.MAX_VALUE
+        for (g in glyphs) for (c in g.corners) {
+            val p = back.transform(c, null)
+            minX = minOf(minX, p.x); maxX = maxOf(maxX, p.x); minY = minOf(minY, p.y); maxY = maxOf(maxY, p.y)
+        }
+        val box = listOf(Point2D.Double(minX, minY), Point2D.Double(maxX, minY), Point2D.Double(maxX, maxY), Point2D.Double(minX, maxY))
+            .map { p -> Point2D.Double().also { fwd.transform(p, it) } }
+        rec += DrawnText(index, text.text, text.sourceId, text.layer, text.color, text.vertical, text.height, text.rotation, box, glyphs)
+    }
+
     private fun drawTexts(g2d: Graphics2D, texts: List<DxfText>, monospaceAdvance: Double? = null) {
-        texts.forEach { text ->
+        texts.forEachIndexed { index, text ->
+            glyphSink = if (textRecorder != null) mutableListOf() else null
+            drawText(g2d, text, monospaceAdvance)
+            glyphSink?.let { recordText(index, text, it) }
+            glyphSink = null
+        }
+    }
+
+    private fun drawText(g2d: Graphics2D, text: DxfText, monospaceAdvance: Double?) {
+        run {
             g2d.color = aciToAwtColor(text.color)
 
             // DXF の height はワールド座標単位
             // AffineTransform が自動でスケールするのでそのまま使用
             val fontSize = text.height.toFloat()
-            if (fontSize <= 0f) return@forEach
+            if (fontSize <= 0f) return@run
             // 空文字は TextLayout が IllegalArgumentException を投げる (図枠の空欄セル由来、
             // 見た目には出ない要素なのでここで安全にスキップする。2026-08-12: --viewer=awt の
             // ライブ viewer がこれで白画面クラッシュしていた ── AwtCadPanelImageGoldenTest は
             // 呼び出し側で個別に filter していたが、panel 自体には guard が無かった)。
-            if (text.text.isEmpty()) return@forEach
+            if (text.text.isEmpty()) return@run
 
-            val font = (textFont ?: baseFont()).deriveFont(fontSize)
+            val font = (textFont ?: if (text.charWidth != null || text.vertical) cadFont else baseFont()).deriveFont(fontSize)
             g2d.font = font
             val frc = g2d.fontRenderContext
             if (text.vertical) {
                 drawVerticalText(g2d, text, font)
-                return@forEach
+                return@run
             }
             val textLayout = TextLayout(text.text, font, frc)
             // 等幅 CAD 文字: 文字ごとの幅が分かっていれば 全角 = charWidth、半角 = その半分 に文字間隔を足して送る。
@@ -709,6 +781,10 @@ class AwtCadPanel : JPanel() {
 
             val draw = {
                 if (cells == null) {
+                    glyphSink?.let { sink ->
+                        val outline = textLayout.getOutline(AffineTransform.getTranslateInstance(alignedX, baselineY))
+                        sink += DrawnText.Glyph('\u0000', toWorldCorners(g2d, outline.bounds2D), toWorldShape(g2d, outline))
+                    }
                     textLayout.draw(g2d, alignedX.toFloat(), baselineY.toFloat())
                 } else {
                     var cx = alignedX
@@ -741,6 +817,14 @@ class AwtCadPanel : JPanel() {
     private fun drawGlyph(g2d: Graphics2D, c: Char, font: Font, x: Double, baseline: Double, scaleX: Double = 1.0) {
         val f = if (font.canDisplay(c)) font else fallbackFontFor(c)?.deriveFont(font.size2D) ?: font
         g2d.font = f
+        glyphSink?.let { sink ->
+            val outline = f.createGlyphVector(g2d.fontRenderContext, c.toString()).outline
+            val saved = g2d.transform
+            g2d.translate(x, baseline)
+            g2d.scale(scaleX, 1.0)
+            sink += DrawnText.Glyph(c, toWorldCorners(g2d, outline.bounds2D), toWorldShape(g2d, outline))
+            g2d.transform = saved
+        }
         if (scaleX == 1.0) {
             g2d.drawString(c.toString(), x.toFloat(), baseline.toFloat())
         } else {
