@@ -311,7 +311,10 @@ object DenshiNohinSfcChecker {
             for (e in pending) when (e.name) {
                 "text_string_feature" -> {
                     e.args.getOrNull(3)?.let { str -> if (DenshiTextChars.flagged(str)) { badCharTexts++; str.filter { c -> DenshiTextChars.flagged(c.toString()) }.forEach { badChars += it } } }
-                    val h = (e.args.getOrNull(6)?.toDoubleOrNull() ?: continue) * tf[3]
+                    // 縦書き(direct=2)の文字範囲高は列の長さで、字の大きさではない(国総研 SXF 表示機能及び確認機能要件書(案) H30.3 (13)文字の大きさの確認機能 p.40 留意事項:
+                    // 「縦書きの場合、判定の対象外」 https://www.nilim.go.jp/lab/qbg/researchfields/pdf/sxf_H3003.pdf)。字の大きさ = 文字範囲幅(字の幅)を同じ系列で見る
+                    val vertical = e.args.getOrNull(12) == "2"
+                    val h = (e.args.getOrNull(if (vertical) 7 else 6)?.toDoubleOrNull() ?: continue) * (if (vertical) tf[2] else tf[3])
                     if (DrawingNormalize.TEXT_HEIGHTS_MM.none { abs(it - h) < 1e-6 }) { badCount++; badHeights += Math.round(h * 1000) / 1000.0 }
                 }
                 "line_feature" -> {
@@ -334,7 +337,7 @@ object DenshiNohinSfcChecker {
             out += DenshiFinding("E8-TEXT-HEIGHT", Severity.WARN, "文字", "文字高(紙mm) ${badHeights.take(12)} が基準系列 ${DrawingNormalize.TEXT_HEIGHTS_MM} に無い(${badCount}個)", "A納図 図面チェック(使用文字高)")
         }
         if (badCharTexts > 0) {
-            out += DenshiFinding("E10-TEXT-CHAR", Severity.WARN, "文字", "文字に使用できない文字 ${badChars.joinToString("")} を含む(${badCharTexts}個)。A納図は ①→(1) Ⅱ→2 ㎝→cm 半角カナ→全角 に直す", "A納図 図面チェック(使用文字)、標本 20261107-110024-9937")
+            out += DenshiFinding("E10-TEXT-CHAR", Severity.WARN, "文字", "文字に使用できない文字 ${badChars.joinToString("")} を含む(${badCharTexts}個)。①→(1) Ⅱ→II(半角英字) ㎝→cm 半角カナ→全角 に直す(A納図の自動修正は Ⅱ→2 だが、型式名が変わるので AICAD は II)", "A納図 図面チェック(使用文字)、標本 20261107-110024-9937")
         }
         if (dups.isNotEmpty()) {
             out += DenshiFinding("E9-DUPLICATE", Severity.WARN, "線", "同じレイヤ・同じ両端の線が重複 ${dups.size}本 (#${dups.take(5).joinToString(",#")})", "A納図 図面チェック(重複図形)")

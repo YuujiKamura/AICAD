@@ -2,6 +2,7 @@ package com.jpaver.trianglelist.agent
 
 import com.jpaver.trianglelist.datamanager.sjisByteLength
 import com.jpaver.trianglelist.dxf.DxfParseResult
+import com.jpaver.trianglelist.dxf.DxfText
 import java.time.LocalDateTime
 import java.util.Locale
 import kotlin.math.max
@@ -239,6 +240,27 @@ object DxfToSfc {
         return 1 + alignH.coerceIn(0, 2) + 3 * row
     }
 
+    /** text_string_feature の 文字範囲高・文字範囲幅・文字間隔・文字書出し方向 */
+    internal data class TextBox(val height: Double, val width: Double, val spacing: Double, val direct: Int)
+
+    /** 等幅 CAD 文字の送り比(全角 1、ASCII・半角カナ 0.5)。AwtCadPanel.cadCharWeight と同じ */
+    internal fun charWeight(c: Char): Double = if (c.code in 0x20..0x7E || c.code in 0xFF61..0xFF9F) 0.5 else 1.0
+
+    /**
+     * SXF の文字範囲(文字列全体の外形の矩形。配置基点はこの矩形の 9 点)。
+     * SXF 技術者リファレンスブック 2016 年度版 3.3(8) 文字(p.3-27/3-28): 「文字範囲高・文字範囲幅 = 文字列全体の高さと幅」「文字書出し方向 横書き 1 / 縦書き 2」。
+     *   http://www.ocf.or.jp/sxf/pdf/referencebook/2016/reference_book_03_20160620.pdf
+     * - 横書き(direct=1): 高さ = 文字高、幅 = 文字列の長さ(従来どおり SJIS バイト数 × 文字高 × 送り比 / 2、文字間隔 0)
+     * - 縦書き(direct=2): 高さ = 列の長さ = Σ(全角 字の幅 / 半角 その半分) + 文字間隔 ×(字数 − 1)、幅 = 字の幅(無ければ文字高)、文字間隔 = tfv の値。
+     *   CADWe'll の SFC と一致: 「白線(実線）」 height 1995 = 全角 5 × 350 + 半角 175 + 間隔 14 × 5、width 350(完成図面_横断図（1）)。
+     */
+    internal fun textBox(t: DxfText, monospaceAdvance: Double?): TextBox {
+        if (!t.vertical) return TextBox(t.height, sjisByteLength(t.text) * t.height * (monospaceAdvance?.div(2.0) ?: 0.5), 0.0, 1)
+        val cw = t.charWidth?.takeIf { it > 0.0 } ?: t.height
+        val length = t.text.sumOf { charWeight(it) * cw } + t.charSpacing * (t.text.length - 1).coerceAtLeast(0)
+        return TextBox(length, cw, t.charSpacing, 2)
+    }
+
     /** SFC の文字列は非 ASCII を \X2\UTF16HEX\X0\ で書く（FILE_NAME 用）。 */
     internal fun x2(s: String): String {
         val sb = StringBuilder()
@@ -368,9 +390,10 @@ object DxfToSfc {
             val col = aciToSxf(t.color)
             val layer = DenshiLayerMap.fold(std(t.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
             items += Item(layer, t.x, t.y, t.x, t.y, 0, col, 1, 0, sourceId = t.sourceId) { idx, _ ->
-                val w = sjisByteLength(t.text) * t.height * (src.monospaceAdvance?.div(2.0) ?: 0.5)
+                val b = textBox(t, src.monospaceAdvance)
                 val rot = if (t.rotation < 0) 360 + t.rotation else t.rotation
-                "text_string_feature('$idx','$dc','1',\\'${t.text}\\','${fmt(t.x)}','${fmt(t.y)}','${fmt(t.height)}','${fmt(w)}','0.00','${fmt(rot)}','0.00','${tenkey(t.alignH, t.alignV)}','1')"
+                val sp = if (b.direct == 2) fmt(b.spacing) else "0.00"
+                "text_string_feature('$idx','$dc','1',\\'${t.text}\\','${fmt(t.x)}','${fmt(t.y)}','${fmt(b.height)}','${fmt(b.width)}','$sp','${fmt(rot)}','0.00','${tenkey(t.alignH, t.alignV)}','${b.direct}')"
             }
         }
 

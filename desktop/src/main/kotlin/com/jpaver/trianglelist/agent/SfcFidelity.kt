@@ -370,7 +370,7 @@ object SfcFidelity {
         require(tfvFile.isFile) { "tfv がありません: ${tfvFile.path}" }
         require(sfcFile.isFile) { "SFC がありません: ${sfcFile.path}" }
         val bytes = tfvFile.readBytes()
-        val decoded = TfvDecoder().decode(bytes)
+        val decoded = TfvDecoder().decode(bytes).let { d -> d.copy(parse = com.jpaver.trianglelist.pdf.TfvTextStyles.apply(d.parse, com.jpaver.trianglelist.pdf.TfvTextStyles.read(bytes))) }
         val census = census(bytes)
         val inv = readSfc(String(sfcFile.readBytes(), MS932))
         return compare(decoded, census, inv, fixFrame, tfvFile.name, sfcFile.name)

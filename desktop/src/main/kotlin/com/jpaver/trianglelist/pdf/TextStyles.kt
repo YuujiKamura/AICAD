@@ -176,7 +176,7 @@ object SfcTextStyles {
             val rawSp = a[8].toDoubleOrNull() ?: 0.0
             val dir = a[12].toIntOrNull() ?: 1
             // SfcParser が文字高に使った元の値(同じ決め方)
-            val usedH = if (dir == 2 && rawH > 500.0) rawH / t.text.length else if (rawH > 1000.0 && rawW in 100.0..500.0) rawW else rawH
+            val usedH = if (dir == 2 && rawW > 0.0) rawW else if (dir == 2 && rawH > 500.0) rawH / t.text.length else if (rawH > 1000.0 && rawW in 100.0..500.0) rawW else rawH
             if (usedH <= 0.0) return@map t
             val s = t.height / usedH
             val weights = t.text.sumOf { c -> if (c.code in 0x20..0x7E || c.code in 0xFF61..0xFF9F) 0.5 else 1.0 }

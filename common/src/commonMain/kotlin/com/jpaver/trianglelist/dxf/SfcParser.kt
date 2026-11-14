@@ -287,7 +287,8 @@ class SfcParser {
                     }
                 }
                 "text_string_feature" -> {
-                    // 'layer','color','font','text','x','y','height','width','slant','angle','spacing','align','dir'
+                    // 'layer','color','font','text','x','y','height','width','spacing','angle','slant','align','dir'
+                    // SXF: 文字範囲高・文字範囲幅は文字列全体の矩形。縦書き(dir=2)は 高さ = 列の長さ、幅 = 字の幅
                     if (args.size >= 13) {
                         val layer = args[0]
                         if (layer in hiddenLayers) return@forEach
@@ -304,7 +305,11 @@ class SfcParser {
                         val pointTransform = transformPoint(rawX, rawY)
                         val (x, y) = pointTransform
                         val rotation = addAppliedRotation(rawRotation, pointTransform)
-                        val fixedRawHeight = if (dir == 2 && rawHeight > 500.0 && text.isNotEmpty()) {
+                        val rawSpacing = args[8].toDoubleOrNull() ?: 0.0
+                        val vertical = dir == 2
+                        val fixedRawHeight = if (vertical && rawWidth > 0.0) {
+                            rawWidth
+                        } else if (vertical && rawHeight > 500.0 && text.isNotEmpty()) {
                             rawHeight / text.length
                         } else if (rawHeight > 1000.0 && rawWidth in 100.0..500.0) {
                             rawWidth
@@ -317,7 +322,10 @@ class SfcParser {
                         if (sw != null && (!isPointInSheet(x, y) || height > 25.0)) return@forEach
                         texts.add(DxfText(
                             x = x, y = y, text = text, height = height, rotation = rotation,
-                            color = sfcColorToAci(sfcColor), alignH = alignH, alignV = alignV, layer = layer, sourceId = sourceId
+                            color = sfcColorToAci(sfcColor), alignH = alignH, alignV = alignV, layer = layer, sourceId = sourceId,
+                            charWidth = if (vertical) height else null,
+                            charSpacing = if (vertical) transformDim(rawSpacing, rawX, rawY) else 0.0,
+                            vertical = vertical,
                         ))
                     }
                 }

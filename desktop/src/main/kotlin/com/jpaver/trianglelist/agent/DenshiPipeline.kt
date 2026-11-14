@@ -37,11 +37,13 @@ object DenshiPipeline {
     fun loadWithNotes(file: File): Loaded? = when (file.extension.lowercase()) {
         "tfv" -> {
             // レイヤ名・表示/非表示・色・線種・線幅を tfv の実際の値で読む(朱書き編集用の TfvParser は推測が入るので使わない)
-            val r = TfvDecoder().decode(file)
+            val bytes = file.readBytes()
+            val r = TfvDecoder().decode(bytes)
             val notes = mutableListOf<String>()
             if (r.hidden.isNotEmpty()) notes += "hidden layers dropped: ${r.hidden}"
             if (r.unknownCodes.isNotEmpty()) notes += "unknown tfv codes (add to TfvCodes): ${r.unknownCodes}"
-            Loaded(r.parse, notes)
+            // 字の幅・文字間隔・縦書き(TfvDecoder は読まない)を付ける。付けないと縦書きが横書き(direct=1)で書かれる(2026-11-14)
+            Loaded(com.jpaver.trianglelist.pdf.TfvTextStyles.apply(r.parse, com.jpaver.trianglelist.pdf.TfvTextStyles.read(bytes)), notes)
         }
         "dxf" -> {
             val bytes = file.readBytes()
