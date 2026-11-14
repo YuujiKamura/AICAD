@@ -64,9 +64,10 @@ class TfvDecoderTest {
     private fun circle(layer: Int, col: Int, lt: Int, w: Int) = record(64, layer, col, lt, w, dbl(2000.0, 2000.0, 500.0))
     /** 円弧の種別欄は実ファイルでは 0x10000048(下位 72)。2026-11-13 まで 48 で組んでいたが、デコーダが種別を見ていなかったので通っていた */
     private fun arc(layer: Int, col: Int, lt: Int, w: Int) = record(0x10000048, layer, col, lt, w, dbl(0.0, 0.0, 1000.0, 1000.0, 0.0, 0.0, 1000.0))
-    private fun poly3(layer: Int, col: Int, lt: Int, w: Int) = record(56, layer, col, lt, w, le(3, 4) + le(0, 4) + dbl(0.0, 0.0, 100.0, 0.0, 100.0, 100.0))
-    private fun polyN(layer: Int, col: Int, lt: Int, w: Int, n: Int) =
-        record(80, layer, col, lt, w, le(n, 4) + le(0, 4) + dbl(*DoubleArray(2 * n) { (it * 10).toDouble() }))
+    private fun poly3(layer: Int, col: Int, lt: Int, w: Int, openFlag: Int = 0) =
+        record(56, layer, col, lt, w, le(3, 4) + le(openFlag, 4) + dbl(0.0, 0.0, 100.0, 0.0, 100.0, 100.0))
+    private fun polyN(layer: Int, col: Int, lt: Int, w: Int, n: Int, openFlag: Int = 0) =
+        record(80, layer, col, lt, w, le(n, 4) + le(openFlag, 4) + dbl(*DoubleArray(2 * n) { (it * 10).toDouble() }))
     private fun text(layer: Int, col: Int, lt: Int, w: Int, txt: String, align: Int, h: Double = 350.0) =
         record(112, layer, col, lt, w, dbl(100.0, 200.0, 0.0, h, 1000.0, 0.0, 0.0) + ByteArray(6) + byteArrayOf(align.toByte()) +
             "ＭＳ ゴシック".toByteArray(ms932) + byteArrayOf(0) + txt.toByteArray(ms932) + byteArrayOf(0))
@@ -293,6 +294,27 @@ class TfvDecoderTest {
             assertEquals(p.hatches.map { it.vertices }, p.lwPolylines.map { it.vertices })
             assertTrue(p.hatches.all { it.lineWidth == 1 } && p.lwPolylines.all { it.lineWidth == 1 }, "線幅 0x08 → SXF 1")
         }
+    }
+
+    @Test
+    fun `ポリラインの開閉フラグ(+34 0=閉 1=開)は3頂点とN頂点の両方で読まれ SFC の頂点数に反映される`() {
+        val L = id("D-BGD")
+        val rectClosed = record(56, L, 1, 1, 7, le(4, 4) + le(0, 4) + dbl(10.0, 10.0, 110.0, 10.0, 110.0, 60.0, 10.0, 60.0))
+        val rectOpen = record(56, L, 1, 1, 7, le(4, 4) + le(1, 4) + dbl(200.0, 10.0, 300.0, 10.0, 300.0, 60.0, 200.0, 60.0))
+        val triClosed = poly3(L, 1, 1, 7, openFlag = 0)
+        val triOpen = poly3(L, 1, 1, 7, openFlag = 1)
+        val alreadyRepeated = record(56, L, 1, 1, 7, le(5, 4) + le(0, 4) + dbl(10.0, 100.0, 50.0, 100.0, 50.0, 140.0, 10.0, 140.0, 10.0, 100.0))
+
+        val p = decode(rectClosed, rectOpen, triClosed, triOpen, alreadyRepeated).parse
+        assertEquals(listOf(true, false, true, false, true), p.lwPolylines.map { it.isClosed })
+        assertEquals(listOf(4, 4, 3, 3, 5), p.lwPolylines.map { it.vertices.size })
+
+        val sfc = com.jpaver.trianglelist.agent.DxfToSfc.convert(p, "t", "t.sfc").sfc
+        val counts = Regex("""polyline_feature\('\d+','\d+','\d+','\d+','(\d+)'""").findAll(sfc).map { it.groupValues[1].toInt() }.toList()
+        // 閉じた4頂点矩形→5頂点、開いた4頂点→4頂点、閉じた3頂点→4頂点、開いた3頂点→3頂点、既に始点終点一致の5頂点→5頂点(二重追加しない)
+        assertEquals(listOf(5, 4, 4, 3, 5), counts)
+        val back = SfcParser().parse(sfc)
+        assertEquals(listOf(true, false, true, false, true), back.lwPolylines.map { it.isClosed })
     }
 
     @Test

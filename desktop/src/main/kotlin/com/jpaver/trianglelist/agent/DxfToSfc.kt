@@ -344,7 +344,7 @@ object DxfToSfc {
             if (p.vertices.size < 2) { skipped.merge("polyline<2点", 1, Int::plus); continue }
             val col = aciToSxf(p.color); val lt = sxfLineType(p.lineType)
             val layer = DenshiLayerMap.fold(std(p.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
-            val pts = if (p.isClosed) p.vertices + p.vertices.first() else p.vertices
+            val pts = if (p.isClosed && p.vertices.first() != p.vertices.last()) p.vertices + p.vertices.first() else p.vertices
             items += Item(layer, p.vertices.minOf { it.first }, p.vertices.minOf { it.second }, p.vertices.maxOf { it.first }, p.vertices.maxOf { it.second }, rectKind(p.vertices), col, lt, p.lineWidth, sourceId = p.sourceId, poly = p) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
@@ -364,7 +364,7 @@ object DxfToSfc {
             skipped.merge("hatch塗り(輪郭のみ出力)", 1, Int::plus)
             val col = aciToSxf(h.color)
             val layer = DenshiLayerMap.fold(std(h.layer), col); used += layer; val dc = DenshiLayerMap.colourFor(layer, col)
-            val pts = h.vertices + h.vertices.first()
+            val pts = if (h.vertices.first() != h.vertices.last()) h.vertices + h.vertices.first() else h.vertices
             items += Item(layer, h.vertices.minOf { it.first }, h.vertices.minOf { it.second }, h.vertices.maxOf { it.first }, h.vertices.maxOf { it.second }, 0, col, 1, 0) { idx, wi ->
                 val xs = pts.joinToString(",") { fmt(it.first) }
                 val ys = pts.joinToString(",") { fmt(it.second) }
@@ -607,7 +607,7 @@ object DxfToSfc {
             val dc = DenshiLayerMap.colourFor(f.layer, f.colour)
             val bw = DenshiLayerMap.deliveredWidth(b?.width ?: f.width); val blt = b?.lineType ?: f.lineType
             val bdc = DenshiLayerMap.colourFor(f.layer, b?.colour ?: f.colour)
-            val pts = h.vertices + h.vertices.first()
+            val pts = if (h.vertices.first() != h.vertices.last()) h.vertices + h.vertices.first() else h.vertices
             ent("polyline_feature('$li','$bdc','$blt','$bw','${pts.size}','(${pts.joinToString(",") { fmt(it.first) }})','(${pts.joinToString(",") { fmt(it.second) }})')", b?.sourceId)
             ent("composite_curve_org_feature('$bdc','$blt','$bw','${if (b != null) 1 else 0}')")
             ent("fill_area_style_colour_feature('$li','$dc','$composites','0','()')", f.sourceId)

@@ -124,6 +124,7 @@ class TfvWriterTest {
             assertEquals(a.startAngle, b.startAngle, 1e-9); assertEquals(a.endAngle, b.endAngle, 1e-9); assertEquals(lay(a.layer, a.color), b.layer)
         }
         assertEquals(polys.map { p -> (if (p.isClosed) p.vertices + p.vertices.first() else p.vertices) }.toSet(), back.lwPolylines.map { it.vertices }.toSet())
+        assertEquals(polys.map { it.vertices.first() to it.isClosed }.toSet(), back.lwPolylines.map { it.vertices.first() to it.isClosed }.toSet())
         assertEquals(texts.map { Triple(it.text, it.x to it.y, it.rotation) }.toSet(), back.texts.map { Triple(it.text, it.x to it.y, it.rotation) }.toSet())
         assertTrue(back.texts.all { it.height == 250.0 })
         assertEquals(mapOf("circle" to 24, "arc" to 24, "polyline" to 24, "text" to 24), r.written)

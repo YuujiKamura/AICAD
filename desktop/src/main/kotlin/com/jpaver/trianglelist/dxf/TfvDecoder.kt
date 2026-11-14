@@ -171,10 +171,11 @@ class TfvDecoder(
                     }
                     recLen == 72 -> when (tvalType) {
                         TfvCodes.TYPE_POLY3 -> { // 3頂点ポリライン。印 FILL_FLAG なら塗り(直後に同じ頂点の輪郭の折れ線が普通は続く)
+                            val closed = i32(buf, p + 34) == 0
                             val pts = vertices(buf, p + 38, 3)
                             if (pts.isNotEmpty() && keep()) {
                                 if (tval and TfvCodes.FILL_FLAG != 0) hatches += DxfHatch(pts, colour(), layerName, solid = true, lineType = lineType(), lineWidth = width())
-                                else polys += DxfLwPolyline(pts, false, colour(), layerName, lineType(), width())
+                                else polys += DxfLwPolyline(pts, closed, colour(), layerName, lineType(), width())
                             }
                         }
                         TfvCodes.TYPE_ARC -> { // 円弧。始点→終点は反時計回り(CADWe'll の SXF 出力で確認)。種別欄の上位(0x10000000 など)は見ない
@@ -193,11 +194,12 @@ class TfvDecoder(
                     // 文字(種別 112)は長さが偶然 N頂点ポリラインの条件に合うことがあるので、そちらを先に除く
                     recLen > 72 && (recLen - 24) % 16 == 0 && tvalType != 112 -> { // N頂点ポリライン(印 FILL_FLAG なら塗り)
                         val n = i32(buf, p + 30)
+                        val closed = i32(buf, p + 34) == 0
                         if (n == (recLen - 24) / 16 && n in 2..10000) {
                             val pts = vertices(buf, p + 38, n)
                             if (pts.isNotEmpty() && keep()) {
                                 if (tval and TfvCodes.FILL_FLAG != 0 && n >= 3) hatches += DxfHatch(pts, colour(), layerName, solid = true, lineType = lineType(), lineWidth = width())
-                                else polys += DxfLwPolyline(pts, false, colour(), layerName, lineType(), width())
+                                else polys += DxfLwPolyline(pts, closed, colour(), layerName, lineType(), width())
                             }
                         }
                     }

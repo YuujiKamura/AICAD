@@ -141,7 +141,7 @@ object TfvWriter {
         for (p in src.lwPolylines) {
             val v = if (p.isClosed && p.vertices.size > 2 && p.vertices.first() != p.vertices.last()) p.vertices + p.vertices.first() else p.vertices
             if (v.size < 2 || v.size > 10000) { skipped.merge("polyline", 1, Int::plus); continue }
-            val tail = le(8 + 16 * v.size).putInt(v.size).putInt(0).apply { v.forEach { (x, y) -> putDouble(x); putDouble(y) } }.array()
+            val tail = le(8 + 16 * v.size).putInt(v.size).putInt(if (p.isClosed) 0 else 1).apply { v.forEach { (x, y) -> putDouble(x); putDouble(y) } }.array()
             add("polyline", T_POLY, body(T_POLY, p.layer, p.color, p.lineType, p.lineWidth, tail))
         }
         for (t in src.texts) add("text", T_TEXT, textBody(samples[T_TEXT], t, layerFor(t.layer, t.color, names)?.let { layerId[it] }, colour(t.color)))
