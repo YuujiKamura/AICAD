@@ -6,6 +6,7 @@ import java.nio.ByteOrder
 import java.nio.charset.Charset
 import java.util.zip.Inflater
 import kotlin.math.atan2
+import kotlin.math.hypot
 
 /**
  * tfv の各種コード → SXF の番号の対応表。
@@ -119,8 +120,57 @@ class TfvDecoder(
         val hatches = mutableListOf<DxfHatch>()
         val textAligns = mutableListOf<Int>()
 
+        // CADWe'll の複合寸法は局所座標(0x40000039)、文字、補助線2本、寸法線の順。
+        // 矢印は独立した図形レコードでなく寸法オブジェクトの属性なので、線だけ読むと消える。
+        data class Dimension(val layer: String, var textHeight: Double = 0.0, val lines: MutableList<DxfLine> = mutableListOf())
+
         for (buf in streams) {
             var p = 0
+            var dimension: Dimension? = null
+            fun finishDimension() {
+                val d = dimension ?: return
+                dimension = null
+                if (d.textHeight <= 0.0 || d.lines.size != 3) return
+                fun onSegment(x: Double, y: Double, l: DxfLine): Boolean {
+                    val dx = l.x2 - l.x1; val dy = l.y2 - l.y1
+                    val len = hypot(dx, dy)
+                    if (len == 0.0) return false
+                    val cross = ((x - l.x1) * dy - (y - l.y1) * dx) / len
+                    val dot = ((x - l.x1) * dx + (y - l.y1) * dy) / len
+                    return kotlin.math.abs(cross) < 0.01 && dot >= -0.01 && dot <= len + 0.01
+                }
+                val main = d.lines.firstOrNull { candidate ->
+                    val others = d.lines.filter { it !== candidate }
+                    (onSegment(candidate.x1, candidate.y1, others[0]) && onSegment(candidate.x2, candidate.y2, others[1])) ||
+                        (onSegment(candidate.x1, candidate.y1, others[1]) && onSegment(candidate.x2, candidate.y2, others[0]))
+                } ?: return
+                val length = hypot(main.x2 - main.x1, main.y2 - main.y1)
+                if (length == 0.0) return
+                val ux = (main.x2 - main.x1) / length; val uy = (main.y2 - main.y1) / length
+                val arrowLength = d.textHeight * 2.0 / 7.0 // CADWe'll: 高さ1750の寸法文字に長さ500・半幅125
+                val halfWidth = d.textHeight / 14.0
+                if (length <= 2 * arrowLength) return
+                fun at(x: Double, y: Double, inward: Double) {
+                    // 同じ端に既存の矢印があれば二重描画しない。
+                    val nearby = lines.filter { l -> l.layer == d.layer &&
+                        (hypot(l.x1 - x, l.y1 - y) < 0.01 || hypot(l.x2 - x, l.y2 - y) < 0.01) &&
+                        hypot(l.x2 - l.x1, l.y2 - l.y1) in 0.01..(arrowLength * 2) }
+                    if (nearby.size >= 2) return
+                    for (side in listOf(-1.0, 1.0)) lines += DxfLine(
+                        x, y, x + inward * arrowLength * ux - side * halfWidth * uy,
+                        y + inward * arrowLength * uy + side * halfWidth * ux,
+                        main.color, main.layer, main.lineType, main.lineWidth,
+                    )
+                }
+                at(main.x1, main.y1, 1.0)
+                at(main.x2, main.y2, -1.0)
+            }
+            fun addLine(line: DxfLine) {
+                lines += line
+                if (dimension?.layer == line.layer && dimension!!.textHeight > 0.0 && dimension!!.lines.size < 3) {
+                    dimension!!.lines += line
+                }
+            }
             while (p <= buf.size - 14) {
                 val rec = recordAt(buf, p)
                 if (rec == null) { p++; continue }
@@ -154,11 +204,11 @@ class TfvDecoder(
                     recLen == 0x28 -> when (tval) {
                         24 -> { // 水平線 (Y, X1, X2)
                             val y = f64(buf, p + 30); val x1 = f64(buf, p + 38); val x2 = f64(buf, p + 46)
-                            if (inBounds(x1, y) && inBounds(x2, y) && keep()) lines += DxfLine(x1, y, x2, y, colour(), layerName, lineType(), width())
+                            if (inBounds(x1, y) && inBounds(x2, y) && keep()) addLine(DxfLine(x1, y, x2, y, colour(), layerName, lineType(), width()))
                         }
                         32 -> { // 垂直線 (X, Y1, Y2)
                             val x = f64(buf, p + 30); val y1 = f64(buf, p + 38); val y2 = f64(buf, p + 46)
-                            if (inBounds(x, y1) && inBounds(x, y2) && keep()) lines += DxfLine(x, y1, x, y2, colour(), layerName, lineType(), width())
+                            if (inBounds(x, y1) && inBounds(x, y2) && keep()) addLine(DxfLine(x, y1, x, y2, colour(), layerName, lineType(), width()))
                         }
                         64 -> { // 円 (CX, CY, R)
                             val cx = f64(buf, p + 30); val cy = f64(buf, p + 38); val r = f64(buf, p + 46)
@@ -167,7 +217,7 @@ class TfvDecoder(
                     }
                     recLen == 0x30 -> { // 独立線分
                         val x1 = f64(buf, p + 30); val y1 = f64(buf, p + 38); val x2 = f64(buf, p + 46); val y2 = f64(buf, p + 54)
-                        if (inBounds(x1, y1) && inBounds(x2, y2) && keep()) lines += DxfLine(x1, y1, x2, y2, colour(), layerName, lineType(), width())
+                        if (inBounds(x1, y1) && inBounds(x2, y2) && keep()) addLine(DxfLine(x1, y1, x2, y2, colour(), layerName, lineType(), width()))
                     }
                     recLen == 72 -> when (tvalType) {
                         TfvCodes.TYPE_POLY3 -> { // 3頂点ポリライン。印 FILL_FLAG なら塗り(直後に同じ頂点の輪郭の折れ線が普通は続く)
@@ -187,7 +237,13 @@ class TfvDecoder(
                             }
                         }
                         // 局所座標(図形ではない)。円弧と読むと幻の円弧になる(2026-11-13 横断図(1)・第1号: 中心(0,69218.758) 半径 192659 の 1 件)
-                        TfvCodes.TYPE_LOCAL_FRAME -> {}
+                        TfvCodes.TYPE_LOCAL_FRAME -> {
+                            finishDimension()
+                            if (tval and TfvCodes.FILL_FLAG != 0 &&
+                                (f64(buf, p + 38) != 0.0 || f64(buf, p + 46) != 0.0) &&
+                                (layer?.visible != false || includeHidden)
+                            ) dimension = Dimension(layerName)
+                        }
                         else -> unknown.getOrPut("type72") { mutableSetOf() } += tvalType
                     }
                     // 文字(種別 112)は長さが偶然 N頂点ポリラインの条件に合うことがあるので、そちらを先に除く
@@ -204,6 +260,7 @@ class TfvDecoder(
                     tvalType == 112 -> { // 文字
                         val t = textAt(buf, p, recLen)
                         if (t != null && inBounds(t.x, t.y) && t.height > 0.0 && keep()) {
+                            if (dimension?.layer == layerName && tval and 0x03000000 == 0x03000000) dimension!!.textHeight = t.height
                             val al = TfvCodes.ALIGN[t.align] ?: run { unknown.getOrPut("align") { mutableSetOf() } += t.align; 0 to 1 }
                             texts += DxfText(t.x, t.y, t.text, t.height, t.rotation, colour(), al.first, al.second, layerName); textAligns += t.align
                         }
@@ -211,6 +268,7 @@ class TfvDecoder(
                 }
                 p += 14 + recLen
             }
+            finishDimension()
         }
 
         val parse = DxfParseResult(

@@ -71,6 +71,43 @@ class TfvDecoderTest {
         record(112, layer, col, lt, w, dbl(100.0, 200.0, 0.0, h, 1000.0, 0.0, 0.0) + ByteArray(6) + byteArrayOf(align.toByte()) +
             "ＭＳ ゴシック".toByteArray(ms932) + byteArrayOf(0) + txt.toByteArray(ms932) + byteArrayOf(0))
 
+    private fun dimensionText(layer: Int, x: Double, y: Double, h: Double = 1750.0) =
+        record(0x03000070, layer, 1, 1, 9, dbl(x, y, 0.0, h, h, 0.0, 0.0) + ByteArray(6) + byteArrayOf(2) +
+            "ＭＳ ゴシック".toByteArray(ms932) + byteArrayOf(0) + "7.05".toByteArray(ms932) + byteArrayOf(0))
+
+    @Test
+    fun `複合寸法の局所座標と寸法線から両端の矢印を復元する`() {
+        val l = id("D-BGD")
+        val frame = record(0x40000039, l, 1, 1, 9, dbl(0.0, 10000.0, 20000.0, 10001.0, 20000.0, 10000.0, 20001.0))
+        val r = decode(
+            frame, dimensionText(l, 20000.0, 20175.0),
+            vLine(l, 1, 1, 9, 30000.0, 18000.0, 20375.0),
+            vLine(l, 1, 1, 9, 10000.0, 18000.0, 20375.0),
+            hLine(l, 1, 1, 9, 20000.0, 10000.0, 30000.0),
+        )
+        assertEquals(7, r.parse.lines.size)
+        val tips = r.parse.lines.drop(3)
+        assertEquals(2, tips.count { it.x1 == 10000.0 && it.y1 == 20000.0 })
+        assertEquals(2, tips.count { it.x1 == 30000.0 && it.y1 == 20000.0 })
+    }
+
+    @Test
+    fun `独立線分の矢印が既にある複合寸法には重複して追加しない`() {
+        val l = id("D-BGD")
+        val frame = record(0x40000039, l, 1, 1, 9, dbl(0.0, 10000.0, 20000.0, 10001.0, 20000.0, 10000.0, 20001.0))
+        val arrows = listOf(
+            dbl(10000.0, 20000.0, 10500.0, 19875.0), dbl(10000.0, 20000.0, 10500.0, 20125.0),
+            dbl(30000.0, 20000.0, 29500.0, 19875.0), dbl(30000.0, 20000.0, 29500.0, 20125.0),
+        ).map { record(16, l, 1, 1, 9, it) }
+        val r = decode(
+            frame, dimensionText(l, 20000.0, 20175.0),
+            vLine(l, 1, 1, 9, 30000.0, 18000.0, 20375.0),
+            vLine(l, 1, 1, 9, 10000.0, 18000.0, 20375.0),
+            hLine(l, 1, 1, 9, 20000.0, 10000.0, 30000.0), *arrows.toTypedArray(),
+        )
+        assertEquals(7, r.parse.lines.size)
+    }
+
     private val baseLayers = listOf(
         "通常" to 3, "ラスタ" to 3, "補助線" to 1, "通常" to 3, // 組み込みの3つ + 図面の「通常」(層番号 16)
         "V-nasSTD" to 3, "D-TTL" to 3, "D-TTL-FRAM" to 3, "D-BGD" to 3, "D-BMK-SRVR" to 0, "D-STR-SLN1" to 3,
