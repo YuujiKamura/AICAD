@@ -217,7 +217,8 @@ class SfcParser {
                         val (x2, y2) = transformPoint(rawX2, rawY2)
                         val len = kotlin.math.hypot(x2 - x1, y2 - y1)
                         if (sw != null && (!isPointInSheet(x1, y1) || !isPointInSheet(x2, y2) || len > 1050.0)) return@forEach
-                        lines.add(DxfLine(x1, y1, x2, y2, color = sfcColorToAci(sfcColor), layer = layer, sourceId = sourceId))
+                        lines.add(DxfLine(x1, y1, x2, y2, color = sfcColorToAci(sfcColor), layer = layer,
+                            lineType = args[2].toIntOrNull() ?: 1, lineWidth = args[3].toIntOrNull() ?: 0, sourceId = sourceId))
                     }
                 }
                 "circle_feature" -> {
@@ -232,7 +233,8 @@ class SfcParser {
                         val (cx, cy) = transformPoint(rawCx, rawCy)
                         val r = transformDim(rawR, rawCx, rawCy)
                         if (sw != null && (!isPointInSheet(cx, cy) || r > 500.0)) return@forEach
-                        circles.add(DxfCircle(cx, cy, r, color = sfcColorToAci(sfcColor), layer = layer, sourceId = sourceId))
+                        circles.add(DxfCircle(cx, cy, r, color = sfcColorToAci(sfcColor), layer = layer,
+                            lineType = args[2].toIntOrNull() ?: 1, lineWidth = args[3].toIntOrNull() ?: 0, sourceId = sourceId))
                     }
                 }
                 "arc_feature" -> {
@@ -254,7 +256,8 @@ class SfcParser {
                         // DxfArc は反時計回りの start→end。時計回りは始終を入れ替える
                         val start = addAppliedRotation(a1, centerTransform)
                         val end = addAppliedRotation(a2, centerTransform)
-                        arcs.add(DxfArc(cx, cy, r, if (ccw) start else end, if (ccw) end else start, color = sfcColorToAci(sfcColor), layer = layer, sourceId = sourceId))
+                        arcs.add(DxfArc(cx, cy, r, if (ccw) start else end, if (ccw) end else start, color = sfcColorToAci(sfcColor), layer = layer,
+                            lineType = args[2].toIntOrNull() ?: 1, lineWidth = args[3].toIntOrNull() ?: 0, sourceId = sourceId))
                     }
                 }
                 "polyline_feature" -> {
@@ -281,6 +284,8 @@ class SfcParser {
                                 isClosed = isClosed,
                                 color = sfcColorToAci(sfcColor),
                                 layer = layer,
+                                lineType = args[2].toIntOrNull() ?: 1,
+                                lineWidth = args[3].toIntOrNull() ?: 0,
                                 sourceId = sourceId
                             ))
                         }

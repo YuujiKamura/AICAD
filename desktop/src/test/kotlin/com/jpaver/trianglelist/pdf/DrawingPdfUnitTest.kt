@@ -17,6 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.Charset
@@ -161,6 +162,24 @@ class DrawingPdfUnitTest {
     }
 
     // ---- 用紙矩形(輪郭線から) --------------------------------------------------------------------
+
+    @Test
+    fun sfcStrokeWidthsReachPaperPdfPath() {
+        val source = File.createTempFile("paper-strokes-", ".sfc")
+        try {
+            source.writeText("""
+                #1 = line_feature('1','8','1','8','20','20','821','20')
+                #2 = line_feature('2','2','1','5','100','100','300','100')
+            """.trimIndent(), Charset.forName("MS932"))
+            val lines = DrawingPdfExporter.load(source)!!.lines
+            assertEquals(8, lines[0].lineWidth)
+            assertEquals(5, lines[1].lineWidth)
+            assertEquals(1.4, PaperStroke.widthMm(lines[0].lineWidth), 1e-12)
+            assertEquals(0.5, PaperStroke.widthMm(lines[1].lineWidth), 1e-12)
+        } finally {
+            source.delete()
+        }
+    }
 
     @Test
     fun innerFrameSheetAllShapesTimesRatios() {
