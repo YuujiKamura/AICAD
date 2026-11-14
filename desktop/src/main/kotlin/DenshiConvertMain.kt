@@ -1,6 +1,5 @@
 import com.jpaver.trianglelist.agent.DenshiPipeline
 import com.jpaver.trianglelist.cadview.AwtCadPanel
-import com.jpaver.trianglelist.dxf.SfcParser
 import java.awt.image.BufferedImage
 import java.io.File
 import java.nio.charset.Charset
@@ -14,6 +13,13 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
+    if (args.isNotEmpty() && args[0] == "--layout-report") {
+        if (args.size !in 3..4) { System.err.println("usage: --layout-report <in.tfv|in.sfc> <output-dir> [reference.pdf]"); exitProcess(64) }
+        try {
+            println(com.jpaver.trianglelist.agent.LayoutReport.run(File(args[1]), File(args[2]), args.getOrNull(3)?.let(::File)).oneLine())
+            exitProcess(0)
+        } catch (e: Exception) { System.err.println("layout_report: ${e.message}"); exitProcess(2) }
+    }
     if (args.isNotEmpty() && args[0] == "--tfv-separate") {
         // --tfv-separate <in.tfv> <out.tfv> <prefix> <layerName> [hidden|visible]  (旧構文、CP の tfv_separate と同じ)
         // --tfv-separate <in.tfv> <out.tfv> name=<layer> [hidden|visible] text~=^DL= type=text color=2 layer=D-BGD bbox=x1,y1,x2,y2 ...
@@ -190,7 +196,7 @@ fun main(args: Array<String>) {
         println("wrote ${outFile.path}")
         if (png) {
             System.setProperty("java.awt.headless", "true")
-            val p = SfcParser().parse(converted)
+            val p = DenshiPipeline.load(outFile) ?: error("cannot reload ${outFile.path}")
             val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheet(p)
             val k = sheet?.let { (it[2] - it[0]) / 841.0 } ?: 1.0
             val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0
@@ -212,7 +218,7 @@ fun main(args: Array<String>) {
         System.setProperty("java.awt.headless", "true")
         val ppm = if (args.size == 5) args[4].toDouble() else 1.0
         fun draw(path: String): BufferedImage {
-            val p = SfcParser().parse(File(path).readText(Charset.forName("MS932")))
+            val p = DenshiPipeline.load(File(path)) ?: error("cannot load $path")
             val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheet(p)
             val k = sheet?.let { (it[2] - it[0]) / 841.0 } ?: 1.0
             val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0
@@ -242,8 +248,7 @@ fun main(args: Array<String>) {
         if (args.size != 3 && args.size !in 7..8) { System.err.println("usage: --render <in> <out.png> [x0 y0 x1 y1 mm] [px/mm]"); exitProcess(64) }
         System.setProperty("java.awt.headless", "true")
         val inF = File(args[1])
-        val p = if (inF.extension.equals("sfc", true)) SfcParser().parse(inF.readText(Charset.forName("MS932")))
-            else DenshiPipeline.load(inF) ?: run { System.err.println("unsupported input"); exitProcess(2) }
+        val p = DenshiPipeline.load(inF) ?: run { System.err.println("unsupported input"); exitProcess(2) }
         val sheet = com.jpaver.trianglelist.agent.DxfToSfc.findSheet(p)
         val k = sheet?.let { (it[2] - it[0]) / 841.0 } ?: 1.0 // モデル / 紙mm
         val ox = sheet?.get(0) ?: 0.0; val oy = sheet?.get(1) ?: 0.0

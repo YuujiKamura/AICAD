@@ -40,12 +40,7 @@ object DrawingPdfExporter {
 
     /** PDF に描く図形(字の幅・縦書きを付けたもの)。tfv / sfc 以外は null */
     fun load(file: File): DxfParseResult? {
-        val p = DenshiPipeline.load(file) ?: return null
-        return when (file.extension.lowercase()) {
-            "tfv" -> file.readBytes().let { b -> TfvTextStyles.applyFills(TfvTextStyles.apply(p, TfvTextStyles.read(b)), TfvTextStyles.readFills(b)) }
-            "sfc" -> SfcTextStyles.apply(p, String(file.readBytes(), Charset.forName("MS932")))
-            else -> p
-        }
+        return DenshiPipeline.load(file)
     }
 
     fun export(input: File, output: File): Result {

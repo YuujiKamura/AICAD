@@ -19,7 +19,8 @@ import java.util.zip.Inflater
  * TfvDecoder は変えない(並行作業の所有物)。同じレコードを読み、(X, Y, 文字列) の一致で [DxfParseResult.texts] に付ける。
  */
 object TfvTextStyles {
-    data class Style(val x: Double, val y: Double, val text: String, val width: Double, val spacing: Double, val vertical: Boolean, val align: Int = 0)
+    data class Style(val x: Double, val y: Double, val text: String, val width: Double, val spacing: Double, val vertical: Boolean, val align: Int = 0,
+                     val recordNumber: Int? = null)
 
     /**
      * 縦書きの文字の配置コード → (水平0左/1中/2右, 垂直0基準/1下/2中/3上)、列(縦長の箱)に対して。
@@ -45,14 +46,16 @@ object TfvTextStyles {
     private fun scan(bytes: ByteArray): Pair<List<Style>, List<List<Pair<Double, Double>>>> {
         val out = mutableListOf<Style>()
         val fills = mutableListOf<List<Pair<Double, Double>>>()
+        var recordNumber = 0
         for (buf in inflateAll(bytes)) {
             var p = 0
             while (p <= buf.size - 14) {
                 val recLen = recordAt(buf, p)
                 if (recLen == null) { p++; continue }
+                recordNumber++
                 val tval = i32(buf, p + 14)
                 val type = tval and 0xFF
-                if (type == 112 && recLen >= 76) textAt(buf, p, recLen)?.let { out += it }
+                if (type == 112 && recLen >= 76) textAt(buf, p, recLen)?.let { out += it.copy(recordNumber = recordNumber) }
                 else if ((tval and 0x40000000) != 0 && ((recLen == 72 && type == 56) || (recLen > 72 && (recLen - 24) % 16 == 0))) {
                     val n = i32(buf, p + 30)
                     if (n in 3..10000 && p + 38 + n * 16 <= buf.size) fills += (0 until n).map { k -> f64(buf, p + 38 + k * 16) to f64(buf, p + 46 + k * 16) }

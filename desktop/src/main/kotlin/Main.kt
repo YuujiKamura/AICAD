@@ -23,8 +23,6 @@ import com.jpaver.trianglelist.agent.RedlineEngine
 import com.jpaver.trianglelist.agent.Parts
 import com.jpaver.trianglelist.agent.parseArgs
 import com.jpaver.trianglelist.agent.exportDxf
-import com.jpaver.trianglelist.dxf.DxfParser
-import com.jpaver.trianglelist.dxf.SfcParser
 import com.jpaver.trianglelist.dxf.CrosswalkGenerator
 import com.jpaver.trianglelist.dxf.DxfText
 import com.jpaver.trianglelist.dxf.MarkingCommand
@@ -221,39 +219,9 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
         }
     }
 
-    /**
-     * DXF/SFC の文字コードを判定して読む。
-     *
-     * trianglelist 自身の出力と Jw_cad 等の旧版 DXF は MS932。
-     * 一方 DXF R2007 (AC1021) 以降は仕様上 UTF-8 で、他社 CAD で保存し直すと UTF-8 で返ってくる。
-     * MS932 固定で読むと後者が全部文字化けするので、厳密 UTF-8 でデコードできるかどうかで振り分ける。
-     * (cp932 の日本語バイト列は厳密 UTF-8 デコードでほぼ確実に失敗するため、この判定で足りる)
-     */
-    fun readCadText(file: File): String {
-        val bytes = file.readBytes()
-        return try {
-            java.nio.charset.StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
-                .decode(java.nio.ByteBuffer.wrap(bytes))
-                .toString()
-        } catch (e: java.nio.charset.CharacterCodingException) {
-            String(bytes, java.nio.charset.Charset.forName("MS932"))
-        }
-    }
-
     fun loadCadFile(file: File): DxfParseResult? {
         return try {
-            val result = if (file.extension.equals("tfv", ignoreCase = true)) {
-                // tfv は実際の値(レイヤ・色・線種・線幅)で読む。旧 TfvParser は色を推測で塗り替えていたので廃止(2026-11-04)
-                com.jpaver.trianglelist.dxf.TfvDecoder().decode(file).parse
-            } else if (file.extension.equals("sfc", ignoreCase = true)) {
-                val content = readCadText(file)
-                SfcParser().parse(content)
-            } else {
-                val content = readCadText(file)
-                DxfParser().parse(content)
-            }
+            val result = com.jpaver.trianglelist.agent.DenshiPipeline.load(file) ?: return null
 
             println("=== CAD Loaded: ${file.name} (${file.absolutePath}) ===")
             println("Lines: ${result.lines.size}, Circles: ${result.circles.size}, Arcs: ${result.arcs.size}, Polylines: ${result.lwPolylines.size}, Texts: ${result.texts.size}, Hatches: ${result.hatches.size}")
@@ -779,6 +747,15 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                 // 電子納品検査: denshi_check <abs.sfc> → "ok|ng <ファイル: error=N warn=M> | [規則ID] ..."
                                 val o = com.jpaver.trianglelist.agent.DenshiPipeline.check(line.removePrefix("denshi_check ").trim())
                                 out.write((o.oneLine() + "\n").toByteArray(Charsets.UTF_8))
+                            }
+                            line.startsWith("layout_report ") -> {
+                                val parts = line.removePrefix("layout_report ").split(" => ", limit = 2)
+                                val msg = if (parts.size != 2) "error: usage: layout_report <input> => <output-dir> [reference.pdf]"
+                                else try {
+                                    val right = parts[1].trim().split(" | ", limit = 2)
+                                    com.jpaver.trianglelist.agent.LayoutReport.run(File(parts[0].trim()), File(right[0].trim()), right.getOrNull(1)?.let(::File)).oneLine()
+                                } catch (e: Exception) { "error: ${e.message}" }
+                                out.write((msg + "\n").toByteArray(Charsets.UTF_8))
                             }
                             line.startsWith("denshi_drawings ") -> {
                                 // 納品の図面フォルダ: denshi_drawings <設定ファイル> => <出力先フォルダ>
@@ -1338,7 +1315,10 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
             // CADView 内部の isInitialized が remember に抱えられているため、
             // 別ファイルを CP 越しに open しても fit が再計算されないバグへの対処。
             androidx.compose.runtime.key(currentFile?.absolutePath) {
-                if (useAwtViewer) {
+                // tfv/SFC の字幅・字間・縦書きは AWT 描画で実装されている。
+                // 通常表示では CLI の PNG/PDF/layout_report と同じ描画器を使う。
+                // 編集モードは選択・移動操作を持つ Compose 表示に戻す。
+                if (useAwtViewer || (!editMode && currentFile?.extension?.lowercase() in setOf("tfv", "sfc"))) {
                     CADViewAwt(
                         parseResult = result,
                         modifier = Modifier.fillMaxSize()
