@@ -107,7 +107,11 @@ class SfcHorizontalTextTest {
                 for (t in src) {
                     val normalized = DenshiTextChars.normalize(t.text)
                     if (normalized != t.text) continue // 文字を置き換えたものは字数が変わる
-                    val b = byText[t.text]?.firstOrNull { it.vertical == t.vertical } ?: continue
+                    // 同じ文字列が複数ある時(表題の「平面図」と表題欄の「平面図」)は、文字高の順位が同じもの同士を比べる
+                    val same = src.filter { it.text == t.text && it.vertical == t.vertical }.sortedBy { it.height }
+                    val cands = byText[t.text]?.filter { it.vertical == t.vertical }?.sortedBy { it.height } ?: continue
+                    if (cands.size != same.size) continue
+                    val b = cands[same.indexOfFirst { it === t }]
                     compared++
                     assertTrue(close((t.charWidth!! / t.height), (b.charWidth ?: Double.NaN) / b.height, 0.01), "${f.name} 「${t.text}」字幅/文字高")
                     assertTrue(abs(t.charSpacing / t.height - b.charSpacing / b.height) <= 0.01, "${f.name} 「${t.text}」字間/文字高")

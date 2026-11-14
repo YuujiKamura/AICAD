@@ -65,11 +65,21 @@ class TfvTextRestyleTest {
     fun `対応が無い文字は同じ文字高の多数派の比 無ければそのまま`() {
         val h = 1750.0
         val original = (0 until 3).map { Text("表$it", it * 5000.0, 0.0, h, h, 0.0, false) } + Text("広い", 0.0, 9000.0, h, h * 1.15, 0.0, false)
-        val current = original.map { it.copy(width = it.height * 1.061) } +
-            Text("完成図面", 0.0, 0.0, h, h * 1.061, 0.0, false) + Text("別の高さ", 0.0, 0.0, 9999.0, 9999.0 * 1.061, 0.0, false)
+        val k = TfvTextRestyle.DEGRADED_RATIO
+        val current = original.map { it.copy(width = it.height * k) } +
+            Text("足した文字(劣化あり)", 0.0, 0.0, h, h * k, 0.0, false) + Text("別の高さ", 0.0, 0.0, 9999.0, 9999.0 * k, 0.0, false)
         val rows = TfvTextRestyle.plan(current, original)
         assertEquals("ratio", rows[4].how); assertTrue(close(h, rows[4].newWidth), "多数派は 1.0 倍")
-        assertEquals("kept", rows[5].how); assertTrue(close(9999.0 * 1.061, rows[5].newWidth)); assertTrue(!rows[5].changed)
+        assertEquals("kept", rows[5].how); assertTrue(close(9999.0 * k, rows[5].newWidth)); assertTrue(!rows[5].changed)
+        // 劣化の印が無い文字(後から足して書いた人の様式のもの)は、同じ文字高に多数派があっても変えない。
+        // 字の幅の比 × 間隔 の全組合せのうち、変えてよいのは「比が DEGRADED_RATIO で間隔 0」だけ
+        for (ratio in listOf(1.0, k, 1.15, 0.85)) for (spacing in listOf(0.0, 70.0)) {
+            val added = Text("完成図面", 0.0, 0.0, h, h * ratio, spacing, false)
+            val row = TfvTextRestyle.plan(original.map { it.copy(width = it.height * k) } + added, original).last()
+            val expectChange = ratio == k && spacing == 0.0
+            assertEquals(expectChange, row.changed, "比 $ratio 間隔 $spacing")
+            assertEquals(if (expectChange) "ratio" else "kept", row.how, "比 $ratio 間隔 $spacing")
+        }
     }
 
     /** 縦書きが横書きになった文字: 近くに向きだけ違う同じ文字があれば向きごと戻す。遠ければ戻さない */
@@ -90,19 +100,20 @@ class TfvTextRestyleTest {
     /** 実ファイル(劣化した版を テスト用/ に残したもの)。件数を固定し、文字以外が 1 バイトも変わらないこと・2 回掛けても同じことを確かめる */
     @Test
     fun `実ファイル 3 枚で 文字の様式だけが変わり 冪等`() {
-        // 劣化した版(差し替え前の正本の控え) → 元の図面 → 期待(対応, 比, 向きを戻した数)
-        val cases = listOf(
-            Triple("完成図面_第1号_平面図_字幅修正前.tfv", "試作_実施_第1号_平面図.tfv", Triple(219, 9, 3)),
-            Triple("完成図面_第4号_舗装展開図_字幅修正前.tfv", "実施_第4号_舗装展開図_backup_20261104_1049.tfv", Triple(379, 2, 0)),
-            Triple("完成図面_第5号_区画線平面図_字幅修正前.tfv", "実施_第5号_区画線平面図_方位記号移動前.tfv", Triple(203, 5, 0)),
+        // 劣化した版(差し替え前の正本の控え) → 元の図面 → 期待(対応, 比, 向きを戻した数, そのまま)
+        val cases: List<Triple<String, String, List<Int>>> = listOf(
+            Triple("完成図面_第1号_平面図_字幅修正前.tfv", "試作_実施_第1号_平面図.tfv", listOf(219, 5, 3, 4)),
+            Triple("完成図面_第4号_舗装展開図_字幅修正前.tfv", "実施_第4号_舗装展開図_backup_20261104_1049.tfv", listOf(379, 0, 0, 2)),
+            Triple("完成図面_第5号_区画線平面図_字幅修正前.tfv", "実施_第5号_区画線平面図_方位記号移動前.tfv", listOf(203, 2, 0, 3)),
         )
         for ((degraded, original, expected) in cases) {
             val a = File(dir, degraded); val o = File(dir, original)
             if (!a.isFile || !o.isFile) continue
             val before = a.readBytes()
             val r = TfvTextRestyle.restyle(before, o.readBytes())
-            assertEquals(expected, Triple(r.matched, r.byRatio, r.redirected), degraded)
-            assertEquals(0, r.kept, degraded)
+            assertEquals(expected, listOf(r.matched, r.byRatio, r.redirected, r.kept), "$degraded 対応・比・向き・そのまま")
+            // 劣化の後で足した文字(「完成図面」)は 1 バイトも変えない
+            r.rows.filter { it.text == "完成図面" }.also { assertTrue(it.isNotEmpty(), degraded) }.forEach { assertTrue(!it.changed, "$degraded 完成図面を変えた") }
 
             // 文字: 内容・文字高は同じ。位置が変わるのは向きを戻した文字だけ
             val tb = TfvTextRestyle.texts(before); val ta = TfvTextRestyle.texts(r.bytes)
@@ -112,7 +123,7 @@ class TfvTextRestyleTest {
                 assertEquals(x.text, y.text, degraded); assertTrue(close(x.height, y.height), degraded)
                 if (!close(x.x, y.x) || !close(x.y, y.y) || x.vertical != y.vertical) moved++
             }
-            assertEquals(expected.third, moved, "$degraded 位置・向きが変わった文字")
+            assertEquals(expected[2], moved, "$degraded 位置・向きが変わった文字")
 
             // 文字以外の塊はバイト一致
             val cb = TfvContainer.read(before)!!; val ca = TfvContainer.read(r.bytes)!!

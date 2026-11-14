@@ -73,6 +73,12 @@ object TfvTextRestyle {
             d[f - 1].toInt() and 0xFF)
     }
 
+    /** 旧 AICAD の SFC が持っていた字の幅の推定値(文字高に対する比)。CADWe'll がこれを tfv に保存した */
+    const val DEGRADED_RATIO = 1.0607
+
+    /** 劣化した文字の印: 字の幅が文字高の [DEGRADED_RATIO] 倍(±0.5%)で、間隔が 0 */
+    fun degraded(t: Text) = t.height > 0.0 && abs(t.width / t.height - DEGRADED_RATIO) <= 0.005 && abs(t.spacing) <= 1e-9
+
     /** 向きを戻す時に、元の文字を探す範囲(文字高の何倍まで離れていてよいか) */
     const val DIRECTION_REACH = 12.0
 
@@ -150,7 +156,10 @@ object TfvTextRestyle {
                 val (rw, rs) = ratios(c, o)
                 Row(c.text, c.height, c.width, c.spacing, rw * c.height, rs * c.height, "matched", redirect[i])
             } else {
-                val best = if (c.vertical) null else byHeight[r6(c.height)]?.maxByOrNull { it.value }?.key
+                // 元の図面に無い文字は、劣化の印(字の幅が文字高の DEGRADED_RATIO 倍・間隔 0)がある時だけ直す。
+                // 劣化の後で足した文字(「完成図面」など)は書いた人の様式のまま残す。直すと字の幅が文字の枠を越え、
+                // CADWe'll が折り返す(2026-11-14 に第1号の「完成図面」を 3500 → 4025 にして折り返させた)。
+                val best = if (c.vertical || !degraded(c)) null else byHeight[r6(c.height)]?.maxByOrNull { it.value }?.key
                 if (best != null) Row(c.text, c.height, c.width, c.spacing, best.first * c.height, best.second * c.height, "ratio")
                 else Row(c.text, c.height, c.width, c.spacing, c.width, c.spacing, "kept")
             }
