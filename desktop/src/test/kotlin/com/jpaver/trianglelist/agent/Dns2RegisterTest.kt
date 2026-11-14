@@ -105,7 +105,7 @@ class Dns2RegisterTest {
     }
 
     /** dns2() に 発注・変更図面(種類 2: DrawS02 と副の表, フォルダ 160)と IndexDrawKindInfo を足す。DrawS02 は DrawF02 と同じ項目。[differ] なら 1 項目だけ違わせる */
-    private fun dns2WithDrawS(differ: Boolean = false): File {
+    internal fun dns2WithDrawS(differ: Boolean = false): File {
         val root = dns2(); val db = File(root, "DB")
         val pk = { f: String -> listOf(Ix("", listOf(f), true)) }
         val bySub = listOf(Ix("SortIndex", listOf("InfoID"), false))

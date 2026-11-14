@@ -283,7 +283,7 @@ object Dns2Register {
     fun replaceFile(dns2: File, docId: Int, file: File, sourcePath: String = file.absolutePath, now: LocalDateTime = LocalDateTime.now()): List<String> {
         require(file.isFile) { "ファイルが無い: $file" }
         val e = Edit(dns2, docId)
-        require(!e.infoName.startsWith("Draw")) { "図面は縮小画像も変わるので、消して登録し直す" }
+        require(!e.infoName.startsWith("Draw")) { "図面は縮小画像も変わるので replaceDrawing(--dns2-replace)で差し替える" }
         val f = e.files.singleOrNull() ?: error("書類 $docId のファイルが 1 つではない")
         val mtime = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(file.lastModified() / 1000 * 1000), ZoneId.systemDefault())
         e.tbl("Files").update(f.recId, mapOf("SourceFileName" to sourcePath, "UpdateDate" to Dns2Table.timestamp(mtime)))
@@ -291,6 +291,64 @@ object Dns2Register {
         e.save()
         file.copyTo(File(e.docsDir, f.values["FileName"] as String), overwrite = true)
         return listOf("差し替え: 書類 $docId ${f.values["FileName"]}")
+    }
+
+    /** 登録済みの図面 1 件の要点(差し替えの前に、渡されたファイルと DocID が合っているかを確かめる用) */
+    data class DrawingTarget(val docId: Int, val infoName: String, val fileName: String, val thumbId: Int?, val sourceFileName: String?)
+
+    /** 図面の書類 [docId] の要点。図面でない・ファイルが 1 つでない・DOCS にファイルが無い時は止める */
+    fun drawingTarget(dns2: File, docId: Int): DrawingTarget {
+        val e = Edit(dns2, docId)
+        require(e.infoName.startsWith("Draw")) { "書類 $docId は図面ではない(${e.infoName})。図面以外は replaceFile" }
+        val f = e.files.singleOrNull() ?: error("書類 $docId のファイルが 1 つではない(${e.files.size})")
+        val name = f.values["FileName"] as String
+        require(File(e.docsDir, name).isFile) { "DOCS に $name が無い" }
+        return DrawingTarget(docId, e.infoName, name, (f.values["ThumbID"] as Int?)?.takeIf { it > 0 }, f.values["SourceFileName"] as String?)
+    }
+
+    /**
+     * 図面の書類の中身を差し替える(書類番号・図面名・縮尺・付属の表 _CtrlPts/_NewLayer/_PlnCrdnt はそのまま)。
+     * 変わるもの: Thumb の該当行(ThumbNail・UpdateDate。縮小画像が無い書類は Thumb を 1 行足して Files.ThumbID を張る)、
+     * Files 1 行(SourceFileName・UpdateDate)、Docs 1 行(UpdateDate)、DOCS の同名ファイル。
+     * ファイル名は登録と同じ名前に限る(SFC の中にもファイル名が書かれているので、別の図面を取り違えない)。
+     * DB を書いてから DOCS を置き換える(DOCS は一時ファイルに書いてから入れ替える)。
+     */
+    fun replaceDrawing(dns2: File, docId: Int, sfc: File, thumbnail: ByteArray, sourcePath: String = sfc.absolutePath,
+                       now: LocalDateTime = LocalDateTime.now()): List<String> {
+        require(sfc.isFile) { "ファイルが無い: $sfc" }
+        require(thumbnail.isNotEmpty()) { "縮小画像が空" }
+        val target = drawingTarget(dns2, docId)
+        require(sfc.name.equals(target.fileName, true)) { "ファイル名 ${sfc.name} が書類 $docId の ${target.fileName} と違う" }
+        val e = Edit(dns2, docId)
+        val f = e.files.single()
+        val mtime = LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(sfc.lastModified() / 1000 * 1000), ZoneId.systemDefault())
+        val mts = Dns2Table.timestamp(mtime)
+        val out = mutableListOf<String>()
+        val thumbRow = target.thumbId?.let { th -> e.tbl("Thumb").rows().singleOrNull { it.values["ThumbID"] == th } }
+        val thumbId = if (thumbRow != null) {
+            e.tbl("Thumb").update(thumbRow.recId, mapOf("ThumbNail" to thumbnail, "UpdateDate" to mts))
+            out += "縮小画像: Thumb ${target.thumbId} を書き換え(${thumbnail.size} バイト)"
+            target.thumbId
+        } else {
+            val idx = e.tbl("IndexTbl")
+            val row = idx.rows().firstOrNull { it.values["TableName"] == "Thumb" } ?: error("IndexTbl に Thumb が無い")
+            val id = (row.values["MaxValue"] as Int) + 1
+            idx.update(row.recId, mapOf("MaxValue" to id))
+            e.tbl("Thumb").insert(mapOf("ThumbID" to id, "ThumbNail" to thumbnail, "UpdateDate" to mts))
+            out += "縮小画像: 無かったので Thumb $id を足した(${thumbnail.size} バイト)"
+            id
+        }
+        e.tbl("Files").update(f.recId, mapOf("SourceFileName" to sourcePath, "UpdateDate" to mts) + (if (thumbId != target.thumbId) mapOf("ThumbID" to thumbId) else emptyMap()))
+        e.tbl("Docs").update(e.doc.recId, mapOf("UpdateDate" to Dns2Table.timestamp(now)))
+        val dest = File(e.docsDir, target.fileName)
+        val tmp = File(e.docsDir, target.fileName + ".republish.tmp")
+        sfc.copyTo(tmp, overwrite = true)
+        try {
+            e.save()
+            java.nio.file.Files.move(tmp.toPath(), dest.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally { tmp.delete() }
+        out += "差し替え: 書類 $docId ${target.fileName}(${e.infoName}) 取り込み元=$sourcePath"
+        return out
     }
 
     /** 登録済みの図面の項目(図面名・縮尺など、索引に入っていないもの)を書き換える */

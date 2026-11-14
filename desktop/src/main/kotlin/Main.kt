@@ -815,6 +815,14 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                 } catch (e: Exception) { "error: " + e.message }
                                 out.write((msg + "\n").toByteArray(Charsets.UTF_8))
                             }
+                            line.startsWith("denshi_republish ") -> {
+                                // denshi_republish <in.tfv> => <本登録の SFC> => <DSSnnn/DNS2> => <DocID> => <backup> [fixframe] [dryrun]
+                                // 変換→検査→忠実度→PNG→退避→本登録へ配置→DNS2 の図面と縮小画像を差し替え→md5 照合。結果は " | " 区切り
+                                val msg = try {
+                                    com.jpaver.trianglelist.agent.DenshiRepublish.run(com.jpaver.trianglelist.agent.DenshiRepublish.parseCp(line.removePrefix("denshi_republish "))).oneLine()
+                                } catch (e: IllegalArgumentException) { "error: " + e.message } catch (e: Exception) { "ng 失敗: " + e.message }
+                                out.write((msg.replace("\n", " ") + "\n").toByteArray(Charsets.UTF_8))
+                            }
                             line.startsWith("pdf ") -> {
                                 // pdf <in.tfv|in.sfc> => <out.pdf>  (A1 横、紙の線幅・埋込フォント)
                                 val parts = line.removePrefix("pdf ").trim().split(" => ")
