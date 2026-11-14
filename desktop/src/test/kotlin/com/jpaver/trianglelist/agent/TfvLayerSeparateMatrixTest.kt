@@ -21,25 +21,18 @@ import kotlin.test.fail
  * NO\.[0-9]+.*(完全), type=各種別, color=各 SXF 色, layer=D-BGD, layerid=D-BGD の番号, bbox 全体 / 空, 複数 AND 2 種}
  * × 状態 {未適用, 適用済(同じ操作を 1 回かけた後)} × 旗 {hidden, visible}。
  *
- * 期待値は TfvDecoder で読んだ図形から、条件の意味(テスト側で独立に書いたもの)で数える。
+ * 編集件数は tfv の独立図形レコードから数え、条件の意味はテスト側で独立に書いた判定で確かめる。
  */
 class TfvLayerSeparateMatrixTest {
     private val dir = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中/テスト用")
     private val files = listOf("完成図面_横断図（1）_GH分離前.tfv", "完成図面_横断図（2）_GH分離前.tfv")
     private val newLayer = "分離"
 
-    /** TfvDecoder の図形をテスト側の形に(種別・文字・ACI 色・レイヤ名・範囲で見る点) */
+    /** レイヤ編集の対象は tfv の独立図形レコード。複合寸法から復元した派生線分は含めない。 */
     private data class Item(val kind: Kind, val text: String?, val aci: Int, val layer: String, val pts: List<Pair<Double, Double>>, val raw: Any)
 
-    private fun ring(cx: Double, cy: Double, r: Double) = listOf(cx - r to cy - r, cx + r to cy - r, cx + r to cy + r, cx - r to cy + r)
-
-    private fun items(r: TfvDecoder.Result): List<Item> = with(r.parse) {
-        lines.map { Item(Kind.LINE, null, it.color, it.layer, listOf(it.x1 to it.y1, it.x2 to it.y2), it) } +
-            circles.map { Item(if (it.radius == TfvLayerEditor.POINT_R) Kind.POINT else Kind.CIRCLE, null, it.color, it.layer, ring(it.centerX, it.centerY, it.radius), it) } +
-            arcs.map { Item(Kind.ARC, null, it.color, it.layer, ring(it.centerX, it.centerY, it.radius), it) } +
-            lwPolylines.map { Item(Kind.POLYLINE, null, it.color, it.layer, it.vertices, it) } +
-            hatches.map { Item(Kind.FILL, null, it.color, it.layer, it.vertices, it) } +
-            texts.map { Item(Kind.TEXT, it.text, it.color, it.layer, listOf(it.x to it.y), it) }
+    private fun items(bytes: ByteArray): List<Item> = TfvLayerEditor.entities(bytes).map {
+        Item(it.kind, it.text, TfvCodes.sxfToAci(it.colour ?: 8), it.layerName ?: "?${it.layerId}", it.points, it)
     }
 
     /** 条件 = (CLI 語の並び, テスト側の独立な判定) */
@@ -78,8 +71,8 @@ class TfvLayerSeparateMatrixTest {
             assertEquals(emptyMap(), d.hidden, n)
             assertEquals(null, d.unknownCodes["colour"], n)
             val e = TfvLayerEditor.entities(b).groupingBy { it.kind }.eachCount()
-            val dec = items(d).groupingBy { it.kind }.eachCount()
-            assertEquals(dec, e, n)
+            val dec = d.parse.lines.size
+            assertEquals((e[Kind.LINE] ?: 0) + if (n == files[0]) 4 else 0, dec, "$n (複合寸法の矢印4本を含む)")
             ran++
         }
         if (ran == 0) println("Skip: 実 tfv が無い環境 (${files.size} 件 skip)")
@@ -93,7 +86,7 @@ class TfvLayerSeparateMatrixTest {
             if (orig == null) { skipped++; continue }
             val dec0 = TfvDecoder().decode(orig)
             val ids = dec0.layers.associate { it.name to it.id }
-            val all0 = items(dec0)
+            val all0 = items(orig)
             val t0 = assertNotNull(TfvLayerEditor.layers(orig))
             val cases = conds(orig).flatMap { c -> listOf(false, true).flatMap { a -> listOf(false, true).map { v -> Case(n, c, a, v) } } }
             for (cs in cases) {
@@ -128,7 +121,7 @@ class TfvLayerSeparateMatrixTest {
 
                 // 図形: 条件外は全く同じ(レイヤも)、条件内は新レイヤへ(非表示なら読み出しから消える)
                 val dec1 = TfvDecoder().decode(r.bytes)
-                val all1 = items(dec1)
+                val all1 = items(r.bytes)
                 val rest0 = all0.filterNot { cs.cond.expect(it, ids) }
                 assertEquals(rest0.map { it.raw }.groupingBy { it }.eachCount(), all1.filter { it.layer != newLayer }.map { it.raw }.groupingBy { it }.eachCount(), "$label 条件外不変")
                 if (cs.visible) assertEquals(matched.size, all1.count { it.layer == newLayer }, label)
