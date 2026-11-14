@@ -479,20 +479,36 @@ fun main(args: Array<String>) {
     //   --dns2-set <DSSnnn/DNS2> --backup <dir> <DocID> 項目=値 ...
     //   --dns2-add <DSSnnn/DNS2> --backup <dir> [--drive G:] <FldID> <file.pdf> ...   (PDF などを打合せ簿・施工計画書・その他のフォルダへ。
     //       --drive: 取り込み元として記録するパスのドライブ名を差し替える。デキスパートの PC では同じ Google ドライブが G:)
-    if (args.isNotEmpty() && (args[0] == "--dns2-register" || args[0] == "--dns2-set" || args[0] == "--dns2-add" || args[0] == "--dns2-apply")) {
+    //   --dns2-replace <DSSnnn/DNS2> --backup <dir> <DocID> <file.SFC> [取り込み元として記録するパス]   (図面の中身と縮小画像の差し替え。デキスパート起動中は止める)
+    // 図面を tfv から作り直して本登録と DNS2 を差し替える(変換→検査→忠実度→PNG→退避→配置→差し替え→md5):
+    //   --denshi-republish <in.tfv> <本登録の SFC> --dns2 <DSSnnn/DNS2> --doc <DocID> --backup <dir> [--fix-frame] [--dry-run] [--source <記録するパス>] [--drive G:]
+    if (args.isNotEmpty() && args[0] == "--denshi-republish") {
+        val o = try { com.jpaver.trianglelist.agent.DenshiRepublish.parseCli(args.drop(1)) }
+            catch (e: IllegalArgumentException) { System.err.println(e.message); System.err.println(com.jpaver.trianglelist.agent.DenshiRepublish.CLI_USAGE); exitProcess(64) }
+        val r = try { com.jpaver.trianglelist.agent.DenshiRepublish.run(o) }
+            catch (e: Exception) { com.jpaver.trianglelist.agent.DenshiRepublish.Result(false, "例外", listOf("失敗: ${e.message}")) }
+        r.lines.forEach { println(it) }
+        exitProcess(if (r.ok) 0 else 2)
+    }
+    if (args.isNotEmpty() && (args[0] == "--dns2-register" || args[0] == "--dns2-set" || args[0] == "--dns2-add" || args[0] == "--dns2-apply" || args[0] == "--dns2-replace")) {
         fun opt(n: String) = args.indexOf(n).takeIf { it > 0 && it + 1 < args.size }?.let { args[it + 1] }
         val dns2 = File(args.getOrNull(1) ?: "")
         val backup = opt("--backup")?.let(::File)
         if (!File(dns2, "DB").isDirectory || backup == null) { System.err.println("usage: ${args[0]} <DSSnnn/DNS2> --backup <dir> ..."); exitProcess(64) }
         val skip = setOf("--like", "--backup", "--drive", "--plan", "--local-drive")
         val rest = args.drop(2).filterIndexed { i, a -> a !in skip && args.drop(2).getOrNull(i - 1) !in skip }
-        val dest = File(backup, "DNS2_" + java.time.LocalDateTime.now().format(java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")))
-        dns2.copyRecursively(dest)
-        val bad = dns2.walkTopDown().filter { it.isFile }.count { f -> !File(dest, f.relativeTo(dns2).path).readBytes().contentEquals(f.readBytes()) }
-        if (bad > 0) { System.err.println("バックアップが一致しない($bad 件)。書かずに止める"); exitProcess(2) }
+        if (args[0] == "--dns2-replace") {
+            val running = com.jpaver.trianglelist.agent.DexpertProcess.running()
+            if (running.isNotEmpty()) { System.err.println("デキスパートが起動中 $running。閉じてからやり直す"); exitProcess(2) }
+            if (rest.size !in 2..3 || rest[0].toIntOrNull() == null) { System.err.println("usage: --dns2-replace <DSSnnn/DNS2> --backup <dir> <DocID> <file.SFC> [取り込み元パス]"); exitProcess(64) }
+        }
+        val dest = try { com.jpaver.trianglelist.agent.Dns2Backup.copy(dns2, backup) } catch (e: Exception) { System.err.println(e.message); exitProcess(2) }
         println("バックアップ: $dest")
         try {
-            if (args[0] == "--dns2-apply") {
+            if (args[0] == "--dns2-replace") {
+                val sfc = File(rest[1]).absoluteFile
+                com.jpaver.trianglelist.agent.Dns2Register.replaceDrawing(dns2, rest[0].toInt(), sfc, thumbnailJpeg(sfc), rest.getOrNull(2) ?: sfc.path).forEach { println(it) }
+            } else if (args[0] == "--dns2-apply") {
                 val plan = opt("--plan")?.let(::File) ?: run { System.err.println("--plan <登録予定表> が要る"); exitProcess(64) }
                 com.jpaver.trianglelist.agent.Dns2Review.apply(dns2, plan, opt("--local-drive"), opt("--drive"), thumbnail = ::thumbnailJpeg).forEach { println(it) }
             } else if (args[0] == "--dns2-add") {
@@ -555,30 +571,13 @@ fun main(args: Array<String>) {
     }
     o.lines.forEach { println(it) }
     if (png && File(rest[1]).isFile) {
-        System.setProperty("java.awt.headless", "true")
-        val back = SfcParser().parse(File(rest[1]).readText(Charset.forName("MS932")))
-        val panel = AwtCadPanel()
-        panel.setBounds(0, 0, 1800, 1272)
-        panel.setParseResult(back.copy(texts = back.texts.filter { it.text.isNotEmpty() }))
-        val img = BufferedImage(1800, 1272, BufferedImage.TYPE_INT_RGB)
-        img.createGraphics().also { g -> panel.paint(g); g.dispose() }
-        ImageIO.write(img, "png", File(rest[1].removeSuffix(".sfc").removeSuffix(".SFC") + ".png"))
+        com.jpaver.trianglelist.agent.DrawingImages.png(File(rest[1]), File(rest[1].removeSuffix(".sfc").removeSuffix(".SFC") + ".png"))
     }
     exitProcess(if (o.ok) 0 else 2)
 }
 
 /** 電子納品支援の縮小画像: SFC を 200x200 の白地に描いて JPEG にする(手本の取り込みの縮小画像も 200x200 JPEG) */
-fun thumbnailJpeg(sfc: File): ByteArray {
-    System.setProperty("java.awt.headless", "true")
-    val back = SfcParser().parse(sfc.readText(Charset.forName("MS932")))
-    val panel = AwtCadPanel()
-    panel.setBounds(0, 0, 200, 200)
-    panel.showGuides = false
-    panel.setParseResult(back.copy(texts = back.texts.filter { it.text.isNotEmpty() }))
-    val img = BufferedImage(200, 200, BufferedImage.TYPE_INT_RGB)
-    img.createGraphics().also { g -> g.color = java.awt.Color.WHITE; g.fillRect(0, 0, 200, 200); panel.paint(g); g.dispose() }
-    return java.io.ByteArrayOutputStream().also { ImageIO.write(img, "jpg", it) }.toByteArray()
-}
+fun thumbnailJpeg(sfc: File): ByteArray = com.jpaver.trianglelist.agent.DrawingImages.thumbnailJpeg(sfc)
 
 /** --inspect-layout <file.sfc> [--json] の CLI ハンドラ */
 private fun handleInspectLayout(args: Array<String>) {
