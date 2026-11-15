@@ -312,6 +312,34 @@ object TfvStationFix {
         return TfvContainer(c.header, sections).write() to report
     }
 
+    /**
+     * 頂点列が [pts] と一致する(各頂点 [vertexTol] 以内)塗りでない折れ線を 1 本消す。ちょうど 1 本でなければ止める。
+     * 図形の塊の組 [id 2][本体 3][付属 4...][終端 5] を抜くだけで、他の塊は変えない。
+     */
+    fun deleteOutline(current: ByteArray, pts: List<Pair<Double, Double>>, vertexTol: Double = 0.5): ByteArray {
+        val c = TfvContainer.read(current) ?: error("not a readable tfv")
+        val hits = mutableListOf<Triple<Int, Int, Int>>()
+        val inners = HashMap<Pair<Int, Int>, MutableList<TfvContainer.Chunk>>()
+        c.sections.forEachIndexed { si, s -> s?.forEachIndexed { ci, ch ->
+            if (!ch.compressed) return@forEachIndexed
+            val inner = TfvContainer.innerChunks(ch.payload()) ?: return@forEachIndexed
+            inners[si to ci] = inner.toMutableList()
+            inner.forEachIndexed { j, x ->
+                if (x.tag == 3) polyOf(x.data)?.let { (tv, _, p) -> if (tv and TfvCodes.FILL_FLAG == 0 && samePts(p, pts, vertexTol)) hits += Triple(si, ci, j) }
+            }
+        } }
+        require(hits.size == 1) { "消す輪郭(頂点 ${pts.size})が ${hits.size} 本(1 本のはず)" }
+        val (si, ci, j) = hits[0]
+        val inner = inners.getValue(si to ci)
+        require(inner[j - 1].tag == 2) { "輪郭の前が id の塊ではない" }
+        var end = j + 1
+        while (end < inner.size && inner[end].tag == 4) end++
+        require(end < inner.size && inner[end].tag == 5) { "輪郭の後ろに終端の塊が無い" }
+        repeat(end - j + 2) { inner.removeAt(j - 1) }
+        val sections = c.sections.mapIndexed { a, s -> s?.mapIndexed { b, ch -> if (a == si && b == ci) ch.withPayload(TfvContainer.joinChunks(inner)) else ch } }
+        return TfvContainer(c.header, sections).write()
+    }
+
     /** "x1,y1;x2,y2;..." */
     fun parsePts(s: String): List<Pair<Double, Double>> = s.split(';').map { p -> p.split(',').map { it.trim().toDouble() }.let { it[0] to it[1] } }
 

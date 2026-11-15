@@ -39,11 +39,13 @@ fun main(args: Array<String>) {
         val rest = args.drop(1)
         val files = mutableListOf<String>(); val moves = mutableListOf<com.jpaver.trianglelist.agent.TfvStationFix.StationMove>(); var from: File? = null
         val hatches = mutableListOf<List<Pair<Double, Double>>>(); var like: com.jpaver.trianglelist.agent.TfvStationFix.Seg? = null
+        val deletes = mutableListOf<List<Pair<Double, Double>>>()
         var i = 0
         while (i < rest.size) {
             when (rest[i]) {
                 "--fills-from" -> { from = File(rest[i + 1]); i += 2 }
                 "--hatch" -> { hatches += com.jpaver.trianglelist.agent.TfvStationFix.parsePts(rest[i + 1]); i += 2 }
+                "--delete-outline" -> { deletes += com.jpaver.trianglelist.agent.TfvStationFix.parsePts(rest[i + 1]); i += 2 }
                 "--hatch-like" -> { like = com.jpaver.trianglelist.agent.TfvStationFix.parseSeg(rest[i + 1]); i += 2 }
                 "--move" -> {
                     val p = rest[i + 1].split('|'); require(p.size == 3) { "--move \"文字|旧線|新線\"" }
@@ -53,7 +55,7 @@ fun main(args: Array<String>) {
                 else -> { files += rest[i]; i++ }
             }
         }
-        if (files.size != 2) { System.err.println("usage: --tfv-station-fix <in.tfv> <out.tfv> [--fills-from <orig.tfv>] [--move \"label|old|new\"]... [--hatch \"x,y;x,y;...\" --hatch-like x1,y1,x2,y2]"); exitProcess(64) }
+        if (files.size != 2) { System.err.println("usage: --tfv-station-fix <in.tfv> <out.tfv> [--fills-from <orig.tfv>] [--move \"label|old|new\"]... [--hatch \"x,y;x,y;...\" --hatch-like x1,y1,x2,y2] [--delete-outline \"x,y;...\"]"); exitProcess(64) }
         try {
             val out = File(files[1])
             require(out.absoluteFile != File(files[0]).absoluteFile) { "出力を入力と同じにしない(元を残す)" }
@@ -64,6 +66,7 @@ fun main(args: Array<String>) {
                 bytes = hb
                 hr.forEach { println("hatched boundary n=${it.boundaryVertices} added=${it.added} angle=%.4f spacing=%.3f first_id=${it.firstId}".format(it.angleDeg, it.spacing)) }
             }
+            for (d in deletes) { bytes = com.jpaver.trianglelist.agent.TfvStationFix.deleteOutline(bytes, d); println("deleted outline n=${d.size}") }
             out.writeBytes(bytes)
             r.moved.forEach { println("moved \"${it.label}\" (%.3f, %.3f) -> (%.3f, %.3f), deleted old line id=${it.deletedId}".format(it.fromX, it.fromY, it.toX, it.toY)) }
             r.filled.forEach { println("filled n=${it.vertexCount} open ${it.oldOpenFlag}->0 bbox=(%.1f, %.1f)-(%.1f, %.1f)".format(it.minX, it.minY, it.maxX, it.maxY)) }

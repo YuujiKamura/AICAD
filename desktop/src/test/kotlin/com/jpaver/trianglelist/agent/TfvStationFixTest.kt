@@ -164,4 +164,15 @@ class TfvStationFixTest {
     @Test fun `輪郭が見つからなければ止める`() {
         assertFailsWith<IllegalArgumentException> { TfvStationFix.addHatch(hatchTfv(), listOf(square.map { (x, y) -> x + 10 to y }), hatchLine(1)) }
     }
+
+    @Test fun `輪郭を 1 本だけ消し他の塊は変えない`() {
+        val before = hatchTfv()
+        val out = TfvStationFix.deleteOutline(before, square.map { (x, y) -> x + 0.1 to y })
+        assertEquals(emptyList(), TfvStationFix.outlines(out))
+        val bi = inner(before); val ai = inner(out)
+        assertEquals(bi.size - 3, ai.size)
+        val kept = bi.subList(0, bi.size - 3) // 輪郭は最後の図形
+        for (k in kept.indices) assertContentEquals(kept[k].data, ai[k].data)
+        assertFailsWith<IllegalArgumentException> { TfvStationFix.deleteOutline(out, square) }
+    }
 }
