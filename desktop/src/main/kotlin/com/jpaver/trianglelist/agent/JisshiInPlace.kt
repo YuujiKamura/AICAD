@@ -26,6 +26,10 @@ object JisshiInPlace {
      * SFC テキストに対して実施ルールを適用する。
      */
     fun applySfc(sourceText: String, rule: Rule): String {
+        val stationLabels = listOf("NO.21+10.50", "EP（NO.34+11.06）")
+        require(rule.replacements.keys.none { key -> stationLabels.any { key.contains(it) } }) {
+            "Station labels require a geometry-aware move to the new station; text-only replacement is unsafe"
+        }
         val lines = sourceText.split(Regex("(?<=\\n)")).toMutableList()
         val outLines = mutableListOf<String>()
 
@@ -110,8 +114,6 @@ object JisshiInPlace {
                 "L=509.3m" to "L=517.0m",
                 "L=52.1m" to "L=54.0m",
                 "L=66.2m" to "L=70.2m",
-                "NO.21+10.50" to "NO.21+9.50",
-                "EP（NO.34+11.06）" to "EP（NO.34+12.25）",
                 // 標準断面図の直接書き換え（6.84->6.80, 0.22->0.18, ▽48.59->▽48.525, ▽47.74->▽48.712）
                 "6.84" to "6.80",
                 "0.22" to "0.18",
@@ -138,8 +140,6 @@ object JisshiInPlace {
                 "L=0.6m×5本=3.0m" to "L=1.2m×5本=6.0m",
                 "L=5.8m×8本=46.4m" to "L=6.0m×8本=48.0m",
                 "L=7.91m" to "L=8.15m",
-                "NO.21+10.50" to "NO.21+9.50",
-                "EP（NO.34+11.06）" to "EP（NO.34+12.25）"
             ),
             deleteContains = listOf(
                 "H=48.016",
