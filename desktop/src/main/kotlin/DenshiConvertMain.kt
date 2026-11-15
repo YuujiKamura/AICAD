@@ -46,6 +46,35 @@ fun main(args: Array<String>) {
             exitProcess(0)
         } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
     }
+    if (args.isNotEmpty() && args[0] == "--tfv-station-fix") {
+        // --tfv-station-fix <in.tfv> <out.tfv> [--fills-from <元.tfv>] [--move "<文字>|x1,y1,x2,y2(旧線)|x1,y1,x2,y2(新線)"]...
+        // 測点の文字を旧測点線から新測点線へ動かして旧線を消し、元の図面で塗りだった折れ線に塗りの印を戻す(TfvStationFix)
+        val rest = args.drop(1)
+        val files = mutableListOf<String>(); val moves = mutableListOf<com.jpaver.trianglelist.agent.TfvStationFix.StationMove>(); var from: File? = null
+        var i = 0
+        while (i < rest.size) {
+            when (rest[i]) {
+                "--fills-from" -> { from = File(rest[i + 1]); i += 2 }
+                "--move" -> {
+                    val p = rest[i + 1].split('|'); require(p.size == 3) { "--move \"文字|旧線|新線\"" }
+                    moves += com.jpaver.trianglelist.agent.TfvStationFix.StationMove(p[0],
+                        com.jpaver.trianglelist.agent.TfvStationFix.parseSeg(p[1]), com.jpaver.trianglelist.agent.TfvStationFix.parseSeg(p[2])); i += 2
+                }
+                else -> { files += rest[i]; i++ }
+            }
+        }
+        if (files.size != 2) { System.err.println("usage: --tfv-station-fix <in.tfv> <out.tfv> [--fills-from <orig.tfv>] [--move \"label|old|new\"]..."); exitProcess(64) }
+        try {
+            val out = File(files[1])
+            require(out.absoluteFile != File(files[0]).absoluteFile) { "出力を入力と同じにしない(元を残す)" }
+            val r = com.jpaver.trianglelist.agent.TfvStationFix.fix(File(files[0]).readBytes(), moves, from?.readBytes())
+            out.writeBytes(r.bytes)
+            r.moved.forEach { println("moved \"${it.label}\" (%.3f, %.3f) -> (%.3f, %.3f), deleted old line id=${it.deletedId}".format(it.fromX, it.fromY, it.toX, it.toY)) }
+            r.filled.forEach { println("filled n=${it.vertexCount} open ${it.oldOpenFlag}->0 bbox=(%.1f, %.1f)-(%.1f, %.1f)".format(it.minX, it.minY, it.maxX, it.maxY)) }
+            println("ok moved=${r.moved.size} filled=${r.filled.size}")
+            exitProcess(0)
+        } catch (e: Exception) { System.err.println("失敗: ${e.message}"); exitProcess(2) }
+    }
     if (args.isNotEmpty() && args[0] == "--tfv-restyle") {
         // --tfv-restyle <現在.tfv> <元.tfv> <出力.tfv> [--report <tsv>]: 文字の字の幅・間隔を元の図面の値に戻す(TfvTextRestyle)
         val rest = args.drop(1)

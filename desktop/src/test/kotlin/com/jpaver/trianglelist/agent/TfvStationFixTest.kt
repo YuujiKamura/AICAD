@@ -1,0 +1,113 @@
+package com.jpaver.trianglelist.agent
+
+import com.jpaver.trianglelist.agent.TfvStationFix.Seg
+import com.jpaver.trianglelist.agent.TfvStationFix.StationMove
+import com.jpaver.trianglelist.dxf.TfvCodes
+import com.jpaver.trianglelist.dxf.TfvContainer
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.Charset
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+/** 測点の文字を新測点線へ動かし旧線を消す・塗りの印を戻す(TfvStationFix)。他の図形は 1 バイトも動かないこと */
+class TfvStationFixTest {
+    private val ms932 = Charset.forName("MS932")
+    private fun le(n: Int) = ByteBuffer.allocate(n).order(ByteOrder.LITTLE_ENDIAN)
+    private fun wrap(body: ByteArray) = le(10 + body.size + 5).put(0x1E).putInt(body.size).put(0x0F).putInt(body.size).put(body).put(0x1E).putInt(0).array()
+
+    private sealed interface E
+    private data class L(val s: Seg) : E
+    private data class T(val text: String, val x: Double, val y: Double) : E
+    private data class P(val pts: List<Pair<Double, Double>>, val fill: Boolean, val open: Int) : E
+
+    private fun body(e: E): ByteArray = when (e) {
+        is L -> le(0x30).putInt(0x10).putShort(19).putShort(0x0E00.toShort()).putInt(1).putShort(1).putShort(7)
+            .putDouble(e.s.x1).putDouble(e.s.y1).putDouble(e.s.x2).putDouble(e.s.y2).array()
+        is T -> {
+            val tail = byteArrayOf(0) + "ＭＳ ゴシック".toByteArray(ms932) + byteArrayOf(0) + e.text.toByteArray(ms932) + byteArrayOf(0)
+            val head = le(80).putInt(112).putShort(19).putShort(0x0E00.toShort()).putInt(1).putShort(1).putShort(7)
+                .putDouble(e.x).putDouble(e.y).putDouble(270.0).putDouble(1250.0).putDouble(1250.0).putDouble(0.0).array()
+            head + tail
+        }
+        is P -> le(24 + 16 * e.pts.size).putInt(56 or (if (e.fill) TfvCodes.FILL_FLAG else 0)).putShort(20).putShort(0x0E00.toShort())
+            .putInt(3).putShort(1).putShort(7).putInt(e.pts.size).putInt(e.open).apply { e.pts.forEach { (x, y) -> putDouble(x); putDouble(y) } }.array()
+    }
+
+    private fun tfv(es: List<E>): ByteArray {
+        val header = ByteArray(TfvContainer.HEADER_SIZE).also { "TFAS".toByteArray().copyInto(it) }
+        val chunks = mutableListOf(TfvContainer.Chunk(0x1001, 5, ByteArray(0)), TfvContainer.Chunk(0x1003, 5, ByteArray(0)))
+        es.forEachIndexed { i, e ->
+            chunks += TfvContainer.Chunk(2, 5, le(8).putInt(100 + i).putInt(16).array())
+            chunks += TfvContainer.Chunk(3, 5, wrap(body(e)))
+            if (e is T) chunks += TfvContainer.Chunk(4, 5, byteArrayOf(1, 2, 3))
+            chunks += TfvContainer.Chunk(5, 5, ByteArray(0))
+        }
+        val sections = (0 until TfvContainer.SECTION_COUNT).map { i ->
+            if (i == 4) listOf(TfvContainer.Chunk(0x2001, 5, TfvContainer.deflate(TfvContainer.joinChunks(chunks)))) else null
+        }
+        return TfvContainer(header, sections).write()
+    }
+
+    private fun inner(b: ByteArray) = TfvContainer.read(b)!!.sections[4]!!.single().payload().let { TfvContainer.innerChunks(it)!! }
+
+    private val oldLine = Seg(76074.4, 138577.4, 76074.2, 130376.9)
+    private val newLine = Seg(75090.6, 138413.0, 75090.3, 130212.6)
+    private val strip = listOf(73524.4 to 147570.2, 73874.3 to 147537.6, 74570.1 to 147584.4, 75852.5 to 139906.0, 74828.4 to 139762.5)
+    private val rect = listOf(0.0 to 0.0, 10.0 to 0.0, 10.0 to 5.0, 0.0 to 5.0)
+    private val other = L(Seg(1.0, 2.0, 3.0, 4.0))
+
+    private fun current(withNew: Boolean = true) = tfv(listOfNotNull(
+        other, T("NO.21+9.50", 76220.966, 137930.092), L(oldLine), if (withNew) L(newLine) else null,
+        P(strip, fill = false, open = 1), P(rect, fill = false, open = 0),
+    ))
+    // 元の図面: strip は塗り 1 本だけ、rect は塗り+同じ頂点の輪郭(=今の図面の輪郭を塗りにすると輪郭が消えるので戻さない)
+    private val original = tfv(listOf(P(strip, fill = true, open = 0), P(rect, fill = true, open = 0), P(rect, fill = false, open = 0)))
+    private val move = StationMove("NO.21+9.50", oldLine, newLine)
+
+    @Test fun `文字は新測点線の上端へ平行移動し旧線は消え他は変わらない`() {
+        val before = inner(current())
+        val r = TfvStationFix.fix(current(), listOf(move), original)
+        val after = inner(r.bytes)
+        assertEquals(1, r.moved.size)
+        val m = r.moved.single()
+        assertEquals(76220.966 - 983.8, m.toX, 1e-6)
+        assertEquals(137930.092 - 164.4, m.toY, 1e-6)
+        assertEquals(102, m.deletedId)
+        // 旧線の 3 塊(id/本体/終端)だけ抜けた
+        assertEquals(before.size - 3, after.size)
+        val keptBefore = before.filterIndexed { k, _ -> k !in 9..11 }
+        assertEquals(keptBefore.size, after.size)
+        var changed = 0
+        for (k in after.indices) {
+            assertEquals(keptBefore[k].tag, after[k].tag)
+            if (!keptBefore[k].data.contentEquals(after[k].data)) changed++
+        }
+        assertEquals(2, changed, "文字 1 + 塗りに戻した strip 1 だけが変わる")
+        assertEquals(listOf(strip), TfvStationFix.fills(r.bytes))
+        assertEquals(1, r.filled.single().oldOpenFlag)
+    }
+
+    @Test fun `新測点線が無ければ止める`() {
+        assertFailsWith<IllegalArgumentException> { TfvStationFix.fix(current(withNew = false), listOf(move)) }
+    }
+
+    @Test fun `文字が無ければ止める`() {
+        assertFailsWith<IllegalArgumentException> { TfvStationFix.fix(current(), listOf(move.copy(label = "NO.99"))) }
+    }
+
+    @Test fun `何もしなければ入力のまま`() {
+        val c = current()
+        assertContentEquals(c, TfvStationFix.fix(c, emptyList(), null).bytes)
+    }
+
+    @Test fun `二度かけても塗りは増えない`() {
+        val once = TfvStationFix.fix(current(), emptyList(), original).bytes
+        val twice = TfvStationFix.fix(once, emptyList(), original)
+        assertTrue(twice.filled.isEmpty())
+        assertContentEquals(once, twice.bytes)
+    }
+}
