@@ -5,6 +5,7 @@ import com.jpaver.trianglelist.dxf.TfvContainer
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.Charset
+import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
@@ -189,6 +190,130 @@ object TfvStationFix {
         } }
         return Result(TfvContainer(c.header, sections).write(), moved, filled)
     }
+
+    data class Hatched(val boundaryVertices: Int, val added: Int, val angleDeg: Double, val spacing: Double, val firstId: Int)
+
+    /** 塗りでない折れ線の頂点列 */
+    fun outlines(bytes: ByteArray): List<List<Pair<Double, Double>>> {
+        val c = TfvContainer.read(bytes) ?: error("not a readable tfv")
+        val out = mutableListOf<List<Pair<Double, Double>>>()
+        c.sections.forEach { s -> s?.forEach { ch ->
+            if (ch.compressed) TfvContainer.innerChunks(ch.payload())?.forEach { x ->
+                if (x.tag == 3) polyOf(x.data)?.let { (tv, _, pts) -> if (tv and TfvCodes.FILL_FLAG == 0) out += pts }
+            }
+        } }
+        return out
+    }
+
+    /** 線分の記録 (x1,y1,x2,y2)。そうでなければ null */
+    fun lines(bytes: ByteArray): List<Seg> {
+        val c = TfvContainer.read(bytes) ?: error("not a readable tfv")
+        val out = mutableListOf<Seg>()
+        c.sections.forEach { s -> s?.forEach { ch ->
+            if (ch.compressed) TfvContainer.innerChunks(ch.payload())?.forEach { x -> if (x.tag == 3) segOf(x.data)?.let { out += it } }
+        } }
+        return out
+    }
+
+    /** 多角形 [poly] を、法線方向の位置 c (= -sin·x + cos·y) の直線で切った区間(偶奇規則) */
+    fun clip(poly: List<Pair<Double, Double>>, ux: Double, uy: Double, c: Double): List<Seg> {
+        val nx = -uy; val ny = ux
+        val ts = mutableListOf<Double>()
+        for (k in poly.indices) {
+            val (ax, ay) = poly[k]; val (bx, by) = poly[(k + 1) % poly.size]
+            val da = nx * ax + ny * ay - c; val db = nx * bx + ny * by - c
+            if ((da < 0) == (db < 0)) continue // 同じ側(端点ちょうどは片側に数えて二重を防ぐ)
+            val t = da / (da - db)
+            val px = ax + (bx - ax) * t; val py = ay + (by - ay) * t
+            ts += px * ux + py * uy
+        }
+        ts.sort()
+        val out = mutableListOf<Seg>()
+        for (i in 0 until ts.size - 1 step 2) {
+            if (ts[i + 1] - ts[i] < 1e-6) continue
+            out += Seg(ux * ts[i] + nx * c, uy * ts[i] + ny * c, ux * ts[i + 1] + nx * c, uy * ts[i + 1] + ny * c)
+        }
+        return out
+    }
+
+    /**
+     * 輪郭の折れ線 [boundary](今の図面に同じ頂点列で 1 本あること)の中に、既存のハッチ線 [like] と同じ見た目(本体の先頭 16 バイト
+     * = 種別・層・色・線種・線幅)・角度・間隔・位相の線分を足す。間隔は同じ見た目・同じ角度の線の法線方向の差の最頻値。
+     * 足す図形は [like] の図形の直後に [id 2][本体 3][終端 5] で入れ、id は図面の最大 id の続き。他の塊は変えない。
+     */
+    fun addHatch(current: ByteArray, boundaries: List<List<Pair<Double, Double>>>, like: Seg, tol: Double = 0.5, vertexTol: Double = 0.5): Pair<ByteArray, List<Hatched>> {
+        val c = TfvContainer.read(current) ?: error("not a readable tfv")
+        data class Loc(val si: Int, val ci: Int, val j: Int)
+        val inners = HashMap<Pair<Int, Int>, MutableList<TfvContainer.Chunk>>()
+        val all = mutableListOf<Pair<Loc, TfvContainer.Chunk>>()
+        var maxId = 0
+        c.sections.forEachIndexed { si, s -> s?.forEachIndexed { ci, ch ->
+            if (!ch.compressed) return@forEachIndexed
+            val inner = TfvContainer.innerChunks(ch.payload()) ?: return@forEachIndexed
+            inners[si to ci] = inner.toMutableList()
+            inner.forEachIndexed { j, x ->
+                if (x.tag == 3) all += Loc(si, ci, j) to x
+                if (x.tag == 2 && x.data.size >= 4) maxId = maxOf(maxId, i32(x.data, 0))
+            }
+        } }
+        val tpl = all.filter { segOf(it.second.data)?.same(like, tol) == true }
+        require(tpl.size == 1) { "手本のハッチ線が ${tpl.size} 本(1 本のはず)" }
+        val (tl, tx) = tpl[0]
+        val style = tx.data.copyOfRange(BODY, BODY + 16)
+        val ts = segOf(tx.data)!!
+        val len = hypot(ts.x2 - ts.x1, ts.y2 - ts.y1)
+        var ux = (ts.x2 - ts.x1) / len; var uy = (ts.y2 - ts.y1) / len
+        if (ux < 0 || (ux == 0.0 && uy < 0)) { ux = -ux; uy = -uy }
+        fun cOf(x: Double, y: Double) = -uy * x + ux * y
+        // 同じ見た目・同じ向きの線の法線方向の位置
+        val offs = all.mapNotNull { (_, x) ->
+            val s = segOf(x.data) ?: return@mapNotNull null
+            if (!x.data.copyOfRange(BODY, BODY + 16).contentEquals(style)) return@mapNotNull null
+            val l = hypot(s.x2 - s.x1, s.y2 - s.y1)
+            val cross = ((s.x2 - s.x1) * uy - (s.y2 - s.y1) * ux) / l
+            if (abs(cross) > 1e-4) null else cOf(s.x1, s.y1)
+        }.sorted()
+        val gaps = offs.zipWithNext { a, b -> Math.round((b - a) * 1000) / 1000.0 }.filter { it > 1e-3 }
+        require(gaps.isNotEmpty()) { "同じ見た目・向きのハッチ線が 2 本以上無いので間隔が決まらない" }
+        val spacing = gaps.groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key
+        val phase = cOf(ts.x1, ts.y1)
+
+        val idChunk = inners.getValue(tl.si to tl.ci)[tl.j - 1]
+        require(idChunk.tag == 2) { "手本の前が id の塊ではない" }
+        val tplList = inners.getValue(tl.si to tl.ci)
+        require(tplList.getOrNull(tl.j + 1)?.tag == 5) { "手本の後ろが終端の塊ではない" }
+        val outlinesNow = all.mapNotNull { polyOf(it.second.data)?.takeIf { p -> p.first and TfvCodes.FILL_FLAG == 0 }?.third }
+        val newChunks = mutableListOf<TfvContainer.Chunk>()
+        val report = mutableListOf<Hatched>()
+        var id = maxId
+        for (b in boundaries) {
+            val n = outlinesNow.count { samePts(it, b, vertexTol) }
+            require(n == 1) { "輪郭(頂点 ${b.size})が今の図面に $n 本(1 本のはず)" }
+            val cs = b.map { cOf(it.first, it.second) }
+            val k0 = Math.ceil((cs.min() - phase) / spacing).toLong(); val k1 = Math.floor((cs.max() - phase) / spacing).toLong()
+            val first = id + 1
+            var added = 0
+            for (k in k0..k1) for (s in clip(b, ux, uy, phase + k * spacing)) {
+                val d = tx.data.copyOf()
+                putF64(d, BODY + 16, s.x1); putF64(d, BODY + 24, s.y1); putF64(d, BODY + 32, s.x2); putF64(d, BODY + 40, s.y2)
+                val idd = idChunk.data.copyOf().also { putI32(it, 0, ++id) }
+                newChunks += TfvContainer.Chunk(2, idChunk.section, idd)
+                newChunks += TfvContainer.Chunk(3, tx.section, d)
+                newChunks += TfvContainer.Chunk(5, tplList[tl.j + 1].section, tplList[tl.j + 1].data.copyOf())
+                added++
+            }
+            report += Hatched(b.size, added, Math.toDegrees(Math.atan2(uy, ux)), spacing, first)
+        }
+        if (newChunks.isEmpty()) return current to report
+        tplList.addAll(tl.j + 2, newChunks)
+        val sections = c.sections.mapIndexed { si, s -> s?.mapIndexed { ci, ch ->
+            if (si == tl.si && ci == tl.ci) ch.withPayload(TfvContainer.joinChunks(tplList)) else ch
+        } }
+        return TfvContainer(c.header, sections).write() to report
+    }
+
+    /** "x1,y1;x2,y2;..." */
+    fun parsePts(s: String): List<Pair<Double, Double>> = s.split(';').map { p -> p.split(',').map { it.trim().toDouble() }.let { it[0] to it[1] } }
 
     /** 文字列の引数 "x1,y1,x2,y2" */
     fun parseSeg(s: String): Seg { val v = s.split(',').map { it.trim().toDouble() }; require(v.size == 4) { "x1,y1,x2,y2: $s" }; return Seg(v[0], v[1], v[2], v[3]) }

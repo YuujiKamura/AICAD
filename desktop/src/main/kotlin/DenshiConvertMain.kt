@@ -38,10 +38,13 @@ fun main(args: Array<String>) {
         // 測点の文字を旧測点線から新測点線へ動かして旧線を消し、元の図面で塗りだった折れ線に塗りの印を戻す(TfvStationFix)
         val rest = args.drop(1)
         val files = mutableListOf<String>(); val moves = mutableListOf<com.jpaver.trianglelist.agent.TfvStationFix.StationMove>(); var from: File? = null
+        val hatches = mutableListOf<List<Pair<Double, Double>>>(); var like: com.jpaver.trianglelist.agent.TfvStationFix.Seg? = null
         var i = 0
         while (i < rest.size) {
             when (rest[i]) {
                 "--fills-from" -> { from = File(rest[i + 1]); i += 2 }
+                "--hatch" -> { hatches += com.jpaver.trianglelist.agent.TfvStationFix.parsePts(rest[i + 1]); i += 2 }
+                "--hatch-like" -> { like = com.jpaver.trianglelist.agent.TfvStationFix.parseSeg(rest[i + 1]); i += 2 }
                 "--move" -> {
                     val p = rest[i + 1].split('|'); require(p.size == 3) { "--move \"文字|旧線|新線\"" }
                     moves += com.jpaver.trianglelist.agent.TfvStationFix.StationMove(p[0],
@@ -50,12 +53,18 @@ fun main(args: Array<String>) {
                 else -> { files += rest[i]; i++ }
             }
         }
-        if (files.size != 2) { System.err.println("usage: --tfv-station-fix <in.tfv> <out.tfv> [--fills-from <orig.tfv>] [--move \"label|old|new\"]..."); exitProcess(64) }
+        if (files.size != 2) { System.err.println("usage: --tfv-station-fix <in.tfv> <out.tfv> [--fills-from <orig.tfv>] [--move \"label|old|new\"]... [--hatch \"x,y;x,y;...\" --hatch-like x1,y1,x2,y2]"); exitProcess(64) }
         try {
             val out = File(files[1])
             require(out.absoluteFile != File(files[0]).absoluteFile) { "出力を入力と同じにしない(元を残す)" }
             val r = com.jpaver.trianglelist.agent.TfvStationFix.fix(File(files[0]).readBytes(), moves, from?.readBytes())
-            out.writeBytes(r.bytes)
+            var bytes = r.bytes
+            if (hatches.isNotEmpty()) {
+                val (hb, hr) = com.jpaver.trianglelist.agent.TfvStationFix.addHatch(bytes, hatches, like ?: error("--hatch には --hatch-like が要る"))
+                bytes = hb
+                hr.forEach { println("hatched boundary n=${it.boundaryVertices} added=${it.added} angle=%.4f spacing=%.3f first_id=${it.firstId}".format(it.angleDeg, it.spacing)) }
+            }
+            out.writeBytes(bytes)
             r.moved.forEach { println("moved \"${it.label}\" (%.3f, %.3f) -> (%.3f, %.3f), deleted old line id=${it.deletedId}".format(it.fromX, it.fromY, it.toX, it.toY)) }
             r.filled.forEach { println("filled n=${it.vertexCount} open ${it.oldOpenFlag}->0 bbox=(%.1f, %.1f)-(%.1f, %.1f)".format(it.minX, it.minY, it.maxX, it.maxY)) }
             println("ok moved=${r.moved.size} filled=${r.filled.size}")

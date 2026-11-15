@@ -12,6 +12,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
+import kotlin.math.abs
 
 /** 測点の文字を新測点線へ動かし旧線を消す・塗りの印を戻す(TfvStationFix)。他の図形は 1 バイトも動かないこと */
 class TfvStationFixTest {
@@ -109,5 +110,58 @@ class TfvStationFixTest {
         val twice = TfvStationFix.fix(once, emptyList(), original)
         assertTrue(twice.filled.isEmpty())
         assertContentEquals(once, twice.bytes)
+    }
+
+    // ---- ハッチ線の追加 ----
+    private val r2 = Math.sqrt(2.0)
+    /** 45° のハッチ線(法線位置 c = (y-x)/√2 = phase + 500k)を x∈[0,4000] あたりに 3 本 */
+    private fun hatchLine(k: Int, phase: Double = 199.43) = (phase + 500 * k).let { c -> Seg(0.0, c * r2, 3000.0, 3000.0 + c * r2) }
+    private val square = listOf(-5000.0 to 0.0, -2000.0 to 0.0, -2000.0 to 3000.0, -5000.0 to 3000.0)
+
+    private fun hatchTfv() = tfv(listOf(other, L(hatchLine(0)), L(hatchLine(1)), L(hatchLine(2)), P(square, fill = false, open = 1)))
+
+    @Test fun `ハッチ線は同じ角度・間隔・位相で輪郭の中だけに足され他は変わらない`() {
+        val before = hatchTfv()
+        val (out, rep) = TfvStationFix.addHatch(before, listOf(square), hatchLine(1))
+        val r = rep.single()
+        assertEquals(45.0, r.angleDeg, 1e-9)
+        assertEquals(500.0, r.spacing, 1e-9)
+        assertEquals(105, r.firstId)
+        val added = TfvStationFix.lines(out) - TfvStationFix.lines(before).toSet()
+        // 正方形の法線範囲 c∈[(0-(-2000))/√2 ... ] を phase+500k が通る本数
+        val cs = square.map { (x, y) -> (y - x) / r2 }
+        val expect = ((Math.ceil((cs.min() - 199.43) / 500)).toInt()..(Math.floor((cs.max() - 199.43) / 500)).toInt()).count()
+        assertEquals(expect, added.size); assertEquals(expect, r.added)
+        for (s in added) {
+            assertEquals(s.x2 - s.x1, s.y2 - s.y1, 1e-6) // 45°
+            val c = (s.y1 - s.x1) / r2
+            val k = (c - 199.43) / 500
+            assertEquals(Math.round(k).toDouble(), k, 1e-6, "位相")
+            for ((x, y) in listOf(s.x1 to s.y1, s.x2 to s.y2)) {
+                assertTrue(x in -5000.0 - 1e-6..-2000.0 + 1e-6 && y in -1e-6..3000.0 + 1e-6, "輪郭の中 $x,$y")
+                assertTrue(abs(x + 5000) < 1e-6 || abs(x + 2000) < 1e-6 || abs(y) < 1e-6 || abs(y - 3000) < 1e-6, "端は輪郭の上 $x,$y")
+            }
+        }
+        // 元の塊は全部そのまま並び、足した塊は手本の直後に [2][3][5] で入る
+        val bi = inner(before); val ai = inner(out)
+        assertEquals(bi.size + 3 * expect, ai.size)
+        val tplEnd = 2 + 3 * 2 + 2 // 先頭2塊 + other・1本目の 3 塊ずつ + 手本の [2][3] → 手本の [5] の位置
+        for (k in 0..tplEnd) assertContentEquals(bi[k].data, ai[k].data)
+        for (k in tplEnd + 1 until bi.size) assertContentEquals(bi[k].data, ai[k + 3 * expect].data)
+        assertEquals(listOf(2, 3, 5), ai.subList(tplEnd + 1, tplEnd + 4).map { it.tag })
+        // 見た目(本体の先頭 16 バイト)は手本と同じ
+        val styleOf = { c: TfvContainer.Chunk -> c.data.copyOfRange(10, 26) }
+        assertContentEquals(styleOf(bi[tplEnd - 1]), styleOf(ai[tplEnd + 2]))
+    }
+
+    @Test fun `凹んだ輪郭は区間ごとに分けて切る`() {
+        // コの字: 水平線 y=1 は x∈[0,1] と x∈[2,3] の 2 区間
+        val u = listOf(0.0 to 0.0, 3.0 to 0.0, 3.0 to 2.0, 2.0 to 2.0, 2.0 to 0.5, 1.0 to 0.5, 1.0 to 2.0, 0.0 to 2.0)
+        val segs = TfvStationFix.clip(u, 1.0, 0.0, 1.0)
+        assertEquals(listOf(Seg(0.0, 1.0, 1.0, 1.0), Seg(2.0, 1.0, 3.0, 1.0)), segs)
+    }
+
+    @Test fun `輪郭が見つからなければ止める`() {
+        assertFailsWith<IllegalArgumentException> { TfvStationFix.addHatch(hatchTfv(), listOf(square.map { (x, y) -> x + 10 to y }), hatchLine(1)) }
     }
 }
