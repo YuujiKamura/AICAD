@@ -13,6 +13,19 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
+    if (args.isNotEmpty() && args[0] == "--snapshot") {
+        try {
+            val (code, lines) = com.jpaver.trianglelist.agent.DrawingSnapshots.runCli(args.drop(1))
+            lines.forEach { println(it) }
+            exitProcess(code)
+        } catch (e: IllegalArgumentException) {
+            System.err.println(e.message)
+            exitProcess(64)
+        } catch (e: Exception) {
+            System.err.println("失敗: ${e.message}")
+            exitProcess(2)
+        }
+    }
     if (args.isNotEmpty() && args[0] == "--layout-report") {
         if (args.size !in 3..4) { System.err.println("usage: --layout-report <in.tfv|in.sfc> <output-dir> [reference.pdf]"); exitProcess(64) }
         try {

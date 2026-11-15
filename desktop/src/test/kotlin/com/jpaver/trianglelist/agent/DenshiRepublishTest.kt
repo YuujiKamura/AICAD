@@ -144,11 +144,11 @@ class DenshiRepublishTest {
 
     @Test
     fun `引数の読み方 コマンドラインと CP`() {
-        val o = DenshiRepublish.parseCli(listOf("a.tfv", "b/C0CS002Z.SFC", "--dns2", "D", "--doc", "61", "--backup", "K", "--fix-frame", "--dry-run", "--drive", "G:"))
-        assertEquals(listOf("a.tfv", "C0CS002Z.SFC", "D", "61", "K", "true", "true", "G:"),
-            listOf(o.tfv.path, o.target.name, o.dns2.path, o.docId.toString(), o.backup.path, o.fixFrame.toString(), o.dryRun.toString(), o.drive))
+        val o = DenshiRepublish.parseCli(listOf("a.tfv", "b/C0CS002Z.SFC", "--dns2", "D", "--doc", "61", "--backup", "K", "--fix-frame", "--dry-run", "--drive", "G:", "--snapshots", "S", "--accept-loss", "合意済み"))
+        assertEquals(listOf("a.tfv", "C0CS002Z.SFC", "D", "61", "K", "true", "true", "G:", "S", "合意済み"),
+            listOf(o.tfv.path, o.target.name, o.dns2.path, o.docId.toString(), o.backup.path, o.fixFrame.toString(), o.dryRun.toString(), o.drive, o.snapshots?.path, o.acceptLoss))
         val d = DenshiRepublish.parseCli(listOf("--doc", "62", "x.tfv", "y.sfc", "--dns2", "D", "--backup", "K"))
-        assertEquals(listOf(false, false, 62), listOf(d.fixFrame, d.dryRun, d.docId))
+        assertEquals(listOf(false, false, 62, null, null), listOf(d.fixFrame, d.dryRun, d.docId, d.snapshots, d.acceptLoss))
         for (bad in listOf(listOf("a.tfv", "--dns2", "D", "--doc", "1", "--backup", "K"), listOf("a", "b", "--doc", "x", "--dns2", "D", "--backup", "K"),
                 listOf("a", "b", "--dns2", "D", "--backup", "K"), listOf("a", "b", "--dns2", "D", "--doc", "1", "--backup", "K", "--force"), listOf("a", "b", "--dns2")))
             assertFailsWith<IllegalArgumentException>(bad.toString()) { DenshiRepublish.parseCli(bad) }
@@ -160,6 +160,73 @@ class DenshiRepublishTest {
         assertEquals(listOf(false, true), listOf(q.fixFrame, q.dryRun))
         assertFailsWith<IllegalArgumentException> { DenshiRepublish.parseCp("a.tfv => b.sfc => D => x => K") }
         assertFailsWith<IllegalArgumentException> { DenshiRepublish.parseCp("a.tfv => b.sfc => D") }
+    }
+
+    @Test
+    fun `snapshots 劣化があれば変換前に止め accept-loss で通し 差し替え後に控えを保存する`() {
+        val e = env()
+        try {
+            val snaps = File(e.root, "snapshots")
+            val rect = listOf(10.0 to 10.0, 20.0 to 10.0, 20.0 to 20.0, 10.0 to 20.0)
+            val goodTfv = DrawingSnapshotsTest.makeTfv(
+                DrawingSnapshotsTest.Spec(polylines = listOf(13 to TfvTextRestyle.Polyline(rect, 0))),
+            )
+            val badTfv = DrawingSnapshotsTest.makeTfv(
+                DrawingSnapshotsTest.Spec(polylines = listOf(13 to TfvTextRestyle.Polyline(rect, 1))),
+            )
+
+            // 1. 初回(控えなし)で本番差し替え → 完了後に "republish C0PL001Z.SFC" ラベルで控えが保存される
+            e.tfv.writeBytes(goodTfv)
+            val c1 = Calls()
+            val r1 = DenshiRepublish.run(opts(e).copy(snapshots = snaps), tools(c1))
+            assertEquals("完了", r1.stage, r1.lines.joinToString("\n"))
+            assertTrue(r1.ok)
+            val saved1 = DrawingSnapshots.list(snaps)
+            assertEquals(1, saved1.size)
+            assertEquals("republish C0PL001Z.SFC", saved1.single().label)
+
+            // 2. 劣化した tfv (閉ポリライン 1->0) を --snapshots 付きで渡すと、変換前に「劣化検査」で止まり何も書かない
+            e.tfv.writeBytes(badTfv)
+            val dnsBefore = snapshot(e.dns2)
+            val targetBefore = e.target.readBytes()
+            val c2 = Calls()
+            val r2 = DenshiRepublish.run(opts(e).copy(snapshots = snaps), tools(c2))
+            assertEquals("劣化検査", r2.stage, r2.lines.joinToString("\n"))
+            assertFalse(r2.ok)
+            assertEquals(0, c2.convert, "変換すら走らない")
+            assertEquals(dnsBefore, snapshot(e.dns2))
+            assertContentEquals(targetBefore, e.target.readBytes())
+            assertEquals(1, DrawingSnapshots.list(snaps).size, "止まった時は控えを増やさない")
+
+            // 3. --snapshots 無しなら従来通りそのまま通る
+            val c3 = Calls()
+            val r3 = DenshiRepublish.run(opts(e, dry = true), tools(c3))
+            assertEquals("dry-run", r3.stage)
+            assertTrue(r3.ok)
+            assertEquals(1, c3.convert)
+
+            // 4. --accept-loss "<理由>" があれば結果行に理由を出して通し、本番差し替え後に新しい控えも保存する
+            val c4 = Calls()
+            val tLater = now.plusMinutes(5)
+            val r4 = DenshiRepublish.run(
+                opts(e).copy(snapshots = snaps, acceptLoss = "意図した開ポリライン化"),
+                tools(c4).let {
+                    DenshiRepublish.Tools(
+                        convert = it.convert, check = it.check, fidelity = it.fidelity, png = it.png,
+                        thumbnail = it.thumbnail, dexpertRunning = it.dexpertRunning, replace = it.replace,
+                        now = { tLater },
+                    )
+                },
+            )
+            assertEquals("完了", r4.stage, r4.lines.joinToString("\n"))
+            assertTrue(r4.ok)
+            assertTrue(r4.lines.any { it.contains("劣化承認: 意図した開ポリライン化") }, r4.lines.joinToString("\n"))
+            val saved4 = DrawingSnapshots.list(snaps)
+            assertEquals(2, saved4.size)
+            assertEquals("republish C0PL001Z.SFC", saved4.last().label)
+        } finally {
+            e.root.deleteRecursively()
+        }
     }
 
     @Test

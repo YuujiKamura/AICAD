@@ -67,6 +67,8 @@ object DenshiRepublish {
         val fixFrame: Boolean = false, val dryRun: Boolean = false,
         /** Files.SourceFileName に書くパス。null なら [drive] か、登録済みの記録のドライブ名を引き継ぐ */
         val sourcePath: String? = null, val drive: String? = null,
+        /** 指定時は変換前に最新の控えと劣化検査を行い、差し替え成功後に控えを保存する */
+        val snapshots: File? = null, val acceptLoss: String? = null,
     )
 
     /** [stage] = 止まった所(または "完了" / "dry-run")。ok=false なら本登録・DB は書いていない(書いた後の失敗は本登録を元に戻す) */
@@ -112,6 +114,23 @@ object DenshiRepublish {
         val target = try { Dns2Register.drawingTarget(o.dns2, o.docId) } catch (e: Exception) { return stop("登録の照合", e.message ?: e.toString()) }
         if (!target.fileName.equals(o.target.name, true)) return stop("登録の照合", "書類 ${o.docId} のファイルは ${target.fileName}、本登録は ${o.target.name}(取り違え)")
         lines += "登録: 書類 ${o.docId} ${target.fileName}(${target.infoName}) 縮小画像 ${target.thumbId ?: "なし"}"
+
+        if (o.snapshots != null) {
+            val prev = DrawingSnapshots.newestCopyFile(o.snapshots, o.tfv)
+            if (prev != null) {
+                val (entry, copyFile) = prev
+                val loss = DrawingSnapshots.checkLoss(copyFile.readBytes(), o.tfv.readBytes())
+                lines += loss.lines()
+                if (loss.hasLoss) {
+                    if (o.acceptLoss.isNullOrBlank()) {
+                        return stop("劣化検査", "${entry.copyName} と比べて劣化: ${loss.summary()}")
+                    }
+                    lines += "劣化承認: ${o.acceptLoss} (${entry.copyName}: ${loss.summary()})"
+                }
+            } else {
+                lines += "劣化検査: 初回(控えなし)"
+            }
+        }
 
         val work = File(o.backup, "republish_" + now.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")) + "_" + target.fileName.substringBeforeLast('.'))
             .let { w -> var d = w; var n = 1; while (d.exists()) d = File(w.path + "_" + n++); d }
@@ -172,15 +191,20 @@ object DenshiRepublish {
         val m = listOf(newSfc, o.target, docs).map(::md5)
         if (m.distinct().size != 1) return Result(false, "md5", lines + "md5 不一致: 新=${m[0]} 本登録=${m[1]} DOCS=${m[2]}(DNS2 は $bk から戻せる)")
         lines += "md5: 一致 ${m[0]}(新 SFC・本登録・DOCS)"
+        if (o.snapshots != null) {
+            val saved = DrawingSnapshots.save(o.snapshots, listOf(o.tfv), label = "republish ${o.target.name}", now = now)
+            val item = saved.items.single()
+            lines += "控え: ${if (item.saved) "保存" else "変更なし"} ${item.entry.copyName} (republish ${o.target.name})"
+        }
         return Result(true, "完了", lines)
     }
 
-    const val CLI_USAGE = "usage: --denshi-republish <in.tfv> <本登録の SFC> --dns2 <DSSnnn/DNS2> --doc <DocID> --backup <dir> [--fix-frame] [--dry-run] [--source <記録する取り込み元>] [--drive G:]"
+    const val CLI_USAGE = "usage: --denshi-republish <in.tfv> <本登録の SFC> --dns2 <DSSnnn/DNS2> --doc <DocID> --backup <dir> [--fix-frame] [--dry-run] [--source <記録する取り込み元>] [--drive G:] [--snapshots <dir>] [--accept-loss <理由>]"
     const val CP_USAGE = "usage: denshi_republish <in.tfv> => <本登録の SFC> => <DSSnnn/DNS2> => <DocID> => <backup> [fixframe] [dryrun]"
 
     /** コマンドライン(先頭の --denshi-republish は除いた残り)を読む */
     fun parseCli(args: List<String>): Options {
-        val valued = setOf("--dns2", "--doc", "--backup", "--source", "--drive")
+        val valued = setOf("--dns2", "--doc", "--backup", "--source", "--drive", "--snapshots", "--accept-loss")
         val flags = setOf("--fix-frame", "--dry-run")
         val opt = mutableMapOf<String, String>(); val pos = mutableListOf<String>()
         var i = 0
@@ -197,7 +221,8 @@ object DenshiRepublish {
         require(pos.size == 2) { "入力 tfv と本登録の SFC の 2 つが要る" }
         val doc = opt["--doc"]?.toIntOrNull() ?: throw IllegalArgumentException("--doc <DocID> が要る")
         return Options(File(pos[0]), File(pos[1]), File(opt["--dns2"] ?: throw IllegalArgumentException("--dns2 が要る")), doc,
-            File(opt["--backup"] ?: throw IllegalArgumentException("--backup が要る")), "--fix-frame" in opt, "--dry-run" in opt, opt["--source"], opt["--drive"])
+            File(opt["--backup"] ?: throw IllegalArgumentException("--backup が要る")), "--fix-frame" in opt, "--dry-run" in opt, opt["--source"], opt["--drive"],
+            opt["--snapshots"]?.let(::File), opt["--accept-loss"])
     }
 
     /** CP の 1 行(先頭の `denshi_republish ` は除いた残り)を読む。パスに空白があってもよいように ` => ` で区切る */
