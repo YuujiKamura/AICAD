@@ -175,4 +175,42 @@ class TfvStationFixTest {
         for (k in kept.indices) assertContentEquals(kept[k].data, ai[k].data)
         assertFailsWith<IllegalArgumentException> { TfvStationFix.deleteOutline(out, square) }
     }
+
+    // ---- 既存のハッチ線を帯の外形まで延ばす(記録を足さない) ----
+    /** 主の区域 x∈[0,3000] の 45° 線(区域の左辺 x=0 で止まる)、帯 x∈[-1000,0] */
+    private val band = listOf(-1000.0 to -1000.0, 0.0 to -1000.0, 0.0 to 4000.0, -1000.0 to 4000.0)
+    private fun mainLine(k: Int, phase: Double = 199.43): Seg { val c = phase + 500 * k; val y0 = c * r2; return Seg(0.0, y0, 3000.0, 3000.0 + y0) }
+    private fun extendTfv(extra: List<E> = emptyList()) = tfv(listOf<E>(L(Seg(1.0, 2.0, 3.0, 10.0))) + (0..4).map { L(mainLine(it)) } + listOf(P(band, false, 1)) + extra)
+
+    @Test fun `既存線の端点だけを同じ直線上で帯の外形まで延ばし記録は増えない`() {
+        val before = extendTfv()
+        val r = TfvStationFix.extendHatch(before, listOf(band), mainLine(1))
+        val ex = r.extended.single()
+        assertEquals(5, ex.size)
+        val bi = inner(before); val ai = inner(r.bytes)
+        assertEquals(bi.size, ai.size, "記録の数は変わらない")
+        var changed = 0
+        for (k in bi.indices) if (!bi[k].data.contentEquals(ai[k].data)) {
+            changed++
+            assertContentEquals(bi[k].data.copyOfRange(0, 26), ai[k].data.copyOfRange(0, 26), "見た目は変えない")
+        }
+        assertEquals(5, changed)
+        for (e in ex) {
+            assertEquals(0.0, e.fromX, 1e-6)
+            assertEquals(-1000.0, e.toX, 1e-6) // 帯の外側の辺まで
+            assertEquals(e.fromX - e.toX, e.fromY - e.toY, 1e-6) // 同じ直線(45°)
+        }
+        // 帯の下の角: 位相の上にあるが延ばす線が無い区間は gaps として返し、足さない
+        val cs = band.map { (x, y) -> (y - x) / r2 }
+        val ks = (Math.ceil((cs.min() - 199.43) / 500).toInt()..Math.floor((cs.max() - 199.43) / 500).toInt()).toList()
+        assertEquals(ks.size - 5, r.gaps.single().size)
+        // もう一度かけても延びない(端点は外形の上)
+        val ext1 = mainLine(1).let { Seg(-1000.0, it.y1 - 1000.0, it.x2, it.y2) } // 延ばした後の手本
+        assertEquals(0, TfvStationFix.extendHatch(r.bytes, listOf(band), ext1).extended.single().size)
+    }
+
+    @Test fun `延ばした先に同じ直線上の線があれば止める`() {
+        val blocker = L(Seg(-800.0, mainLine(2).y1 - 800.0, -600.0, mainLine(2).y1 - 600.0))
+        assertFailsWith<IllegalArgumentException> { TfvStationFix.extendHatch(extendTfv(listOf(blocker)), listOf(band), mainLine(1)) }
+    }
 }
