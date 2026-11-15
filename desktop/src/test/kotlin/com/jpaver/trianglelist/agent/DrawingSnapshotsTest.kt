@@ -338,7 +338,7 @@ class DrawingSnapshotsTest {
 
         // 2. 修復ペア(第1号・第5号): 閉ポリライン 0->105 / 1->110 は gain なので hasLoss = false
         val rep1Old = find("テスト用/完成図面_第1号_平面図_閉じ情報修正前.tfv")
-        val rep1New = find("完成図面_第1号_平面図.tfv")
+        val rep1New = find("テスト用/完成図面_第1号_平面図_旗揚げ修正前.tfv")
         if (rep1Old != null && rep1New != null) {
             val r = DrawingSnapshots.checkLoss(rep1Old.readBytes(), rep1New.readBytes())
             assertFalse(r.hasLoss, r.lines().joinToString("\n"))
@@ -346,7 +346,7 @@ class DrawingSnapshotsTest {
         }
 
         val rep5Old = find("テスト用/完成図面_第5号_区画線平面図_閉じ情報修正前.tfv")
-        val rep5New = find("完成図面_第5号_区画線平面図.tfv")
+        val rep5New = find("テスト用/完成図面_第5号_区画線平面図_旗揚げ修正前.tfv")
         if (rep5Old != null && rep5New != null) {
             val r = DrawingSnapshots.checkLoss(rep5Old.readBytes(), rep5New.readBytes())
             assertFalse(r.hasLoss, r.lines().joinToString("\n"))
