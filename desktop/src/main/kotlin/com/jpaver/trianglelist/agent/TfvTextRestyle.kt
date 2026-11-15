@@ -35,8 +35,14 @@ object TfvTextRestyle {
 
     data class Polyline(val vertices: List<Pair<Double, Double>>, val openFlag: Int)
 
-    /** 1 ポリラインぶんの結果。matched=元の図面に同じ頂点列のポリラインがあったか */
-    data class PolylineRow(val vertexCount: Int, val oldOpenFlag: Int, val newOpenFlag: Int, val matched: Boolean) {
+    /** 1 ポリラインぶんの結果。matched=元の図面に同じ頂点列のポリラインがあったか、byShift=平行移動で一致したか */
+    data class PolylineRow(
+        val vertexCount: Int,
+        val oldOpenFlag: Int,
+        val newOpenFlag: Int,
+        val matched: Boolean,
+        val byShift: Boolean = false,
+    ) {
         val changed get() = oldOpenFlag != newOpenFlag
     }
 
@@ -55,10 +61,12 @@ object TfvTextRestyle {
         val redirected get() = rows.count { it.direction != null }
         val changed get() = rows.count { it.changed }
         val polylinesMatched get() = polylineRows.count { it.matched }
+        val matchedByShift get() = polylineRows.count { it.byShift }
+        val polylinesMatchedByShift get() = matchedByShift
         val polylinesChanged get() = polylineRows.count { it.changed }
         val polylinesUnmatched get() = polylineRows.count { !it.matched }
         fun oneLine() = "texts=${rows.size} matched=$matched ratio=$byRatio kept=$kept redirected=$redirected changed=$changed" +
-            " polylines=${polylineRows.size} poly_matched=$polylinesMatched poly_changed=$polylinesChanged poly_unmatched=$polylinesUnmatched"
+            " polylines=${polylineRows.size} poly_matched=$polylinesMatched poly_shift=$matchedByShift poly_changed=$polylinesChanged poly_unmatched=$polylinesUnmatched"
     }
 
     private fun i32(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int
@@ -136,19 +144,21 @@ object TfvTextRestyle {
         return out
     }
 
-    private fun maxVertexDist(a: List<Pair<Double, Double>>, b: List<Pair<Double, Double>>): Double {
+    private fun maxVertexDist(a: List<Pair<Double, Double>>, b: List<Pair<Double, Double>>, dx: Double = 0.0, dy: Double = 0.0): Double {
         if (a.size != b.size) return Double.POSITIVE_INFINITY
         var m = 0.0
         for (k in a.indices) {
-            val d = hypot(a[k].first - b[k].first, a[k].second - b[k].second)
+            val d = hypot(a[k].first - (b[k].first + dx), a[k].second - (b[k].second + dy))
             if (d > m) m = d
         }
         return m
     }
 
     /**
-     * [current] の各ポリラインを [original] と幾何(頂点数が同じで、全頂点の距離が [tolerance] 以下)で 1 対 1 に突き合わせ、
-     * 対応が付いたものだけ元の開閉フラグ(+34、0=閉・1=開)を写す。対応が無いポリラインは変えない。
+     * [current] の各ポリラインを [original] と幾何で 1 対 1 に突き合わせ、対応が付いたものだけ元の開閉フラグ(+34、0=閉・1=開)を写す。
+     * 1. 完全一致: 頂点数が同じで、全頂点の距離が [tolerance] 以下。
+     * 2. 平行移動一致: 1 で残った未一致ポリライン同士で、頂点数が同じかつ全頂点が同じ平行移動 (dx, dy) で [tolerance] 以内に重なり、
+     *    その同じ (dx, dy) を共有する未一致ポリラインが 2 本以上ある時だけ採用する(方位記号の一括移動など。単独の偶然一致は採らない)。
      */
     fun planPolylines(
         current: List<Polyline>,
@@ -157,6 +167,9 @@ object TfvTextRestyle {
     ): List<PolylineRow> {
         val pool = original.withIndex().groupBy { it.value.vertices.size }
         val assigned = arrayOfNulls<Polyline>(current.size)
+        val byShift = BooleanArray(current.size)
+        val usedC = HashSet<Int>()
+        val usedO = HashSet<Int>()
         for ((n, idx) in current.withIndex().groupBy { it.value.vertices.size }) {
             val cands = pool[n] ?: continue
             val pairs = mutableListOf<Triple<Int, IndexedValue<Polyline>, Double>>()
@@ -165,16 +178,48 @@ object TfvTextRestyle {
                 if (d <= tolerance) pairs += Triple(c.index, o, d)
             }
             pairs.sortBy { it.third }
-            val usedC = HashSet<Int>(); val usedO = HashSet<Int>()
             for ((ci, o, _) in pairs) {
                 if (ci in usedC || o.index in usedO) continue
                 usedC += ci; usedO += o.index; assigned[ci] = o.value
             }
         }
+        // 残った未一致ポリライン同士で平行移動 (dx, dy) の候補を集める
+        data class ShiftCand(val ci: Int, val o: IndexedValue<Polyline>, val dx: Double, val dy: Double, val err: Double)
+        val shiftCands = mutableListOf<ShiftCand>()
+        for (c in current.withIndex()) {
+            if (c.index in usedC || c.value.vertices.isEmpty()) continue
+            val cands = pool[c.value.vertices.size] ?: continue
+            for (o in cands) {
+                if (o.index in usedO) continue
+                val dx = c.value.vertices.indices.sumOf { k -> c.value.vertices[k].first - o.value.vertices[k].first } / c.value.vertices.size
+                val dy = c.value.vertices.indices.sumOf { k -> c.value.vertices[k].second - o.value.vertices[k].second } / c.value.vertices.size
+                val err = maxVertexDist(c.value.vertices, o.value.vertices, dx, dy)
+                if (err <= tolerance) shiftCands += ShiftCand(c.index, o, dx, dy, err)
+            }
+        }
+        // 同じ平行移動 (dx, dy) を [tolerance] 以内で共有するグループに分け、2 本以上対応付くものだけ採用する
+        val remaining = shiftCands.sortedBy { it.err }.toMutableList()
+        while (remaining.isNotEmpty()) {
+            val seed = remaining.first()
+            val group = remaining.filter { hypot(it.dx - seed.dx, it.dy - seed.dy) <= tolerance }
+            remaining.removeAll(group.toSet())
+            val groupC = HashSet<Int>(); val groupO = HashSet<Int>()
+            val chosen = mutableListOf<ShiftCand>()
+            for (sc in group) {
+                if (sc.ci in usedC || sc.o.index in usedO || sc.ci in groupC || sc.o.index in groupO) continue
+                groupC += sc.ci; groupO += sc.o.index; chosen += sc
+            }
+            if (chosen.size >= 2) {
+                for (sc in chosen) {
+                    usedC += sc.ci; usedO += sc.o.index
+                    assigned[sc.ci] = sc.o.value; byShift[sc.ci] = true
+                }
+            }
+        }
         return current.mapIndexed { i, c ->
             val o = assigned[i]
-            if (o != null) PolylineRow(c.vertices.size, c.openFlag, o.openFlag, matched = true)
-            else PolylineRow(c.vertices.size, c.openFlag, c.openFlag, matched = false)
+            if (o != null) PolylineRow(c.vertices.size, c.openFlag, o.openFlag, matched = true, byShift = byShift[i])
+            else PolylineRow(c.vertices.size, c.openFlag, c.openFlag, matched = false, byShift = false)
         }
     }
 

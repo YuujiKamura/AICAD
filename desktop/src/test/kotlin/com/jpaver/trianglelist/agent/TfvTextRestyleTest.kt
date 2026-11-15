@@ -183,16 +183,45 @@ class TfvTextRestyleTest {
         assertTrue(again.bytes.contentEquals(res.bytes))
     }
 
+    /** 平行移動したポリライン群: 同じ (dx, dy) を 2 本以上で共有するグループだけ matchedByShift として復元し、単独の移動は偶然一致を防ぐため採用しない */
+    @Test
+    fun `平行移動したポリラインは同じ移動量を2本以上共有する時だけ復元する`() {
+        val tol = TfvTextRestyle.POLYLINE_VERTEX_TOLERANCE
+        val tri1 = listOf(100.0 to 100.0, 200.0 to 100.0, 150.0 to 180.0)
+        val rect1 = listOf(300.0 to 100.0, 400.0 to 100.0, 400.0 to 200.0, 300.0 to 200.0)
+        val loneRect = listOf(1000.0 to 1000.0, 1200.0 to 1000.0, 1200.0 to 1100.0, 1000.0 to 1100.0)
+        val exactRect = listOf(0.0 to 0.0, 50.0 to 0.0, 50.0 to 50.0, 0.0 to 50.0)
+
+        val origPolys = listOf(
+            Polyline(exactRect, 0),
+            Polyline(tri1, 0),
+            Polyline(rect1, 0),
+            Polyline(loneRect, 0),
+        )
+        // tri1 と rect1 は同じ (dx=0, dy=-2000) で移動(2本共有 → 採用)。loneRect は単独で (dx=500, dy=-300) 移動(1本のみ → 不採用)
+        val curPolys = listOf(
+            Polyline(exactRect, 1),
+            Polyline(tri1.map { (x, y) -> (x + tol * 0.3) to (y - 2000.0 - tol * 0.3) }, 1),
+            Polyline(rect1.map { (x, y) -> x to (y - 2000.0) }, 1),
+            Polyline(loneRect.map { (x, y) -> (x + 500.0) to (y - 300.0) }, 1),
+        )
+        val plan = TfvTextRestyle.planPolylines(curPolys, origPolys)
+        assertEquals(listOf(true, true, true, false), plan.map { it.matched })
+        assertEquals(listOf(false, true, true, false), plan.map { it.byShift })
+        assertEquals(listOf(0, 0, 0, 1), plan.map { it.newOpenFlag })
+        assertEquals(2, plan.count { it.byShift })
+    }
+
     private val dir = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中/テスト用")
 
     /** 実ファイル(劣化した版を テスト用/ に残したもの)。件数を固定し、文字とポリラインの該当欄以外が 1 バイトも変わらないこと・2 回掛けても同じことを確かめる */
     @Test
     fun `実ファイル 3 枚で 文字の様式だけが変わり 冪等`() {
-        // 劣化した版(差し替え前の正本の控え) → 元の図面 → 期待(文字: 対応, 比, 向きを戻した数, そのまま / ポリライン: 対応, 変更, 未対応)
+        // 劣化した版(差し替え前の正本の控え) → 元の図面 → 期待(文字: 対応, 比, 向きを戻した数, そのまま / ポリライン: 対応, 平行移動対応, 変更, 未対応)
         val cases: List<Triple<String, String, List<Int>>> = listOf(
-            Triple("完成図面_第1号_平面図_字幅修正前.tfv", "試作_実施_第1号_平面図.tfv", listOf(219, 5, 3, 4, 329, 105, 3)),
-            Triple("完成図面_第4号_舗装展開図_字幅修正前.tfv", "実施_第4号_舗装展開図_backup_20261104_1049.tfv", listOf(379, 0, 0, 2, 0, 0, 4)),
-            Triple("完成図面_第5号_区画線平面図_字幅修正前.tfv", "実施_第5号_区画線平面図_方位記号移動前.tfv", listOf(203, 2, 0, 3, 327, 96, 14)),
+            Triple("完成図面_第1号_平面図_字幅修正前.tfv", "試作_実施_第1号_平面図.tfv", listOf(219, 5, 3, 4, 329, 0, 105, 3)),
+            Triple("完成図面_第4号_舗装展開図_字幅修正前.tfv", "実施_第4号_舗装展開図_backup_20261104_1049.tfv", listOf(379, 0, 0, 2, 0, 0, 0, 4)),
+            Triple("完成図面_第5号_区画線平面図_字幅修正前.tfv", "実施_第5号_区画線平面図_方位記号移動前.tfv", listOf(203, 2, 0, 3, 340, 13, 109, 1)),
         )
         for ((degraded, original, expected) in cases) {
             val a = File(dir, degraded); val o = File(dir, original)
@@ -200,7 +229,7 @@ class TfvTextRestyleTest {
             val before = a.readBytes()
             val r = TfvTextRestyle.restyle(before, o.readBytes())
             assertEquals(expected.take(4), listOf(r.matched, r.byRatio, r.redirected, r.kept), "$degraded 対応・比・向き・そのまま")
-            assertEquals(expected.drop(4), listOf(r.polylinesMatched, r.polylinesChanged, r.polylinesUnmatched), "$degraded ポリライン 対応・変更・未対応")
+            assertEquals(expected.drop(4), listOf(r.polylinesMatched, r.matchedByShift, r.polylinesChanged, r.polylinesUnmatched), "$degraded ポリライン 対応・平行移動・変更・未対応")
             // 劣化の後で足した文字(「完成図面」)は 1 バイトも変えない
             r.rows.filter { it.text == "完成図面" }.also { assertTrue(it.isNotEmpty(), degraded) }.forEach { assertTrue(!it.changed, "$degraded 完成図面を変えた") }
 
