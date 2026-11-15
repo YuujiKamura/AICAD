@@ -1,7 +1,5 @@
-"""CADWe'll printto DDE -> Microsoft Print to PDF. usage: printto.py <tfv> <out.pdf> [<tfv> <out.pdf> ...]"""
+"""CADWe'll printto DDE -> Microsoft Print to PDF. usage: printto.py <tfv> <out.pdf>"""
 import sys, os, time, subprocess, win32gui, win32con, win32ui, dde
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from cadwell_args import parse_pairs, check_pairs, USAGE_PRINTTO
 
 EXE = os.path.expandvars(r'%ProgramFiles(x86)%\Daitec\Civil\Civil.exe')
 PRN = 'Microsoft Print to PDF'
@@ -82,11 +80,12 @@ def conv():
     c.ConnectTo('Civil', 'System')
     return srv, c
 
-class PairFailed(Exception):
-    pass
-
-def connect():
+def main(tfv, out):
     import psutil
+    if not os.path.isfile(tfv): raise SystemExit(f'input tfv not found: {tfv}')
+    if os.path.exists(out): raise SystemExit(f'refusing to overwrite output: {out}')
+    if not os.path.isdir(os.path.dirname(os.path.abspath(out))):
+        raise SystemExit(f'output directory not found: {os.path.dirname(os.path.abspath(out))}')
     fresh = not any(p.info['name'] == 'Civil.exe' for p in psutil.process_iter(['name']))
     if fresh:
         subprocess.Popen([EXE, '/dde'])
@@ -109,11 +108,8 @@ def connect():
         time.sleep(1)
     if c is None: raise SystemExit('DDE connect failed')
     print('dde connected', flush=True)
-    return srv, c
-
-def print_one(c, tfv, out):
     c.Exec(f'[printto("{tfv}","{PRN}","winspool","PORTPROMPT:")]')
-    print('printto sent', tfv, flush=True)
+    print('printto sent')
     for _ in range(60):
         time.sleep(1)
         for h in wins():
@@ -124,40 +120,19 @@ def print_one(c, tfv, out):
                 win32gui.SendMessage(ed[0], win32con.WM_SETTEXT, 0, out)
                 btn = [x for x in children(h) if win32gui.GetClassName(x) == 'Button' and win32gui.GetWindowText(x).startswith(('保存', '&Save', 'Save'))]
                 if not btn:
-                    raise PairFailed(f'save dialog has no recognized Save button: {title!r}')
+                    raise SystemExit(f'save dialog has no recognized Save button: {title!r}')
                 win32gui.SendMessage(btn[0], win32con.BM_CLICK, 0, 0)
-                print('saved via dialog:', title, flush=True)
+                print('saved via dialog:', title)
                 for _ in range(60):
                     time.sleep(1)
                     if os.path.exists(out) and os.path.getsize(out) > 0:
-                        time.sleep(2); return os.path.getsize(out)
-                raise PairFailed('pdf not written')
-    raise PairFailed('save dialog not found; windows: ' + str([win32gui.GetWindowText(h) for h in wins()][:20]))
-
-def main(pairs):
-    errors = check_pairs(pairs)
-    if errors: raise SystemExit('\n'.join(errors))
-    results = []
-    try:
-        srv, c = connect()
-        for tfv, out in pairs:
-            try:
-                size = print_one(c, tfv, out)
-                results.append(f'done {out} {size}')
-            except Exception as e:
-                results.append(f'failed {out} {e}')
-                print(results[-1], flush=True)
-    finally:
-        close_civil()  # 途中で失敗してもライセンスは必ず返す
-    for r in results: print(r, flush=True)
-    if len(results) < len(pairs) or any(r.startswith('failed') for r in results):
-        raise SystemExit(1)
+                        time.sleep(2); print('done', os.path.getsize(out), flush=True); close_civil(); return
+                raise SystemExit('pdf not written')
+    raise SystemExit('save dialog not found; windows: ' + str([win32gui.GetWindowText(h) for h in wins()][:20]))
 
 if len(sys.argv) == 2 and sys.argv[1] == '--close':
     close_civil()
+elif len(sys.argv) == 3:
+    main(sys.argv[1], sys.argv[2])
 else:
-    try:
-        _pairs = parse_pairs(sys.argv[1:])
-    except ValueError as e:
-        raise SystemExit(f'{e}\n{USAGE_PRINTTO}')
-    main(_pairs)
+    raise SystemExit('usage: cadwell_printto.py <input.tfv> <new-output.pdf> | --close')
