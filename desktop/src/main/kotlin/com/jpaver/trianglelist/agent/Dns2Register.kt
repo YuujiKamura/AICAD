@@ -123,7 +123,11 @@ object Dns2Register {
             "RevisonHistory" to rev, "Scale" to scale, "DrawNumber" to num.toInt().toString(), "DrawID" to drawId, "UpdateDate" to nowTs))
         for (sub in SUB_TABLES) {
             val src = tbl(likeInfoName + sub); val dst = tbl(infoName + sub)
-            src.rows(includeDeleted = like.deleted).filter { it.values["InfoID"] == likeInfoId }.forEach { dst.insert(it.values + mapOf("InfoID" to infoId)) }
+            // 基準点・平面直角座標は値の無い行を写さない(空の行が 1 つでもあるとデキスパートの情報チェックが
+            // 「基準点情報…を入力しなければなりません」で止める。2026-11-16 DSS017 の完成図 3 枚で実際に出た)
+            src.rows(includeDeleted = like.deleted).filter { it.values["InfoID"] == likeInfoId }
+                .filter { sub !in Dns2InfoCheck.POINT_TABLES || !Dns2InfoCheck.isEmptyRow(it.values) }
+                .forEach { dst.insert(it.values + mapOf("InfoID" to infoId)) }
         }
         val fld = fldId ?: like.values["FldID"] as Int
         val sort = (tbl("Docs").rows().filter { it.values["FldID"] == fld }.maxOfOrNull { it.values["SortOrder"] as Int? ?: 0 } ?: 0) + 1

@@ -550,8 +550,12 @@ fun main(args: Array<String>) {
         out.writeText(com.jpaver.trianglelist.agent.Dns2Review.html(es, "電子納品 登録台帳 " + dns2.absoluteFile.parentFile.name))
         es.groupingBy { it.state.label }.eachCount().forEach { (k, v) -> println("$k: $v") }
         es.filter { !it.state.ok }.forEach { println("要確認: ${it.planLine?.let { l -> "$l 行目 " } ?: ""}${it.docsName} ${it.state.label}") }
+        // デキスパートの情報チェックと同じ規則で、図面の基準点を確かめる
+        val info = com.jpaver.trianglelist.agent.Dns2InfoCheck.check(File(dns2, "DB"))
+        println("情報チェック(基準点): " + if (info.isEmpty()) "問題なし" else "${info.size} 件")
+        info.forEach { println("要確認: 書類 ${it.docId} ${it.name} ${it.message}") }
         println("台帳: $out")
-        exitProcess(if (es.all { it.state.ok }) 0 else 2)
+        exitProcess(if (es.all { it.state.ok } && info.isEmpty()) 0 else 2)
     }
     // デキスパートにだけある書類を仮登録に写す(DB には触らない): --dns2-stage <DSSnnn/DNS2> <登録フォルダ>
     if (args.isNotEmpty() && args[0] == "--dns2-stage") {
@@ -584,22 +588,26 @@ fun main(args: Array<String>) {
         r.lines.forEach { println(it) }
         exitProcess(if (r.ok) 0 else 2)
     }
-    if (args.isNotEmpty() && (args[0] == "--dns2-register" || args[0] == "--dns2-set" || args[0] == "--dns2-add" || args[0] == "--dns2-apply" || args[0] == "--dns2-replace")) {
+    //   --dns2-drop-empty-points <DSSnnn/DNS2> --backup <dir>   (図面の基準点の表から値の無い行を消す。デキスパート起動中は止める)
+    if (args.isNotEmpty() && (args[0] == "--dns2-register" || args[0] == "--dns2-set" || args[0] == "--dns2-add" || args[0] == "--dns2-apply" || args[0] == "--dns2-replace" || args[0] == "--dns2-drop-empty-points")) {
         fun opt(n: String) = args.indexOf(n).takeIf { it > 0 && it + 1 < args.size }?.let { args[it + 1] }
         val dns2 = File(args.getOrNull(1) ?: "")
         val backup = opt("--backup")?.let(::File)
         if (!File(dns2, "DB").isDirectory || backup == null) { System.err.println("usage: ${args[0]} <DSSnnn/DNS2> --backup <dir> ..."); exitProcess(64) }
         val skip = setOf("--like", "--backup", "--drive", "--plan", "--local-drive")
         val rest = args.drop(2).filterIndexed { i, a -> a !in skip && args.drop(2).getOrNull(i - 1) !in skip }
-        if (args[0] == "--dns2-replace") {
+        if (args[0] == "--dns2-replace" || args[0] == "--dns2-drop-empty-points") {
             val running = com.jpaver.trianglelist.agent.DexpertProcess.running()
             if (running.isNotEmpty()) { System.err.println("デキスパートが起動中 $running。閉じてからやり直す"); exitProcess(2) }
-            if (rest.size !in 2..3 || rest[0].toIntOrNull() == null) { System.err.println("usage: --dns2-replace <DSSnnn/DNS2> --backup <dir> <DocID> <file.SFC> [取り込み元パス]"); exitProcess(64) }
+            if (args[0] == "--dns2-replace" && (rest.size !in 2..3 || rest[0].toIntOrNull() == null)) { System.err.println("usage: --dns2-replace <DSSnnn/DNS2> --backup <dir> <DocID> <file.SFC> [取り込み元パス]"); exitProcess(64) }
         }
         val dest = try { com.jpaver.trianglelist.agent.Dns2Backup.copy(dns2, backup) } catch (e: Exception) { System.err.println(e.message); exitProcess(2) }
         println("バックアップ: $dest")
         try {
-            if (args[0] == "--dns2-replace") {
+            if (args[0] == "--dns2-drop-empty-points") {
+                com.jpaver.trianglelist.agent.Dns2InfoCheck.dropEmptyPointRows(dns2).forEach { println(it) }
+                com.jpaver.trianglelist.agent.Dns2InfoCheck.check(File(dns2, "DB")).forEach { println("まだ要確認: 書類 ${it.docId} ${it.name} ${it.message}") }
+            } else if (args[0] == "--dns2-replace") {
                 val sfc = File(rest[1]).absoluteFile
                 com.jpaver.trianglelist.agent.Dns2Register.replaceDrawing(dns2, rest[0].toInt(), sfc, thumbnailJpeg(sfc), rest.getOrNull(2) ?: sfc.path).forEach { println(it) }
             } else if (args[0] == "--dns2-apply") {
