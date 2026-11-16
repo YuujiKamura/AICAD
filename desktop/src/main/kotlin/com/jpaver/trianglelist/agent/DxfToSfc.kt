@@ -585,7 +585,7 @@ object DxfToSfc {
         val emissions = mutableListOf<Emission>()
         for (item in kept) if (item.sourceId != null && item.sourceId !in compositeMemberIds && item.fill == null && item !in boundaryItems) emissions += Emission(item.sourceId!!, { item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)) }, item.sourceId!!)
         for (feature in preserved) emissions += Emission(feature.sourceId, { preservedBody(feature, layerIdx) }, feature.sourceId, feature.compositeMembers)
-        emissions.sortedBy { it.sourceId }.forEach { emission ->
+        fun emitOne(emission: Emission) {
             for (member in emission.members) {
                 var memberArgs = member.rawArguments
                 val layer = compositeMemberLayers[member.sourceId]
@@ -598,19 +598,30 @@ object DxfToSfc {
             }
             ent(emission.body(), emission.preferredId)
         }
-        for (item in kept) if (item.sourceId == null && item.fill == null && item !in boundaryItems) ent(item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)))
-        // 塗りは最後に書く(元の SFC から保持した複合曲線の通し番号をずらさないため)
+        // 元 SFC の複合曲線も先頭に置き、既存の塗りが参照する通し番号を保つ。
+        val existingCurves = emissions.filter { it.body().startsWith("composite_curve_org_feature(") }.sortedBy { it.sourceId }
+        existingCurves.forEach(::emitOne)
+        // SXF の複合曲線は直前の構成要素を取り込む。通常図形より先に境界と曲線を並べる。
+        // 塗り自体は CADWe'll と同じく通常図形の後で、曲線の通し番号を参照する。
+        val fillCurves = mutableListOf<Int>()
         for (f in fillItems) {
             val h = f.fill!!
             val b = boundaryOf[f]
             val li = layerIdx.getValue(f.layer)
-            val dc = DenshiLayerMap.colourFor(f.layer, f.colour)
             val bw = DenshiLayerMap.deliveredWidth(b?.width ?: f.width); val blt = b?.lineType ?: f.lineType
             val bdc = DenshiLayerMap.colourFor(f.layer, b?.colour ?: f.colour)
             val pts = if (h.vertices.first() != h.vertices.last()) h.vertices + h.vertices.first() else h.vertices
             ent("polyline_feature('$li','$bdc','$blt','$bw','${pts.size}','(${pts.joinToString(",") { fmt(it.first) }})','(${pts.joinToString(",") { fmt(it.second) }})')", b?.sourceId)
             ent("composite_curve_org_feature('$bdc','$blt','$bw','${if (b != null) 1 else 0}')")
-            ent("fill_area_style_colour_feature('$li','$dc','$composites','0','()')", f.sourceId)
+            fillCurves += composites
+        }
+        emissions.filterNot { it in existingCurves }.sortedBy { it.sourceId }.forEach(::emitOne)
+        for (item in kept) if (item.sourceId == null && item.fill == null && item !in boundaryItems) ent(item.build(layerIdx.getValue(item.layer), DenshiLayerMap.deliveredWidth(item.width)))
+        // 塗りは境界曲線の番号を参照して通常図形の後に書く。
+        for ((i, f) in fillItems.withIndex()) {
+            val li = layerIdx.getValue(f.layer)
+            val dc = DenshiLayerMap.colourFor(f.layer, f.colour)
+            ent("fill_area_style_colour_feature('$li','$dc','${fillCurves[i]}','0','()')", f.sourceId)
         }
         ent("sfig_org_feature(\\'ﾍﾞｰｽ\\','2')")
         ent("sfig_locate_feature('0',\\'ﾍﾞｰｽ\\','${fmt(ox)}','${fmt(oy)}','0.00000000000000','${"%.14f".format(Locale.ROOT, scale)}','${"%.14f".format(Locale.ROOT, scale)}')")

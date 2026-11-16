@@ -9,6 +9,20 @@ import kotlin.test.assertEquals
 
 class DrawingNormalizeTest {
 
+    @Test
+    fun `縦書きは文字列全体から一文字の高さを求め幅と字間も縮める`() {
+        val t = DxfText(10000.0, 10000.0, "白線(実線）", 1750.0, 0.0, 7, 0, 0, "ROAD",
+            charWidth = 1750.0, charSpacing = 70.0, vertical = true)
+        val r = DrawingNormalize.apply(DxfParseResult(lwPolylines = listOf(sheet(500.0)), texts = listOf(t)))
+        val got = r.fixed.texts.single()
+        val box = DxfToSfc.textBox(got, null)
+        assertEquals(2.5, (box.height - box.spacing * (t.text.length - 1)) / t.text.length / 500.0, 1e-9)
+        assertEquals(7772.727273, box.height, 1e-4)
+        assertEquals(1363.636364, box.width, 1e-4)
+        assertEquals(54.545455, box.spacing, 1e-4)
+        assertEquals(1, r.textHeights)
+    }
+
     private fun sheet(k: Double) = DxfLwPolyline(listOf(0.0 to 0.0, 841.0 * k to 0.0, 841.0 * k to 594.0 * k, 0.0 to 594.0 * k), true, 7, "0")
 
     /** C0PL004Z に出てきた文字高(紙mm) -> 最も近い基準値。A納図の自動修正(切り捨て)とは違う値になるものがある(3.399 は A納図だと 2.5) */

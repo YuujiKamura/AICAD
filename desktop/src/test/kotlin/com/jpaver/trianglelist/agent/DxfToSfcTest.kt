@@ -9,6 +9,25 @@ import kotlin.test.assertTrue
 class DxfToSfcTest {
     private val fixed = LocalDateTime.of(2026, 11, 3, 12, 0, 0)
 
+    @Test
+    fun `塗りの境界曲線を通常図形より先に置き外形番号を保つ`() {
+        val triangle = listOf(0.0 to 0.0, 100.0 to 0.0, 0.0 to 100.0)
+        val second = triangle.map { (x, y) -> x + 200.0 to y }
+        val src = DxfParseResult(
+            lines = listOf(DxfLine(500.0, 500.0, 600.0, 500.0, 7, "ROAD")),
+            hatches = listOf(DxfHatch(triangle, 7, "ROAD", solid = true), DxfHatch(second, 7, "ROAD", solid = true)),
+        )
+        val sfc = DxfToSfc.convert(src, "架空図", "sample.sfc", now = fixed).sfc
+        val bodies = Regex("#\\d+ = ([^\\r\\n]+)").findAll(sfc).map { it.groupValues[1] }.toList()
+        val firstLine = bodies.indexOfFirst { it.startsWith("line_feature(") }
+        val curves = bodies.withIndex().filter { it.value.startsWith("composite_curve_org_feature(") }.map { it.index }
+        assertEquals(2, curves.size)
+        assertTrue(curves.all { it < firstLine })
+        assertTrue(curves.all { bodies[it - 1].startsWith("polyline_feature(") })
+        assertEquals(listOf("1", "2"), bodies.filter { it.startsWith("fill_area_style_colour_feature(") }
+            .map { Regex("fill_area_style_colour_feature\\('[^']+','[^']+','([^']+)'").find(it)!!.groupValues[1] })
+    }
+
     private fun sample(layer: String) = DxfParseResult(
         lines = listOf(DxfLine(0.0, 0.0, 100000.0, 0.0, 7, layer)),
         circles = listOf(DxfCircle(500.0, 500.0, 200.0, 7, layer)),

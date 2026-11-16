@@ -311,10 +311,12 @@ object DenshiNohinSfcChecker {
             for (e in pending) when (e.name) {
                 "text_string_feature" -> {
                     e.args.getOrNull(3)?.let { str -> if (DenshiTextChars.flagged(str)) { badCharTexts++; str.filter { c -> DenshiTextChars.flagged(c.toString()) }.forEach { badChars += it } } }
-                    // 縦書き(direct=2)の文字範囲高は列の長さで、字の大きさではない(国総研 SXF 表示機能及び確認機能要件書(案) H30.3 (13)文字の大きさの確認機能 p.40 留意事項:
-                    // 「縦書きの場合、判定の対象外」 https://www.nilim.go.jp/lab/qbg/researchfields/pdf/sxf_H3003.pdf)。字の大きさ = 文字範囲幅(字の幅)を同じ系列で見る
+                    // A納図 5.52 は縦書きの文字範囲高から字間を引いて文字数で割った値を検査する。
                     val vertical = e.args.getOrNull(12) == "2"
-                    val h = (e.args.getOrNull(if (vertical) 7 else 6)?.toDoubleOrNull() ?: continue) * (if (vertical) tf[2] else tf[3])
+                    val rangeHeight = e.args.getOrNull(6)?.toDoubleOrNull() ?: continue
+                    val count = e.args.getOrNull(3)?.length ?: 0
+                    val spacing = e.args.getOrNull(8)?.toDoubleOrNull() ?: 0.0
+                    val h = (if (vertical && count > 0) (rangeHeight - spacing * (count - 1)) / count else rangeHeight) * tf[3]
                     if (DrawingNormalize.TEXT_HEIGHTS_MM.none { abs(it - h) < 1e-6 }) { badCount++; badHeights += Math.round(h * 1000) / 1000.0 }
                 }
                 "line_feature" -> {

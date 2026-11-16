@@ -35,7 +35,7 @@ class TfvSfcDefectFixTest {
 
     /**
      * 軸: 輪郭の折れ線 {無し, 同じレイヤ・同じ頂点 1 本, 同じ頂点 2 本, 別レイヤ} × 色 {白, 赤} × 元の SFC から保持した複合曲線+塗り {無し, 有り}
-     * × 塗りの数 {1, 3}。期待: 塗りごとに 境界の折れ線(閉じる) → 複合曲線 → 塗り の 3 行が並び、塗りの外形番号 = その複合曲線の通し番号、
+     * × 塗りの数 {1, 3}。期待: 複合曲線を通常図形より先にまとめ、塗りの外形番号 = 対応する複合曲線の通し番号、
      * 輪郭の折れ線は 1 本だけ境界に吸収され(印 1)、無ければ境界は非表示(印 0)。保持した塗りの外形番号は 1 のまま(先頭の複合曲線)。
      */
     @Test
@@ -69,12 +69,15 @@ class TfvSfcDefectFixTest {
             if (preserved) assertEquals("1", fs.first { it.id == 910 }.args[2], "$tag 保持した塗りの外形番号")
             val newFills = fills.filter { it.value.id != 910 }
             val absorbed = outline == "same1" || outline == "same2"
+            val firstBody = fs.indexOfFirst { it.type == "line_feature" }
+            assertTrue(composites.all { it.index < firstBody }, tag)
             for ((i, f) in newFills.withIndex()) {
-                val (pos, fill) = f
-                val comp = fs[pos - 1]; val member = fs[pos - 2]
+                val fill = f.value
+                val ordinal = fill.args[2].toInt()
+                val compPos = composites[ordinal - 1].index
+                val comp = fs[compPos]; val member = fs[compPos - 1]
                 assertEquals("composite_curve_org_feature", comp.type, tag)
                 assertEquals("polyline_feature", member.type, tag)
-                val ordinal = composites.indexOfFirst { it.index == pos - 1 } + 1
                 assertEquals(ordinal.toString(), fill.args[2], "$tag 外形番号")
                 assertEquals(if (absorbed) "1" else "0", comp.args[3], "$tag 複合曲線の印")
                 assertEquals("4", member.args[4], "$tag 境界は閉じる(3 頂点 + 始点)")

@@ -9,15 +9,16 @@ import kotlin.math.round
  * A納図(デキスパート 5.52)の図面チェック「自動修正」と同じ直しを、変換時に AICAD 側で行う。
  * 規則は A納図で自動修正した C0PL004Z と元の AICAD 出力の差分から取った(construction-skills cad-denshi-nouhin、2026-11-04)。
  *
- * - 文字高: 紙の上の高さを基準系列 [TEXT_HEIGHTS_MM] の**最も近い値**へ。A納図の自動修正は切り捨てだが、それだと 3.4mm が 2.5mm になり
- *   図が小さく見える(CADWe'll で確認、2026-11-04)。検査は系列の値であれば通るので最寄りにする。等距離なら大きい方。1.8 未満は 1.8。
+ * - 文字高: 横書きは紙の上の高さを基準系列 [TEXT_HEIGHTS_MM] の最も近い値へ。
+ *   縦書きは A納図 5.52 の判定式で 1 文字の高さを求め、基準系列へ切り下げる(3.2083mm→2.5mm)。
+ *   横書きを切り下げると 3.4mm が 2.5mm になり図が小さく見えるため、横書きの最寄り規則は維持する。
  * - 重複図形: 同じレイヤ・同じ両端(向き違いを含む)の線は 1 本に。
  * - 折れ線: 連続する同じ頂点を 1 つに(閉合の重複頂点 6→5 点)。
  * 用紙枠が見つからない(紙の縮尺が分からない)時は文字高を直さない。
  */
 object DrawingNormalize {
 
-    /** 文字高の基準系列(紙 mm)。A納図の自動修正で 1.8/2.5/3.5/5/7 への切り捨てを確認。10 以上は製図の推奨系列 */
+    /** 文字高の基準系列(紙 mm)。縦書きはこの系列へ切り下げ、横書きは最寄りを選ぶ。 */
     val TEXT_HEIGHTS_MM = listOf(1.8, 2.5, 3.5, 5.0, 7.0, 10.0, 14.0, 20.0)
 
     data class Result(val fixed: DxfParseResult, val textHeights: Int, val duplicateLines: Int, val duplicateVertices: Int, val textChars: Int = 0)
@@ -34,8 +35,13 @@ object DrawingNormalize {
         // A納図が「使用されています」と指摘する機種依存文字を置き換える(DenshiTextChars)
         val srcTexts = src.texts.map { t -> val n = DenshiTextChars.normalize(t.text); if (n == t.text) t else { textChars++; t.copy(text = n) } }
         val texts = if (sx == null) srcTexts else srcTexts.map { t ->
-            val paper = t.height * sx
-            val std = standardHeight(paper)
+            // A納図は縦書きの文字範囲高から字間を引き、文字数で割った高さを検査する。
+            val paper = if (t.vertical && t.text.isNotEmpty()) {
+                val box = DxfToSfc.textBox(t, src.monospaceAdvance)
+                (box.height - box.spacing * (t.text.length - 1)) / t.text.length * sx
+            } else t.height * sx
+            // 縦書き 3.2083mm は A納図で修正された 2.5mm に切り下げる。
+            val std = if (t.vertical) TEXT_HEIGHTS_MM.lastOrNull { it <= paper + 1e-9 } ?: TEXT_HEIGHTS_MM.first() else standardHeight(paper)
             if (abs(std - paper) < 1e-9) t else {
                 textHeights++
                 // 文字高・字の幅・文字間隔を同じ比で(DxfScale.kt の resized。縦書きは字の幅が SFC の文字範囲幅になる)

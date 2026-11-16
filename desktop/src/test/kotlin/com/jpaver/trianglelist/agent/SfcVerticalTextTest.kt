@@ -135,9 +135,9 @@ class SfcVerticalTextTest {
         assertEquals(1995.0, b.height, 1e-9); assertEquals(350.0, b.width, 1e-9)
     }
 
-    /** 検査 E8(文字高): 縦書きは文字範囲高(列の長さ)ではなく文字範囲幅(字の大きさ)で見る */
+    /** 検査 E8(文字高): A納図と同じく縦書きは(列の長さ−字間)/文字数で見る */
     @Test
-    fun `検査の文字高は縦書きなら字の幅で見る`() {
+    fun `検査の文字高は縦書きなら一文字あたりの列の高さで見る`() {
         for (vertical in listOf(false, true)) for (paperMm in listOf(3.5, 4.0)) {
             // 用紙 841mm 幅 = モデル 841000(1/1000)
             val k = 1000.0
@@ -146,7 +146,7 @@ class SfcVerticalTextTest {
                 texts = listOf(DxfText(100.0 * k, 100.0 * k, "白線(実線）", paperMm * k, charWidth = paperMm * k, charSpacing = 0.14 * k, vertical = vertical, layer = "C-BGD")),
             )
             val f = DenshiNohinSfcChecker.checkContent(DxfToSfc.convert(p, "t", "t.sfc").sfc).filter { it.ruleId == "E8-TEXT-HEIGHT" }
-            assertEquals(paperMm != 3.5, f.isNotEmpty(), "vertical=$vertical paper=$paperMm $f")
+            assertEquals(vertical || paperMm != 3.5, f.isNotEmpty(), "vertical=$vertical paper=$paperMm $f")
         }
     }
 
@@ -178,9 +178,10 @@ class SfcVerticalTextTest {
             assertEquals(tfvVertical.map { it.text }.sorted(), v.map { it[3] }.sorted(), tag)
             for (a in v) {
                 assertEquals("2", a[11], "$tag 下中央")
-                assertEquals(1750.0, a[7].toDouble(), 1e-6, "$tag 字の幅")
-                assertEquals(70.0, a[8].toDouble(), 1e-6, "$tag 間隔")
-                assertEquals(a[3].sumOf { weight(it) * 1750.0 } + 70.0 * (a[3].length - 1), a[6].toDouble(), 1e-6, "$tag 列の長さ")
+                val width = a[7].toDouble(); val spacing = a[8].toDouble()
+                assertEquals(70.0 / 1750.0, spacing / width, 1e-6, "$tag 間隔と幅の比")
+                assertEquals(a[3].sumOf { weight(it) * width } + spacing * (a[3].length - 1), a[6].toDouble(), 1e-5, "$tag 列の長さ")
+                assertEquals(2.5, (a[6].toDouble() - spacing * (a[3].length - 1)) / a[3].length / 500.0, 1e-5, "$tag 一文字の高さ")
             }
             // 横書きの文字は direct=1 のまま
             assertTrue(textArgs(sfc).filter { it[12] != "2" }.all { it[12] == "1" }, tag)
