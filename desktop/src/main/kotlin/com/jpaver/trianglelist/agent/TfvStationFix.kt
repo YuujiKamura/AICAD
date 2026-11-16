@@ -316,7 +316,19 @@ object TfvStationFix {
      * 頂点列が [pts] と一致する(各頂点 [vertexTol] 以内)塗りでない折れ線を 1 本消す。ちょうど 1 本でなければ止める。
      * 図形の塊の組 [id 2][本体 3][付属 4...][終端 5] を抜くだけで、他の塊は変えない。
      */
-    fun deleteOutline(current: ByteArray, pts: List<Pair<Double, Double>>, vertexTol: Double = 0.5): ByteArray {
+    fun deleteOutline(current: ByteArray, pts: List<Pair<Double, Double>>, vertexTol: Double = 0.5): ByteArray =
+        deleteOne(current, "消す輪郭(頂点 ${pts.size})") { d ->
+            polyOf(d)?.let { (tv, _, p) -> tv and TfvCodes.FILL_FLAG == 0 && samePts(p, pts, vertexTol) } == true
+        }
+
+    /** 文字列が [label] で配置点が ([x],[y]) から [tol] 以内の文字を 1 つ消す。ちょうど 1 つでなければ止める。 */
+    fun deleteText(current: ByteArray, label: String, x: Double, y: Double, tol: Double = 1.0): ByteArray =
+        deleteOne(current, "消す文字「$label」(%.3f, %.3f)".format(x, y)) { d ->
+            textOf(d) == label && hypot(f64(d, BODY + 16) - x, f64(d, BODY + 24) - y) <= tol
+        }
+
+    /** [match] に当たる図形がちょうど 1 つの時、その組 [id 2][本体 3][付属 4...][終端 5] を抜く。 */
+    private fun deleteOne(current: ByteArray, what: String, match: (ByteArray) -> Boolean): ByteArray {
         val c = TfvContainer.read(current) ?: error("not a readable tfv")
         val hits = mutableListOf<Triple<Int, Int, Int>>()
         val inners = HashMap<Pair<Int, Int>, MutableList<TfvContainer.Chunk>>()
@@ -324,18 +336,19 @@ object TfvStationFix {
             if (!ch.compressed) return@forEachIndexed
             val inner = TfvContainer.innerChunks(ch.payload()) ?: return@forEachIndexed
             inners[si to ci] = inner.toMutableList()
-            inner.forEachIndexed { j, x ->
-                if (x.tag == 3) polyOf(x.data)?.let { (tv, _, p) -> if (tv and TfvCodes.FILL_FLAG == 0 && samePts(p, pts, vertexTol)) hits += Triple(si, ci, j) }
-            }
+            inner.forEachIndexed { j, x -> if (x.tag == 3 && match(x.data)) hits += Triple(si, ci, j) }
         } }
-        require(hits.size == 1) { "消す輪郭(頂点 ${pts.size})が ${hits.size} 本(1 本のはず)" }
+        require(hits.size == 1) { "$what が ${hits.size} 個(1 個のはず)" }
         val (si, ci, j) = hits[0]
         val inner = inners.getValue(si to ci)
-        require(inner[j - 1].tag == 2) { "輪郭の前が id の塊ではない" }
+        // 付属の塊(4)は本体の前(CADWe'll の文字: [2][4][3][5])にも後ろにも来る
+        var start = j - 1
+        while (start > 0 && inner[start].tag == 4) start--
+        require(inner[start].tag == 2) { "$what の前が id の塊ではない" }
         var end = j + 1
         while (end < inner.size && inner[end].tag == 4) end++
-        require(end < inner.size && inner[end].tag == 5) { "輪郭の後ろに終端の塊が無い" }
-        repeat(end - j + 2) { inner.removeAt(j - 1) }
+        require(end < inner.size && inner[end].tag == 5) { "$what の後ろに終端の塊が無い" }
+        repeat(end - start + 1) { inner.removeAt(start) }
         val sections = c.sections.mapIndexed { a, s -> s?.mapIndexed { b, ch -> if (a == si && b == ci) ch.withPayload(TfvContainer.joinChunks(inner)) else ch } }
         return TfvContainer(c.header, sections).write()
     }

@@ -38,13 +38,15 @@ class TfvStationFixTest {
             .putInt(3).putShort(1).putShort(7).putInt(e.pts.size).putInt(e.open).apply { e.pts.forEach { (x, y) -> putDouble(x); putDouble(y) } }.array()
     }
 
-    private fun tfv(es: List<E>): ByteArray {
+    /** [attachBefore]: 文字の付属の塊を本体の前に置く(CADWe'll が保存した図面の並び [2][4][3][5]) */
+    private fun tfv(es: List<E>, attachBefore: Boolean = false): ByteArray {
         val header = ByteArray(TfvContainer.HEADER_SIZE).also { "TFAS".toByteArray().copyInto(it) }
         val chunks = mutableListOf(TfvContainer.Chunk(0x1001, 5, ByteArray(0)), TfvContainer.Chunk(0x1003, 5, ByteArray(0)))
         es.forEachIndexed { i, e ->
             chunks += TfvContainer.Chunk(2, 5, le(8).putInt(100 + i).putInt(16).array())
+            if (e is T && attachBefore) chunks += TfvContainer.Chunk(4, 5, byteArrayOf(1, 2, 3))
             chunks += TfvContainer.Chunk(3, 5, wrap(body(e)))
-            if (e is T) chunks += TfvContainer.Chunk(4, 5, byteArrayOf(1, 2, 3))
+            if (e is T && !attachBefore) chunks += TfvContainer.Chunk(4, 5, byteArrayOf(1, 2, 3))
             chunks += TfvContainer.Chunk(5, 5, ByteArray(0))
         }
         val sections = (0 until TfvContainer.SECTION_COUNT).map { i ->
@@ -174,6 +176,31 @@ class TfvStationFixTest {
         val kept = bi.subList(0, bi.size - 3) // 輪郭は最後の図形
         for (k in kept.indices) assertContentEquals(kept[k].data, ai[k].data)
         assertFailsWith<IllegalArgumentException> { TfvStationFix.deleteOutline(out, square) }
+    }
+
+    // ---- 同じ文字列が 2 か所(上中央と表題欄)にある時、位置で 1 つだけ消す ----
+    private fun titleTfv(attachBefore: Boolean = false) =
+        tfv(listOf(other, T("完成図面", 177592.41, 275402.337), T("完成図面", 361029.05, 51783.737), T("工事名", 1.0, 1.0)), attachBefore)
+
+    @Test fun `位置で指定した文字だけを付属の塊ごと消し他は変えない`() {
+        for (attachBefore in listOf(false, true)) checkDeleteText(titleTfv(attachBefore))
+    }
+
+    private fun checkDeleteText(before: ByteArray) {
+        val out = TfvStationFix.deleteText(before, "完成図面", 177592.5, 275402.3)
+        val bi = inner(before); val ai = inner(out)
+        // 上中央の文字の [id 2][本体 3][付属 4][終端 5] の 4 塊だけ抜ける(先頭 2 塊 + other の 3 塊の後ろ)
+        assertEquals(bi.size - 4, ai.size)
+        val kept = bi.filterIndexed { k, _ -> k !in 5..8 }
+        for (k in kept.indices) assertContentEquals(kept[k].data, ai[k].data)
+        // 表題欄の方は残っていて、同じ指定ではもう見つからない
+        TfvStationFix.deleteText(out, "完成図面", 361029.05, 51783.737)
+        assertFailsWith<IllegalArgumentException> { TfvStationFix.deleteText(out, "完成図面", 177592.41, 275402.337) }
+    }
+
+    @Test fun `文字列か位置が合わなければ消さずに止める`() {
+        assertFailsWith<IllegalArgumentException> { TfvStationFix.deleteText(titleTfv(), "完成図面", 177600.0, 275402.337) }
+        assertFailsWith<IllegalArgumentException> { TfvStationFix.deleteText(titleTfv(), "完成図", 177592.41, 275402.337) }
     }
 
     // ---- 既存のハッチ線を帯の外形まで延ばす(記録を足さない) ----

@@ -160,7 +160,8 @@ internal object TfvInspectorFiles {
     val drawings = listOf("1", "2")
     val states = listOf("分離前", "分離後")
     fun file(drawing: String, state: String): File =
-        if (state == "分離後") File(dir, "完成図面_横断図（$drawing）.tfv") else File(dir, "テスト用/完成図面_横断図（$drawing）_GH分離前.tfv")
+        // 分離後は、生きた正本ではなく凍結した写し(2026-11-16 上中央の「完成図面」削除の直前、GH 分離の後)を読む
+        if (state == "分離後") File(dir, "テスト用/完成図面_横断図（$drawing）_完成図面文字削除前.tfv") else File(dir, "テスト用/完成図面_横断図（$drawing）_GH分離前.tfv")
     /** 図面ごとの GH= の元のレイヤ(層番号はエントリの番号欄。(2) は表の順番どおりではない) */
     val srcLayerId = mapOf("1" to 22, "2" to 26)
 }
