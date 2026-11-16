@@ -7,6 +7,7 @@ import com.jpaver.trianglelist.dxf.DxfLine
 import com.jpaver.trianglelist.dxf.DxfLwPolyline
 import com.jpaver.trianglelist.dxf.DxfParseResult
 import com.jpaver.trianglelist.dxf.DxfText
+import com.jpaver.trianglelist.dxf.TfvCodes
 import com.jpaver.trianglelist.dxf.TfvDecoder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -48,6 +49,8 @@ class DrawingPdfUnitTest {
             val s = PaperStroke.stroke(lt, 1, k, null, len)
             val pattern = PaperStroke.SXF_DASH_MM[lt]
             assertEquals("lt=$lt len=$len width", (0.13 * k).toFloat(), s.lineWidth, 1e-3f)
+            assertEquals("lt=$lt len=$len cap (CADWe'll の PDF は角端)", java.awt.BasicStroke.CAP_SQUARE, s.endCap)
+            assertEquals("lt=$lt len=$len join", java.awt.BasicStroke.JOIN_MITER, s.lineJoin)
             if (pattern == null || (len != null && len < pattern.sum())) {
                 assertNull("lt=$lt len=$len solid", s.dashArray)
             } else {
@@ -69,12 +72,17 @@ class DrawingPdfUnitTest {
         return b.toByteArray()
     }
 
-    private fun textBody(x: Double, y: Double, h: Double, w: Double, sp: Double, verticalFlag: Int, align: Int, text: String): ByteArray {
-        val head = le(80).putInt(112).putShort(13).putShort(0).putInt(8).putShort(1).putShort(1) // 種別 層 ? 色 線種 線幅
+    /**
+     * 文字レコード。配置コードはレコード +14 から 78 バイト目。[extra] があればそこからフォント名までに 1 バイト挟む
+     * (CADWe'll の横断図の縦書きの形: 0x02 の後に 0x40、フォント名が +80)。
+     */
+    private fun textBody(x: Double, y: Double, h: Double, w: Double, sp: Double, verticalFlag: Int, align: Int, text: String, extra: Int? = null): ByteArray {
+        val head = le(78).putInt(112).putShort(13).putShort(0).putInt(8).putShort(1).putShort(1) // 種別 層 ? 色 線種 線幅
             .putDouble(x).putDouble(y).putDouble(0.0).putDouble(h).putDouble(w).putDouble(sp).putDouble(0.0)
-            .put(0x09).put(0x00).put(verticalFlag.toByte()).put(0x00).put(0x64).put(0x40).put(0x02).put(align.toByte()).array()
+            .put(0x09).put(0x00).put(verticalFlag.toByte()).put(0x00).put(0x64).put(0x40).array()
         val b = ByteArrayOutputStream()
-        b.write(head); b.write("ＭＳ ゴシック".toByteArray(ms932)); b.write(0); b.write(text.toByteArray(ms932)); b.write(0); b.write(ByteArray(8))
+        b.write(head); b.write(align); extra?.let { b.write(it) }
+        b.write("ＭＳ ゴシック".toByteArray(ms932)); b.write(0); b.write(text.toByteArray(ms932)); b.write(0); b.write(ByteArray(8))
         return b.toByteArray()
     }
 
@@ -94,20 +102,29 @@ class DrawingPdfUnitTest {
 
     @Test
     fun tfvTextStylesAllFlagsTimesAligns() {
-        // 軸: 縦フラグ {0x20 横, 0x21 縦, 0x22 その他} × 配置コード {1, 2, 0x40} × 間隔 {0, 70}
-        for (flag in listOf(0x20, 0x21, 0x22)) for (align in listOf(1, 2, 0x40)) for (sp in listOf(0.0, 70.0)) {
-            val bytes = tfv(textBody(1000.0, 2000.0, 1750.0, 1500.0, sp, flag, align, "白線(実線）"))
+        // 軸: 縦フラグ {0x20 横, 0x21 縦, 0x22 その他} × 配置コード {1, 2, 0x40} × 間隔 {0, 70} × フォント名前の挟み字 {無し, 0x40, 0x02}
+        for (flag in listOf(0x20, 0x21, 0x22)) for (align in listOf(1, 2, 0x40)) for (sp in listOf(0.0, 70.0)) for (extra in listOf(null, 0x40, 0x02)) {
+            val bytes = tfv(textBody(1000.0, 2000.0, 1750.0, 1500.0, sp, flag, align, "白線(実線）", extra))
+            val case = "flag=$flag align=$align sp=$sp extra=$extra"
             val decoded = TfvDecoder().decode(bytes).parse
-            assertEquals("decoder reads the text", 1, decoded.texts.size)
+            assertEquals("decoder reads the text $case", 1, decoded.texts.size)
+            assertEquals("decoder align $case", TfvCodes.ALIGN.getValue(align), decoded.texts.single().alignH to decoded.texts.single().alignV)
             val styles = TfvTextStyles.read(bytes)
             assertEquals(1, styles.size)
+            assertEquals("style align $case", align, styles.single().align)
             val t = TfvTextStyles.apply(decoded, styles).texts.single()
             val vertical = (flag and 1) != 0
-            assertEquals("flag=$flag vertical", vertical, t.vertical)
+            assertEquals("$case vertical", vertical, t.vertical)
             assertEquals(1500.0, t.charWidth!!, 0.0)
             assertEquals(sp, t.charSpacing, 0.0)
-            val expectAlign = if (vertical && align == 0x40) (1 to 1) else (decoded.texts.single().alignH to decoded.texts.single().alignV)
-            assertEquals("flag=$flag align=$align", expectAlign, t.alignH to t.alignV)
+            val expectAlign = when {
+                vertical && align == 2 -> 1 to 1    // 下中央(横断図)
+                vertical && align == 0x40 -> 0 to 1 // 下左(平面図)
+                else -> TfvCodes.ALIGN.getValue(align)
+            }
+            assertEquals(case, expectAlign, t.alignH to t.alignV)
+            // 縦書きフォントの印(配置コードの次の 0x40)が無い縦書きは字を横倒し(平面図の 3 件)
+            assertEquals("$case sideways", vertical && extra != TfvTextStyles.VERTICAL_FONT_MARK, t.verticalSideways)
         }
     }
 
@@ -242,6 +259,90 @@ class DrawingPdfUnitTest {
             assertTrue("drawn", maxX >= 0)
             val w = maxX - minX; val h = maxY - minY
             if (vertical) assertTrue("vertical '$text' font=$font: h=$h > w=$w", h > 2 * w) else assertTrue("horizontal '$text' font=$font: w=$w > h=$h", w > 2 * h)
+        }
+    }
+
+    /** ink の外接矩形 (幅, 高さ) */
+    private fun inkSize(img: BufferedImage): Pair<Int, Int> {
+        var minX = 9999; var maxX = -1; var minY = 9999; var maxY = -1
+        for (y in 0 until img.height) for (x in 0 until img.width) if (dark(img, x, y, 0)) { minX = minOf(minX, x); maxX = maxOf(maxX, x); minY = minOf(minY, y); maxY = maxOf(maxY, y) }
+        assertTrue("drawn", maxX >= 0)
+        return (maxX - minX) to (maxY - minY)
+    }
+
+    @Test
+    fun verticalSidewaysAllGlyphKindsTimesFontsTimesAligns() {
+        // 軸: 横倒し {無し, 有り} × 字 {縦長の全角「日」, 半角「(」, 全角「（」} × フォント {同梱, MS ゴシック} × 水平の配置 {左, 中}
+        // 正しい縦書き: 「日」は縦長、括弧は 90° 回って横長。横倒し(CADWe'll の平面図): 括弧も含め全部の字を横書きの字形から 90° 回す = 全部横長
+        for (sideways in listOf(false, true)) for (c in listOf("日", "(", "（")) for (font in listOf<java.awt.Font?>(null, java.awt.Font("MS Gothic", java.awt.Font.PLAIN, 1))) for (ah in listOf(0, 1)) {
+            val t = DxfText(100.0, 60.0, c, 80.0, alignH = ah, alignV = 1, charWidth = 80.0, vertical = true, verticalSideways = sideways)
+            val (w, h) = inkSize(render(DxfParseResult(texts = listOf(t)), setup = { it.textFont = font }))
+            val tall = c == "日" && !sideways
+            val case = "sideways=$sideways '$c' font=$font alignH=$ah w=$w h=$h"
+            if (tall) assertTrue(case, h > w) else assertTrue(case, w > h)
+        }
+    }
+
+    @Test
+    fun verticalSidewaysKeepsGlyphCentre() {
+        // 横倒しは字の箱の中心で回す: 「日」の ink の中心は横倒しの有無で変わらない(CADWe'll の PDF で 0.2pt 以内)
+        for (font in listOf<java.awt.Font?>(null, java.awt.Font("MS Gothic", java.awt.Font.PLAIN, 1))) {
+            val centre = { sideways: Boolean ->
+                val img = render(DxfParseResult(texts = listOf(DxfText(60.0, 40.0, "日", 80.0, alignV = 1, charWidth = 80.0, vertical = true, verticalSideways = sideways))), setup = { it.textFont = font })
+                var sx = 0.0; var sy = 0.0; var n = 0
+                for (y in 0 until img.height) for (x in 0 until img.width) if (dark(img, x, y, 0)) { sx += x; sy += y; n++ }
+                (sx / n) to (sy / n)
+            }
+            val (ax, ay) = centre(false); val (bx, by) = centre(true)
+            assertEquals("font=$font x", ax, bx, 3.0); assertEquals("font=$font y", ay, by, 3.0)
+        }
+    }
+
+    @Test
+    fun paperFontSizeAllHeightsTimesDpi() {
+        // CADWe'll の PDF の実測(1200dpi): 文字高 mm → 字の大きさ pt。2.5mm(7.14pt)は丸めでは出ない(残る差)ので軸から外す
+        val cadwell = mapOf(1.8 to 5.10, 3.5 to 9.90, 5.0 to 14.16, 7.0 to 19.86, 10.0 to 28.32, 14.0 to 39.66)
+        for ((mm, pt) in cadwell) assertEquals("h=${mm}mm", pt, AwtCadPanel.paperFontSizePt(mm * 72 / 25.4, 1200), 1e-9)
+        // 軸: 大きさ {0.001..100pt} × dpi {300, 600, 1200}: 丸めた値は 1/dpi インチの整数倍、誤差は半点以内、最低 1 点
+        for (dpi in listOf(300, 600, 1200)) for (pt in listOf(0.001, 0.05, 1.0, 5.1, 9.92, 14.17, 39.68, 100.0)) {
+            val r = AwtCadPanel.paperFontSizePt(pt, dpi)
+            val dots = r / 72.0 * dpi
+            assertEquals("pt=$pt dpi=$dpi integer dots", Math.round(dots).toDouble(), dots, 1e-9)
+            assertTrue("pt=$pt dpi=$dpi >= 1 dot", dots >= 1.0 - 1e-9)
+            if (pt / 72.0 * dpi >= 1.0) assertEquals("pt=$pt dpi=$dpi", pt, r, 36.0 / dpi + 1e-9)
+        }
+    }
+
+    @Test
+    fun paperTextSizeIsWrittenInPaperUnits() {
+        // ワールド単位のまま描くと PdfBoxGraphics2D が変換行列を小数 4 桁で書き、字が 0.5% 大きくなる。
+        // 軸: 縮尺 {1/100, 1/500, 1/1000} × 文字高 {1.8, 3.5, 5.0 mm} → PDF の字の大きさ(Tf × 行列)= 丸めた紙の pt
+        System.setProperty("java.awt.headless", "true")
+        for (k in listOf(100.0, 500.0, 1000.0)) for (mm in listOf(1.8, 3.5, 5.0)) {
+            val tmp = File.createTempFile("pdfsize", ".pdf")
+            org.apache.pdfbox.pdmodel.PDDocument().use { doc ->
+                val page = org.apache.pdfbox.pdmodel.PDPage(org.apache.pdfbox.pdmodel.common.PDRectangle(600f, 600f)); doc.addPage(page)
+                val g = de.rototor.pdfbox.graphics2d.PdfBoxGraphics2D(doc, 600f, 600f)
+                g.setFontTextDrawer(de.rototor.pdfbox.graphics2d.PdfBoxGraphics2DFontTextDrawerDefaultFonts())
+                val panel = AwtCadPanel(); panel.setBounds(0, 0, 601, 601); panel.showGuides = false
+                panel.paperUnitsPerMm = k; panel.textSizeDpi = 1200
+                panel.setParseResult(DxfParseResult(texts = listOf(DxfText(10.0 * k, 10.0 * k, "A", mm * k, charWidth = mm * k))))
+                val scale = 72.0 / 25.4 / k
+                panel.setView(scale, 0.0, 600.0)
+                panel.paint(g); g.dispose()
+                org.apache.pdfbox.pdmodel.PDPageContentStream(doc, page).use { it.drawForm(g.xFormObject) }
+                doc.save(tmp)
+            }
+            val sizes = mutableListOf<Double>()
+            org.apache.pdfbox.Loader.loadPDF(tmp).use { doc ->
+                object : org.apache.pdfbox.text.PDFTextStripper() {
+                    override fun processTextPosition(text: org.apache.pdfbox.text.TextPosition) { sizes += Math.abs(text.textMatrix.scalingFactorY.toDouble()) /* Tf × 行列(textMatrix は Tf 込み) */ }
+                }.also { it.getText(doc) }
+            }
+            tmp.delete()
+            val want = AwtCadPanel.paperFontSizePt(mm * 72 / 25.4, 1200)
+            assertEquals("k=$k h=${mm}mm", 1, sizes.size)
+            assertEquals("k=$k h=${mm}mm size", want, sizes.single(), 1e-3)
         }
     }
 

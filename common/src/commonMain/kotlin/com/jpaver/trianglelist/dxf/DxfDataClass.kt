@@ -116,6 +116,12 @@ data class DxfText(
     val charSpacing: Double = 0.0,
     /** 縦書き(1 字ずつ下へ並べる。半角と括弧類は 90° 回して置く)。tfv の文字フラグ / SXF の direct=2 */
     val vertical: Boolean = false,
+    /**
+     * 縦書きで、字を 1 字ずつ 90° 左へ寝かせて置く(正しい縦書きの字形を字の中心で -90° 回した形)。
+     * tfv の縦書きで、配置コードの後ろに縦書きフォントの印(0x40)が無い文字。CADWe'll の PDF がこう描く
+     * (2026-11-16 完成図面_第1号_平面図の「白線(実線）」3 件、漢字が横倒し・括弧は正立)。
+     */
+    val verticalSideways: Boolean = false,
 )
 
 /**

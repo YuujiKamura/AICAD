@@ -16,19 +16,29 @@ import java.util.zip.Inflater
  * 2026-11-13 完成図面_横断図（1）.tfv で確認: +74 が 0x21 の文字は 15 件 = CADWe'll の PDF で縦に並ぶ「白線(実線）」等 15 件。
  * 字の幅・間隔は CADWe'll の PDF の字の送りと一致(「路 線 名」 間隔 1427.7 → 送り 18.0pt、「NO.23」 間隔 0 → 半角 = 文字高/2)。
  *
- * TfvDecoder は変えない(並行作業の所有物)。同じレコードを読み、(X, Y, 文字列) の一致で [DxfParseResult.texts] に付ける。
+ * TfvDecoder と同じレコードを読み、(X, Y, 文字列) の一致で [DxfParseResult.texts] に付ける。配置コードの位置([ALIGN_OFFSET])は TfvDecoder と共通。
  */
 object TfvTextStyles {
     data class Style(val x: Double, val y: Double, val text: String, val width: Double, val spacing: Double, val vertical: Boolean, val align: Int = 0,
-                     val recordNumber: Int? = null)
+                     val recordNumber: Int? = null, val sideways: Boolean = false)
 
     /**
-     * 縦書きの文字の配置コード → (水平0左/1中/2右, 垂直0基準/1下/2中/3上)、列(縦長の箱)に対して。
-     * 横書きの表(TfvCodes.ALIGN)とは意味が違う: 0x40 は横書きでは左上だが、縦書きでは 下・中央。
-     * 2026-11-13 完成図面_横断図（1）: 縦書き 15 件すべて 0x40、CADWe'll の SFC は b_pnt=2(下中央)、PDF の字の位置も下中央で一致。
+     * 縦書きの文字の配置コード(レコード +14 から 78 バイト目、[ALIGN_OFFSET]) → (水平0左/1中/2右, 垂直0基準/1下/2中/3上)、列(縦長の箱)に対して。
+     * - 2 = 下中央: 完成図面_横断図（1）（2）の縦書き 38 件、CADWe'll の SFC は b_pnt=2、PDF の字の位置も下中央。
+     * - 0x40 = 下左(列の左端が基準点): 完成図面_第1号_平面図の縦書き 3 件、CADWe'll の PDF で字の左端 = 基準点 x、下端 = 基準点 y(2026-11-16 実測)。
+     *   横書きでは 0x40 は左上なので意味が違う。
      * 表に無いコードは横書きの表のまま(未確認)。
      */
-    val VERTICAL_ALIGN: Map<Int, Pair<Int, Int>> = mapOf(0x40 to (1 to 1))
+    val VERTICAL_ALIGN: Map<Int, Pair<Int, Int>> = mapOf(2 to (1 to 1), 0x40 to (0 to 1))
+
+    /**
+     * 配置コードの位置(レコード +14 から)。フォント名の直前ではない: 横断図の縦書きはここ(0x02)とフォント名の間に 0x40 が 1 バイト入り、
+     * フォント名が 1 バイト後ろにずれる(2026-11-16、golden 5 枚の全文字で確認: 横書き・平面図の縦書きはフォント名が +79、横断図の縦書きは +80)。
+     */
+    const val ALIGN_OFFSET = 78
+
+    /** 配置コードの次(フォント名の前)にあれば縦書きフォント。無い縦書きは字を横倒しに描く([com.jpaver.trianglelist.dxf.DxfText.verticalSideways]) */
+    const val VERTICAL_FONT_MARK = 0x40
 
     private val MARKER = byteArrayOf(0x03, 0x00, 0x05, 0x00, 0x1E)
     private val MS932: Charset = Charset.forName("MS932")
@@ -92,7 +102,7 @@ object TfvTextStyles {
         return p.copy(texts = p.texts.map { t ->
             val s = byKey[Triple(t.x, t.y, t.text)]?.firstOrNull() ?: return@map t
             val al = if (s.vertical) VERTICAL_ALIGN[s.align] else null
-            t.copy(charWidth = s.width.takeIf { it > 0.0 }, charSpacing = s.spacing, vertical = s.vertical,
+            t.copy(charWidth = s.width.takeIf { it > 0.0 }, charSpacing = s.spacing, vertical = s.vertical, verticalSideways = s.sideways,
                 alignH = al?.first ?: t.alignH, alignV = al?.second ?: t.alignV)
         })
     }
@@ -108,7 +118,7 @@ object TfvTextStyles {
             if (ok) { fontPos = i; break }
             i++
         }
-        if (fontPos == -1 || fontPos < b + 76) return null
+        if (fontPos == -1 || fontPos < b + ALIGN_OFFSET + 1) return null
         var nul = fontPos + FONT_MS_GOTHIC.size
         while (nul < end && buf[nul] != 0.toByte()) nul++
         if (nul >= end) return null
@@ -119,7 +129,9 @@ object TfvTextStyles {
         // TfvDecoder.textAt と同じ文字列の作り方(突き合わせのキー)
         val txt = String(buf.copyOfRange(ts, te), MS932).removeSuffix("\n").replace("\n", " ")
         val vertical = (buf[b + 74].toInt() and 0x01) != 0
-        return Style(f64(buf, b + 16), f64(buf, b + 24), txt, f64(buf, b + 48), f64(buf, b + 56), vertical, buf[fontPos - 1].toInt() and 0xFF)
+        val verticalFont = fontPos == b + ALIGN_OFFSET + 2 && (buf[b + ALIGN_OFFSET + 1].toInt() and 0xFF) == VERTICAL_FONT_MARK
+        return Style(f64(buf, b + 16), f64(buf, b + 24), txt, f64(buf, b + 48), f64(buf, b + 56), vertical, buf[b + ALIGN_OFFSET].toInt() and 0xFF,
+            sideways = vertical && !verticalFont)
     }
 
     private fun recordAt(buf: ByteArray, p: Int): Int? {

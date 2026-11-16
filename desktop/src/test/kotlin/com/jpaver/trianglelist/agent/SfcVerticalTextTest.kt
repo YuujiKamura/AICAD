@@ -38,12 +38,13 @@ class SfcVerticalTextTest {
         b.write(0x0F); b.write(le(4).putInt(body.size).array()); b.write(body)
         return b.toByteArray()
     }
+    /** 配置コードは +14 から 78 バイト目([TfvTextStyles.ALIGN_OFFSET])。縦書きはその後に縦書きフォントの印 0x40(CADWe'll の横断図の形) */
     private fun textBody(x: Double, y: Double, h: Double, w: Double, sp: Double, verticalFlag: Int, align: Int, text: String): ByteArray {
-        val head = le(80).putInt(112).putShort(13).putShort(0).putInt(8).putShort(1).putShort(1)
+        val head = le(78).putInt(112).putShort(13).putShort(0).putInt(8).putShort(1).putShort(1)
             .putDouble(x).putDouble(y).putDouble(0.0).putDouble(h).putDouble(w).putDouble(sp).putDouble(0.0)
-            .put(0x09).put(0x00).put(verticalFlag.toByte()).put(0x00).put(0x64).put(0x40).put(0x02).put(align.toByte()).array()
+            .put(0x09).put(0x00).put(verticalFlag.toByte()).put(0x00).put(0x64).put(0x40).array()
         val b = ByteArrayOutputStream()
-        b.write(head); b.write("ＭＳ ゴシック".toByteArray(ms932)); b.write(0); b.write(text.toByteArray(ms932)); b.write(0); b.write(ByteArray(8))
+        b.write(head); b.write(align); if ((verticalFlag and 1) != 0) b.write(TfvTextStyles.VERTICAL_FONT_MARK); b.write("ＭＳ ゴシック".toByteArray(ms932)); b.write(0); b.write(text.toByteArray(ms932)); b.write(0); b.write(ByteArray(8))
         return b.toByteArray()
     }
     private fun tfv(vararg bodies: ByteArray): ByteArray {
@@ -154,7 +155,7 @@ class SfcVerticalTextTest {
     private val dir = File(System.getenv("AICAD_FIDELITY_DIR")
         ?: "I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中")
 
-    /** 横断図(1)(2) の縦書き件数(2026-11-14 時点の tfv。全部 配置 0x40・字の幅 1750・間隔 70)。tfv を直したら数え直す */
+    /** 横断図(1)(2) の縦書き件数(2026-11-14 時点の tfv。全部 配置 2(+78)・縦書きフォント 0x40・字の幅 1750・間隔 70)。tfv を直したら数え直す */
     private val pinned = mapOf("完成図面_横断図（1）.tfv" to 15, "完成図面_横断図（2）.tfv" to 23)
 
     @Test

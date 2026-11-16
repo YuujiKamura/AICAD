@@ -33,6 +33,10 @@ object DrawingPdfExporter {
     const val PT_PER_MM = 72.0 / 25.4
     /** CADWe'll の PDF と同じ線幅の丸め */
     const val LINE_DPI = 600
+    /** CADWe'll の PDF と同じ円・円弧の折れ線の格子(1/600 インチ、[AwtCadPanel.curveGridDpi]) */
+    const val CURVE_GRID_DPI = 600
+    /** CADWe'll の PDF と同じ字の大きさの丸め(1/1200 インチ) */
+    const val TEXT_DPI = 1200
 
     data class Result(val ok: Boolean, val lines: List<String>) {
         fun oneLine(): String = (if (ok) "ok " else "ng ") + lines.joinToString(" | ")
@@ -71,6 +75,8 @@ object DrawingPdfExporter {
                 panel.showGuides = false
                 panel.paperUnitsPerMm = k
                 panel.lineWidthDpi = LINE_DPI
+                panel.curveGridDpi = CURVE_GRID_DPI
+                panel.textSizeDpi = TEXT_DPI
                 panel.textFont = font.awt
                 panel.setParseResult(p.copy(texts = p.texts.filter { it.text.isNotEmpty() }))
                 val scale = PT_PER_MM / k

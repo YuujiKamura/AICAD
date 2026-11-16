@@ -340,7 +340,7 @@ class TfvDecoder(
         while (te < bEnd && buf[te] != 0.toByte()) te++
         if (te <= ts) return null
         val txt = String(buf.copyOfRange(ts, te), MS932).removeSuffix("\n").replace("\n", " ")
-        return TextRec(f64(buf, p + 30), f64(buf, p + 38), f64(buf, p + 46), f64(buf, p + 54), txt, buf[fontPos - 1].toInt() and 0xFF)
+        return TextRec(f64(buf, p + 30), f64(buf, p + 38), f64(buf, p + 46), f64(buf, p + 54), txt, buf[bStart + com.jpaver.trianglelist.pdf.TfvTextStyles.ALIGN_OFFSET].toInt() and 0xFF)
     }
 
     /** `p` に図形レコードがあれば本体長(recLen)、無ければ null */

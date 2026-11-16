@@ -153,7 +153,14 @@ class DrawingPdfExporterRealTfvTest(private val input: String, private val check
                         val cs = t.text.filter { !it.isWhitespace() }
                         if (cs.length < 2) continue
                         val ok = pos.filter { it.unicode == cs[0].toString() }.any { a ->
-                            pos.any { b -> b.unicode == cs[1].toString() && Math.abs(b.xDirAdj - a.xDirAdj) < 0.5 && b.yDirAdj - a.yDirAdj in 0.1..(2.0 * a.heightDir.coerceAtLeast(a.fontSizeInPt) + 1.0) }
+                            val step = 0.1..(2.0 * a.heightDir.coerceAtLeast(a.fontSizeInPt) + 1.0)
+                            if (t.verticalSideways) {
+                                // 縦書きフォントの印が無い縦書きは字を横倒し(CADWe'll の PDF も dir=(0,1)、完成図面_第1号_平面図の 3 件):
+                                // 字は 90° 回り、次の字は回った基線の上(向きを直した座標で同じ y、x が先)
+                                (a.dir == 90f || a.dir == 270f) && pos.any { b -> b.unicode == cs[1].toString() && b.dir == a.dir && Math.abs(b.yDirAdj - a.yDirAdj) < 0.5 && b.xDirAdj - a.xDirAdj in step }
+                            } else {
+                                pos.any { b -> b.unicode == cs[1].toString() && Math.abs(b.xDirAdj - a.xDirAdj) < 0.5 && b.yDirAdj - a.yDirAdj in step }
+                            }
                         }
                         assertTrue("vertical '${t.text}' stacked", ok)
                     }

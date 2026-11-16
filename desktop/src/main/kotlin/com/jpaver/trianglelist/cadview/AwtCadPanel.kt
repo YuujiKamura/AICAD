@@ -27,6 +27,12 @@ class AwtCadPanel : JPanel() {
     private var lastDragPoint: Point? = null
 
     companion object {
+        /** 紙の字の大きさ [pt] を 1/[dpi] インチに丸める(最低 1 点)。CADWe'll の PDF と同じ丸め([textSizeDpi]) */
+        fun paperFontSizePt(pt: Double, dpi: Int): Double {
+            val dots = Math.round(pt / 72.0 * dpi).coerceAtLeast(1L)
+            return dots * 72.0 / dpi
+        }
+
         // DXF は STYLE テーブルの XDATA (ACAD/1000) で "@MS Gothic" を既に宣言している
         // (DxfTable.kt) が、MS Gothic 自体は Microsoft 資産で自由に同梱できない。
         // web 版が Compose/Skia 描画で既に使っている「さわらびゴシック」(SIL OFL 1.1、
@@ -340,6 +346,23 @@ class AwtCadPanel : JPanel() {
     /** 紙の線幅を丸める解像度(dpi)。CADWe'll の PDF は 600dpi のドットに丸めた幅(0.13mm → 0.36pt)。null = 丸めない */
     var lineWidthDpi: Int? = null
 
+    /**
+     * 円・円弧を折れ線にして頂点を丸める出力の格子(dpi、出力座標が pt の時)。null = 丸めない(Ellipse2D / Arc2D のまま)。
+     * CADWe'll の PDF は円・円弧をベジェでなく、出力の左上を原点とする 1/600 インチ格子に頂点を乗せた折れ線で出す
+     * (2026-11-16 golden 5 枚: ベジェ 0 個、全座標が 1/600 インチの倍数)。半径が格子 1〜2 個分の円(縁石断面の点模様)は
+     * 1 格子の短い線か長さ 0 の線に潰れ、長さ 0 の線は PDF の規則(角端の退化した線は描かない)で紙に出ない。
+     */
+    var curveGridDpi: Int? = null
+
+    /**
+     * 紙に描く時の字の大きさを丸める解像度(dpi)。null = 丸めない(ビューワ)。
+     * CADWe'll の PDF の字の大きさ(Tf × 行列)は文字高を 1/1200 インチ(0.06pt)に丸めた値
+     * (2026-11-16 golden 5 枚: 3.5mm→9.90pt、5mm→14.16pt、1.8mm→5.10pt、7mm→19.86pt、10mm→28.32pt、14mm→39.66pt)。
+     * 値がある時は、字を描く変換を紙 pt 単位に直してから描く(ワールド単位のまま描くと PdfBoxGraphics2D が
+     * 変換行列を小数 4 桁で書き、0.005669 → 0.0057 で字が 0.5% 大きくなる)。
+     */
+    var textSizeDpi: Int? = null
+
     /** 文字のフォント(null = [baseFont])。PDF ではフォントを埋め込むために MS ゴシックを渡す */
     var textFont: Font? = null
     /** 判定枠(LabelBox)と文字の基準点アンカーを重ねて描くか(boxes on 連動) */
@@ -599,15 +622,21 @@ class AwtCadPanel : JPanel() {
 
     private fun drawLines(g2d: Graphics2D, lines: List<DxfLine>) {
         lines.forEach { line ->
-            val stroke = strokeFor(line.lineType, line.lineWidth, Math.hypot(line.x2 - line.x1, line.y2 - line.y1))
-            g2d.stroke = stroke
+            val len = Math.hypot(line.x2 - line.x1, line.y2 - line.y1)
             g2d.color = aciToAwtColor(line.color)
-            if ((stroke as? BasicStroke)?.dashArray != null && paperUnitsPerMm != null) {
-                // 破線・鎖線は両端から中央へ向けて描き、両端を線(長い方)で始める(CADWe'll の PDF の一点鎖線と同じ)
-                val mx = (line.x1 + line.x2) / 2.0; val my = (line.y1 + line.y2) / 2.0
-                g2d.draw(Line2D.Double(line.x1, line.y1, mx, my))
-                g2d.draw(Line2D.Double(line.x2, line.y2, mx, my))
+            val k = paperUnitsPerMm
+            val pattern = if (k != null) PaperStroke.patternMm(line.lineType, lineWidthDpi) else null
+            val pieces = if (k != null && pattern != null && len > 0.0) PaperStroke.pieces(len / k, pattern) else null
+            if (k != null && pieces != null) {
+                // 破線・鎖線は線を引く区間ごとに実線で描く(両端が余りを受け持つ CADWe'll の描き方、[PaperStroke.pieces])
+                g2d.stroke = strokeFor(1, line.lineWidth)
+                val ux = (line.x2 - line.x1) / len; val uy = (line.y2 - line.y1) / len
+                for (pc in pieces) {
+                    val a = pc[0] * k; val b = pc[1] * k
+                    g2d.draw(Line2D.Double(line.x1 + ux * a, line.y1 + uy * a, line.x1 + ux * b, line.y1 + uy * b))
+                }
             } else {
+                g2d.stroke = strokeFor(line.lineType, line.lineWidth, len)
                 g2d.draw(Line2D.Double(line.x1, line.y1, line.x2, line.y2))
             }
         }
@@ -618,7 +647,7 @@ class AwtCadPanel : JPanel() {
             g2d.stroke = strokeFor(circle.lineType, circle.lineWidth)
             g2d.color = aciToAwtColor(circle.color)
             val d = circle.radius * 2.0
-            g2d.draw(Ellipse2D.Double(
+            drawCurve(g2d, Ellipse2D.Double(
                 circle.centerX - circle.radius,
                 circle.centerY - circle.radius,
                 d, d
@@ -641,7 +670,7 @@ class AwtCadPanel : JPanel() {
             if (sweepAngle <= 0) sweepAngle += 360.0
 
             // Arc2D は開始角度と extent（スイープ角度）で指定
-            g2d.draw(Arc2D.Double(
+            drawCurve(g2d, Arc2D.Double(
                 arc.centerX - arc.radius,
                 arc.centerY - arc.radius,
                 d, d,
@@ -649,6 +678,13 @@ class AwtCadPanel : JPanel() {
                 Arc2D.OPEN
             ))
         }
+    }
+
+    /** 円・円弧を描く。[curveGridDpi] があれば格子に丸めた折れ線([CurveGrid.gridPolyline])、無ければそのまま */
+    private fun drawCurve(g2d: Graphics2D, shape: Shape) {
+        val dpi = curveGridDpi
+        if (dpi == null) { g2d.draw(shape); return }
+        CurveGrid.gridPolyline(shape, g2d.transform, 72.0 / dpi)?.let { g2d.draw(it) }
     }
 
     private fun drawPolylines(g2d: Graphics2D, polylines: List<DxfLwPolyline>) {
@@ -785,7 +821,8 @@ class AwtCadPanel : JPanel() {
                         val outline = textLayout.getOutline(AffineTransform.getTranslateInstance(alignedX, baselineY))
                         sink += DrawnText.Glyph('\u0000', toWorldCorners(g2d, outline.bounds2D), toWorldShape(g2d, outline))
                     }
-                    textLayout.draw(g2d, alignedX.toFloat(), baselineY.toFloat())
+                    if (textSizeDpi != null) drawPaperString(g2d, text.text, font, alignedX, baselineY)
+                    else textLayout.draw(g2d, alignedX.toFloat(), baselineY.toFloat())
                 } else {
                     var cx = alignedX
                     text.text.forEachIndexed { i, c ->
@@ -826,14 +863,32 @@ class AwtCadPanel : JPanel() {
             g2d.transform = saved
         }
         if (scaleX == 1.0) {
-            g2d.drawString(c.toString(), x.toFloat(), baseline.toFloat())
+            drawPaperString(g2d, c.toString(), f, x, baseline)
         } else {
             val saved = g2d.transform
             g2d.translate(x, baseline)
             g2d.scale(scaleX, 1.0)
-            g2d.drawString(c.toString(), 0f, 0f)
+            drawPaperString(g2d, c.toString(), f, 0.0, 0.0)
             g2d.transform = saved
         }
+        g2d.font = font
+    }
+
+    /**
+     * 文字列を (x, baseline) に描く。[textSizeDpi] がある時は、いまの変換の縦方向の倍率 s(紙 pt / ワールド単位)で
+     * 変換を割り、字の大きさを紙 pt にして [paperFontSizePt] で丸めてから描く。無ければそのまま drawString。
+     */
+    private fun drawPaperString(g2d: Graphics2D, s: String, font: Font, x: Double, baseline: Double) {
+        val dpi = textSizeDpi
+        val t = g2d.transform
+        val k = Math.hypot(t.shearX, t.scaleY)
+        if (dpi == null || k <= 0.0) { g2d.drawString(s, x.toFloat(), baseline.toFloat()); return }
+        val pt = paperFontSizePt(font.size2D * k, dpi)
+        g2d.translate(x, baseline)
+        g2d.scale(1.0 / k, 1.0 / k)
+        g2d.font = font.deriveFont(pt.toFloat())
+        g2d.drawString(s, 0f, 0f)
+        g2d.transform = t
         g2d.font = font
     }
 
@@ -859,7 +914,15 @@ class AwtCadPanel : JPanel() {
         var y = top
         text.text.forEachIndexed { i, c ->
             if (!c.isWhitespace()) {
-                if (rotatesInVertical(c)) {
+                val beforeSideways = g2d.transform
+                if (text.verticalSideways) {
+                    // 横倒し(縦書きフォントの印が無い縦書き): 全部の字(半角・括弧も)を横書きの字形のまま、
+                    // 字の箱(全角 cw、半角 cw/2)の中心で 90° 右へ回して置く(CADWe'll の PDF、字の向きは列と同じ下向き)
+                    val adv = cw * cadCharWeight(c)
+                    val cx = left + cw / 2.0; val cy = y + cells[i] / 2.0
+                    g2d.rotate(Math.PI / 2, cx, cy)
+                    drawGlyph(g2d, c, font, cx - adv / 2.0, cy - em / 2.0 + asc, cw / size)
+                } else if (rotatesInVertical(c)) {
                     // 90° 右回り: 字の上側が列の右へ向く。字の高さ(em)を列の幅に収める
                     val t = g2d.transform
                     g2d.translate(left + cw * desc / em, y)
@@ -869,6 +932,7 @@ class AwtCadPanel : JPanel() {
                 } else {
                     drawGlyph(g2d, c, font, left, y + asc, cw / size)
                 }
+                g2d.transform = beforeSideways
             }
             y += cells[i] + sp
         }
