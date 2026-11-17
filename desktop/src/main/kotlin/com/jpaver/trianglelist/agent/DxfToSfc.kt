@@ -292,6 +292,19 @@ object DxfToSfc {
         layerMap: Map<String, String> = DenshiLayerMap.DEFAULT,
         now: LocalDateTime = LocalDateTime.now(),
     ): Result {
+        src.texts.forEach { t ->
+            val invalid = SfcSubmissionRules.invalidCharacters(t.text)
+            require(invalid.isEmpty()) {
+                "SFC使用不可文字: 図面=$fileName 文字=${t.text} 文字ID=${t.sourceId} 禁止=${invalid.distinct().joinToString("")}"
+            }
+        }
+        src.preservedSfcFeatures.filter { it.featureType == "text_string_feature" }.forEach { f ->
+            val value = DenshiNohinSfcChecker.splitArgs(f.rawArguments).getOrNull(3).orEmpty()
+            val invalid = SfcSubmissionRules.invalidCharacters(value)
+            require(invalid.isEmpty()) {
+                "SFC使用不可文字: 図面=$fileName 文字=$value 文字ID=${f.sourceId} 禁止=${invalid.distinct().joinToString("")}"
+            }
+        }
         val unmapped = sortedSetOf<String>()
         fun std(layer: String): String = layerMap[layer] ?: layerMap[layer.uppercase()] ?: DenshiLayerMap.standardLayer(layer) ?: run {
             unmapped += layer
@@ -630,6 +643,10 @@ object DxfToSfc {
         apnd("ENDSEC;")
         apnd("END-ISO-10303-21;")
 
+        val submissionErrors = DenshiNohinSfcChecker.checkSubmissionContent(sb.toString()).filter {
+            it.severity == Severity.ERROR && it.ruleId in setOf("E10-TEXT-CHAR", "E11-LAYER-COLOUR", "E11-PART-COLOUR")
+        }
+        require(submissionErrors.isEmpty()) { "SFC変換失敗: 図面=$fileName ${submissionErrors.joinToString("; ")}" }
         return Result(sb.toString(), unmapped, layers, scale, skipped, frameMargins, droppedTitle)
     }
 }

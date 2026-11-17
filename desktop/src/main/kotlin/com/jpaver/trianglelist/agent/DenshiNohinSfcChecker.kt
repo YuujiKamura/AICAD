@@ -74,6 +74,12 @@ object DenshiNohinSfcChecker {
     private data class Ent(val id: Int, val name: String, val args: List<String>)
 
     private val entLine = Regex("""^#(\d+)\s*=\s*(\w+)\((.*)\)\s*$""")
+    private val colourBearingGeometry = setOf(
+        "point_marker_feature", "line_feature", "polyline_feature", "circle_feature", "arc_feature",
+        "ellipse_feature", "ellipse_arc_feature", "text_string_feature", "spline_feature",
+        "clothoid_feature", "linear_dim_feature", "curve_dim_feature", "angular_dim_feature",
+        "radius_dim_feature", "diameter_dim_feature", "label_feature", "balloon_feature",
+    )
     private val nonGeometry = setOf(
         "layer_feature", "pre_defined_colour_feature", "user_defined_colour_feature",
         "pre_defined_font_feature", "user_defined_font_feature", "width_feature",
@@ -86,6 +92,12 @@ object DenshiNohinSfcChecker {
     fun checkFile(file: File): List<DenshiFinding> {
         val text = file.readText(Charset.forName("MS932"))
         return checkContent(text)
+    }
+
+    fun checkSubmissionContent(content: String): List<DenshiFinding> {
+        val ents = parse(content)
+        val layers = ents.filter { it.name == "layer_feature" }.map { it.args.firstOrNull().orEmpty() }
+        return mutableListOf<DenshiFinding>().also { checkSubmissionRules(ents, layers, it) }
     }
 
     fun checkContent(content: String): List<DenshiFinding> {
@@ -102,12 +114,57 @@ object DenshiNohinSfcChecker {
         checkSheet(ents, out)
         checkFrame(ents, layers, out)
         checkAttributes(ents, layers, out)
+        checkSubmissionRules(ents, layers, out)
         checkTextAndDuplicates(ents, out)
         return out
     }
 
     fun report(findings: List<DenshiFinding>): String =
         if (findings.isEmpty()) "OK 電子納品検査 不合格なし" else findings.joinToString("\n")
+
+    private fun checkSubmissionRules(ents: List<Ent>, layers: List<String>, out: MutableList<DenshiFinding>) {
+        ents.filter { it.name in colourBearingGeometry }.forEach { e ->
+            val layer = layers.getOrNull((e.args.firstOrNull()?.toIntOrNull() ?: 0) - 1) ?: return@forEach
+            val colour = e.args.getOrNull(1)?.toIntOrNull() ?: return@forEach
+            if (!SfcSubmissionRules.allowedColour(layer, colour)) out += DenshiFinding(
+                "E11-LAYER-COLOUR", Severity.ERROR, "図形 #${e.id}",
+                "画層 $layer の色として $colour を使用 (許可 ${SfcSubmissionRules.allowedColours[layer]})",
+                "熊本市電子納品チェックソフト 2024.0.01.04 CADチェック"
+            )
+        }
+        ents.filter { it.name == "text_string_feature" }.forEach { e ->
+            val value = e.args.getOrNull(3).orEmpty()
+            val bad = SfcSubmissionRules.invalidCharacters(value).distinct()
+            if (bad.isNotEmpty()) out += DenshiFinding(
+                "E10-TEXT-CHAR", Severity.ERROR, "文字 #${e.id}",
+                "使用できない文字 ${bad.joinToString("")} を含む: $value",
+                "CAD製図基準(案) H16.6 2-3-7(2)"
+            )
+        }
+        // SXF stores a part's members immediately before its sfig_org_feature.
+        val parts = mutableMapOf<String, List<Ent>>()
+        val pending = mutableListOf<Ent>()
+        for (e in ents) {
+            if (e.name == "sfig_org_feature") {
+                parts[e.args.firstOrNull().orEmpty()] = pending.toList()
+                pending.clear()
+            } else if (e.name in colourBearingGeometry) {
+                pending += e
+            }
+        }
+        for (locate in ents.filter { it.name == "sfig_locate_feature" }) {
+            val owner = layers.getOrNull((locate.args.firstOrNull()?.toIntOrNull() ?: 0) - 1) ?: continue
+            val members = parts[locate.args.getOrNull(1).orEmpty()] ?: continue
+            for (member in members) {
+                val colour = member.args.getOrNull(1)?.toIntOrNull() ?: continue
+                if (!SfcSubmissionRules.allowedColour(owner, colour)) out += DenshiFinding(
+                    "E11-PART-COLOUR", Severity.ERROR, "部品 #${locate.id} 内 #${member.id}",
+                    "配置画層 $owner の色として ${colour} を使用 (許可 ${SfcSubmissionRules.allowedColours[owner]})",
+                    "熊本市電子納品チェックソフト 2024.0.01.04 CADチェック"
+                )
+            }
+        }
+    }
 
     // ---- E1 レイヤ名 ----------------------------------------------------
 

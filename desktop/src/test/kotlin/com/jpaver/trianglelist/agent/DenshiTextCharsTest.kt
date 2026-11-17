@@ -73,8 +73,7 @@ class DenshiTextCharsTest {
             assertEquals(after, DenshiTextChars.normalize(before), tag)
             val t = DxfText(1000.0, 50.0, before, 1250.0, layer = "C-BGD", charWidth = if (vertical) 1250.0 else null, charSpacing = if (vertical) 50.0 else 0.0, vertical = vertical)
             val p = DxfParseResult(lines = listOf(DxfLine(0.0, 0.0, 100000.0, 0.0, 7, "C-BGD")), texts = listOf(t))
-            val raw = DxfToSfc.convert(p, "t", "t.sfc").sfc
-            assertTrue(DenshiNohinSfcChecker.checkContent(raw).any { it.ruleId == "E10-TEXT-CHAR" }, "前 $tag")
+            kotlin.test.assertFailsWith<IllegalArgumentException>("前 $tag") { DxfToSfc.convert(p, "t", "t.sfc") }
             val fixed = DrawingNormalize.apply(p)
             assertEquals(1, fixed.textChars, tag)
             val sfc = DxfToSfc.convert(fixed.fixed, "t", "t.sfc").sfc
@@ -102,7 +101,7 @@ class DenshiTextCharsTest {
 
     @Test
     fun `検査 E10 は 指摘される文字が SFC にあれば出て 置き換えた後は出ない`() {
-        fun has(p: DxfParseResult) = DenshiNohinSfcChecker.checkContent(DxfToSfc.convert(p, "t", "t.sfc").sfc).any { it.ruleId == "E10-TEXT-CHAR" }
+        fun has(p: DxfParseResult) = runCatching { DxfToSfc.convert(p, "t", "t.sfc") }.isFailure
         for (t in listOf("①", "改質Ⅱ型", "改質ⅱ型", "15㎝", "ｷﾞｬｯﾌﾟ")) {
             val p = src(t)
             assertTrue(has(p), "前 $t")
