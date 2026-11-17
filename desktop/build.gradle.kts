@@ -15,6 +15,7 @@ dependencies {
     // tfv/SFC → PDF(DrawingPdfExporter): Graphics2D を PDF のベクタ・埋込フォント文字にする。Apache-2.0
     implementation("de.rototor.pdfbox:graphics2d:3.0.5")
     implementation("com.google.code.gson:gson:2.10.1")
+    implementation("org.xerial:sqlite-jdbc:3.47.1.0")
 
     // LWJGL (OpenGL viewer)
     val lwjglVersion = "3.3.4"

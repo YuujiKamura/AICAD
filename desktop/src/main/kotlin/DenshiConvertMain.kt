@@ -13,6 +13,42 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
+    if (args.isNotEmpty() && args[0] == "--disk1-verify") {
+        val rest = args.drop(1)
+        var disk1Path: String? = null
+        var photoDbPath: String? = null
+        var dns2Path: String? = null
+        var i = 0
+        while (i < rest.size) {
+            when (rest[i]) {
+                "--photo-db" -> { photoDbPath = rest.getOrNull(i + 1); i += 2 }
+                "--dns2" -> { dns2Path = rest.getOrNull(i + 1); i += 2 }
+                else -> {
+                    if (rest[i].startsWith("--") || disk1Path != null) {
+                        System.err.println("usage: --disk1-verify <Disk1 フォルダ> --photo-db <photo.db> [--dns2 <DNS2>]")
+                        exitProcess(64)
+                    }
+                    disk1Path = rest[i]; i++
+                }
+            }
+        }
+        if (disk1Path == null || photoDbPath == null) {
+            System.err.println("usage: --disk1-verify <Disk1 フォルダ> --photo-db <photo.db> [--dns2 <DNS2>]")
+            exitProcess(64)
+        }
+        try {
+            val result = com.jpaver.trianglelist.agent.Disk1Verifier.verify(
+                File(disk1Path),
+                File(photoDbPath),
+                dns2Path?.let(::File)
+            )
+            result.lines().forEach { println(it) }
+            exitProcess(if (result.ok) 0 else 2)
+        } catch (e: Exception) {
+            System.err.println("失敗: ${e.message}")
+            exitProcess(2)
+        }
+    }
     if (args.isNotEmpty() && args[0] == "--snapshot") {
         try {
             val (code, lines) = com.jpaver.trianglelist.agent.DrawingSnapshots.runCli(args.drop(1))

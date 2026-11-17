@@ -1,0 +1,5 @@
+# Baseline of empty catch blocks in AICAD (file:trimmed_line)
+desktop/src/main/kotlin/CsvToDxfMain.kt:} catch (_: NumberFormatException) { /* skip */ }
+desktop/src/main/kotlin/Main.kt:try { socket.close() } catch (_: Exception) {}
+desktop/src/main/kotlin/com/jpaver/trianglelist/agent/OracleMailbox.kt:for (d in candidates) { val dst=File(to,d.name); try { val j=obj(File(d,"job.json")); require(j.get("id").asString==d.name && j.get("種別").asString in kinds); j.getAsJsonArray("入力").forEach { x -> val o=x.asJsonObject; val n=safeName(o.get("名前").asString); val b=bytes(File(File(d,"入力"),n)); require(hash(b)==o.get("sha256").asString) }; Files.move(d.toPath(),dst.toPath()); println(d.name); return 0 } catch (_: Exception) { } }
+desktop/src/main/kotlin/com/jpaver/trianglelist/cadview/ExternalCadView.kt:} catch (_: Exception) { }
