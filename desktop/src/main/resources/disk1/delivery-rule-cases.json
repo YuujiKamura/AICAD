@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "description": "AICAD (Disk1Rules.kt) と PHOTOAI (PhotoDeliveryRules.cs) が共有する XML 文字・桁数検査例",
+  "cases": [
+    { "id": "ascii_basic", "field": "写真タイトル", "value": "No.24-1 (Test) & A/B", "allowed": true },
+    { "id": "jis0208_kanji_tilde", "field": "撮影箇所", "value": "No.10～No.12 サンプル市", "allowed": true },
+    { "id": "jis0208_degree_c", "field": "施工管理値", "value": "185℃", "allowed": true },
+    { "id": "fullwidth_digit", "field": "撮影箇所", "value": "No.１", "allowed": false },
+    { "id": "fullwidth_upper", "field": "写真タイトル", "value": "Ａブロック", "allowed": false },
+    { "id": "fullwidth_lower", "field": "写真タイトル", "value": "ａテスト", "allowed": false },
+    { "id": "halfwidth_katakana", "field": "写真タイトル", "value": "ｱｽﾌｧﾙﾄ", "allowed": false },
+    { "id": "wave_dash_u301c", "field": "撮影箇所", "value": "No.1\u301CNo.2", "allowed": false },
+    { "id": "nec_kabu", "field": "撮影箇所", "value": "㈱テスト", "allowed": false },
+    { "id": "nec_circled_1", "field": "写真タイトル", "value": "①状況", "allowed": false },
+    { "id": "nec_sqm", "field": "施工管理値", "value": "100㎡", "allowed": false },
+    { "id": "nec_mm", "field": "施工管理値", "value": "50㎜", "allowed": false },
+    { "id": "ibm_hashigodaka", "field": "撮影箇所", "value": "髙橋", "allowed": false },
+    { "id": "emoji_camera", "field": "写真タイトル", "value": "📷撮影", "allowed": false },
+    { "id": "length_127_ok", "field": "写真タイトル", "value": "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめも", "allowed": true },
+    { "id": "length_128_ng", "field": "写真タイトル", "value": "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわをんあいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもや", "allowed": false },
+    { "id": "length_mixed_width_ok", "field": "施工管理値", "value": "基準高(V1): 設計 48.384m・実測 48.386m、基準高(V2): 設計 48.418m・実測 48.419m、基準高(V3): 設計 48.468m・実測 48.469m、基準高(V4): 設計 48.518m・実測 48.520m、基準高(V5): 設計 48.557m・実測 48.555m", "allowed": true }
+  ]
+}

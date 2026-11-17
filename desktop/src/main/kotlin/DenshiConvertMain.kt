@@ -49,6 +49,74 @@ fun main(args: Array<String>) {
             exitProcess(2)
         }
     }
+    if (args.isNotEmpty() && args[0] == "--disk1-ledger-export") {
+        val rest = args.drop(1)
+        var dssPath: String? = null
+        var outPath: String? = null
+        var i = 0
+        while (i < rest.size) {
+            when (rest[i]) {
+                "--dss" -> { dssPath = rest.getOrNull(i + 1); i += 2 }
+                "--out" -> { outPath = rest.getOrNull(i + 1); i += 2 }
+                else -> {
+                    System.err.println("usage: --disk1-ledger-export --dss <DSS フォルダ> --out <ledger.json>")
+                    exitProcess(64)
+                }
+            }
+        }
+        if (dssPath == null || outPath == null) {
+            System.err.println("usage: --disk1-ledger-export --dss <DSS フォルダ> --out <ledger.json>")
+            exitProcess(64)
+        }
+        try {
+            val ledger = com.jpaver.trianglelist.agent.Disk1Ledger.exportFromDss(File(dssPath))
+            val outFile = File(outPath)
+            com.jpaver.trianglelist.agent.Disk1Ledger.saveJson(ledger, outFile)
+            println("ok out=${outFile.path} drawings=${ledger.drawings.size} drawingf=${ledger.drawingf.size} plans=${ledger.plans.size} meets=${ledger.meets.size}")
+            exitProcess(0)
+        } catch (e: Exception) {
+            System.err.println("失敗: ${e.message}")
+            exitProcess(2)
+        }
+    }
+    if (args.isNotEmpty() && args[0] == "--disk1-build") {
+        val rest = args.drop(1)
+        var ledgerPath: String? = null
+        var photoDbPath: String? = null
+        var outPath: String? = null
+        var provisionalOrder = false
+        var i = 0
+        while (i < rest.size) {
+            when (rest[i]) {
+                "--ledger" -> { ledgerPath = rest.getOrNull(i + 1); i += 2 }
+                "--photo-db" -> { photoDbPath = rest.getOrNull(i + 1); i += 2 }
+                "--out" -> { outPath = rest.getOrNull(i + 1); i += 2 }
+                "--provisional-order" -> { provisionalOrder = true; i++ }
+                else -> {
+                    System.err.println("usage: --disk1-build --ledger <ledger.json> --photo-db <photo.db> --out <Disk1 出力フォルダ> [--provisional-order]")
+                    exitProcess(64)
+                }
+            }
+        }
+        if (ledgerPath == null || photoDbPath == null || outPath == null) {
+            System.err.println("usage: --disk1-build --ledger <ledger.json> --photo-db <photo.db> --out <Disk1 出力フォルダ> [--provisional-order]")
+            exitProcess(64)
+        }
+        try {
+            val ledger = com.jpaver.trianglelist.agent.Disk1Ledger.loadJson(File(ledgerPath))
+            val summary = com.jpaver.trianglelist.agent.Disk1Builder.build(
+                ledger,
+                File(photoDbPath),
+                File(outPath),
+                provisionalOrder = provisionalOrder
+            )
+            println(summary.oneLine())
+            exitProcess(0)
+        } catch (e: Exception) {
+            System.err.println("失敗: ${e.message}")
+            exitProcess(2)
+        }
+    }
     if (args.isNotEmpty() && args[0] == "--snapshot") {
         try {
             val (code, lines) = com.jpaver.trianglelist.agent.DrawingSnapshots.runCli(args.drop(1))

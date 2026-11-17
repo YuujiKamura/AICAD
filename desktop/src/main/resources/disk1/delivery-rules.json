@@ -1,0 +1,38 @@
+{
+  "schemaVersion": 1,
+  "standards": {
+    "kumamotoGuideline": "R7.4",
+    "constXml": "土木200406-01",
+    "drawXml": "土木200406-01",
+    "photoXml": "土木200601-01",
+    "surveyCodeWorld": "01",
+    "photoMajorCategory": "工事"
+  },
+  "fileLimitsBytes": {
+    "photoJpg": 1048576,
+    "drawingSfc": 83886080,
+    "documentPdf": 10485760
+  },
+  "naming": {
+    "drawingSfc": "^[A-Z0-9_]{1,8}\\.SFC$",
+    "photoJpg": "^P\\d{7}\\.JPG$",
+    "planPdf": "^PLA\\d{2}_\\d{2}\\.PDF$",
+    "meetPdf": "^M\\d{4}_\\d{2}\\.PDF$"
+  },
+  "formats": {
+    "date": "^\\d{4}-\\d{2}-\\d{2}$",
+    "constNumberKumamoto": "^[A-Za-z0-9]{21}$",
+    "addressCode": "^\\d{5}$",
+    "orgCode": "^\\d{8}$",
+    "coord": "^\\d{7,8}$",
+    "targetKsh": "^\\d{3}$",
+    "orderYear": "^\\d{4}$"
+  },
+  "photoFieldMaxChars": 127,
+  "xmlCharPolicy": {
+    "allowAsciiPrintable": true,
+    "allowHalfWidthKatakana": false,
+    "allowFullWidthAlphanumeric": false,
+    "allowCp932NecOrIbmExtensions": false
+  }
+}
