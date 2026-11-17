@@ -1,5 +1,17 @@
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 
+val deliveryRulesDir = file("../../DENSHIAI/src/main/resources/disk1")
+val syncDeliveryRules by tasks.registering(Copy::class) {
+    val sourceDir = providers.gradleProperty("denshiaiRulesDir").map { file(it) }.orElse(deliveryRulesDir)
+    from(sourceDir) { include("delivery-rules.json", "delivery-rule-cases.json") }
+    into(layout.buildDirectory.dir("generated/delivery-rules"))
+    doFirst {
+        val source = sourceDir.get()
+        for (name in listOf("delivery-rules.json", "delivery-rule-cases.json"))
+            require(source.resolve(name).isFile) { "DENSHIAI rule source missing: ${source.resolve(name)}" }
+    }
+}
+
 plugins {
     id("org.jetbrains.kotlin.jvm")
     id("org.jetbrains.compose")
@@ -41,6 +53,8 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation(kotlin("test"))
 }
+
+sourceSets.main { resources.srcDir(syncDeliveryRules) }
 
 compose.desktop {
     application {

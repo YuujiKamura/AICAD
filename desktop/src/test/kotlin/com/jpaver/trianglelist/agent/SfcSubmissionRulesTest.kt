@@ -7,8 +7,19 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertContains
+import com.google.gson.JsonParser
 
 class SfcSubmissionRulesTest {
+    @Test fun sharedDeliveryRuleCases() {
+        val stream = requireNotNull(javaClass.getResourceAsStream("/delivery-rule-cases.json"))
+        val cases = stream.bufferedReader(Charsets.UTF_8).use { JsonParser.parseReader(it).asJsonObject }
+        assertEquals(1, cases.get("schemaVersion").asInt)
+        for (item in cases.getAsJsonArray("cases")) {
+            val c = item.asJsonObject
+            assertEquals(c.get("allowed").asBoolean, SfcSubmissionRules.xmlValueAllowed(c.get("field").asString, c.get("value").asString), c.get("id").asString)
+        }
+    }
+
     @Test fun characterClasses() {
         val cases = mapOf(
             "A09" to false, "漢字かなカナ" to false, "ｶﾅ" to true,
