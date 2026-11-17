@@ -13,41 +13,9 @@ import kotlin.system.exitProcess
  * 終了コード: 0=合格(警告のみ含む) 2=不合格または失敗
  */
 fun main(args: Array<String>) {
-    if (args.isNotEmpty() && args[0] == "--disk1-verify") {
-        val rest = args.drop(1)
-        var disk1Path: String? = null
-        var photoDbPath: String? = null
-        var dns2Path: String? = null
-        var i = 0
-        while (i < rest.size) {
-            when (rest[i]) {
-                "--photo-db" -> { photoDbPath = rest.getOrNull(i + 1); i += 2 }
-                "--dns2" -> { dns2Path = rest.getOrNull(i + 1); i += 2 }
-                else -> {
-                    if (rest[i].startsWith("--") || disk1Path != null) {
-                        System.err.println("usage: --disk1-verify <Disk1 フォルダ> --photo-db <photo.db> [--dns2 <DNS2>]")
-                        exitProcess(64)
-                    }
-                    disk1Path = rest[i]; i++
-                }
-            }
-        }
-        if (disk1Path == null || photoDbPath == null) {
-            System.err.println("usage: --disk1-verify <Disk1 フォルダ> --photo-db <photo.db> [--dns2 <DNS2>]")
-            exitProcess(64)
-        }
-        try {
-            val result = com.jpaver.trianglelist.agent.Disk1Verifier.verify(
-                File(disk1Path),
-                File(photoDbPath),
-                dns2Path?.let(::File)
-            )
-            result.lines().forEach { println(it) }
-            exitProcess(if (result.ok) 0 else 2)
-        } catch (e: Exception) {
-            System.err.println("失敗: ${e.message}")
-            exitProcess(2)
-        }
+    if (args.isNotEmpty() && (args[0] == "--disk1-verify" || args[0] == "--disk1-build")) {
+        System.err.println("${args[0]} は独立プロジェクト DENSHIAI (~/DENSHIAI) へ移行しました。denshiai.bat を使用してください。")
+        exitProcess(64)
     }
     if (args.isNotEmpty() && args[0] == "--disk1-ledger-export") {
         val rest = args.drop(1)
@@ -73,44 +41,6 @@ fun main(args: Array<String>) {
             val outFile = File(outPath)
             com.jpaver.trianglelist.agent.Disk1Ledger.saveJson(ledger, outFile)
             println("ok out=${outFile.path} drawings=${ledger.drawings.size} drawingf=${ledger.drawingf.size} plans=${ledger.plans.size} meets=${ledger.meets.size}")
-            exitProcess(0)
-        } catch (e: Exception) {
-            System.err.println("失敗: ${e.message}")
-            exitProcess(2)
-        }
-    }
-    if (args.isNotEmpty() && args[0] == "--disk1-build") {
-        val rest = args.drop(1)
-        var ledgerPath: String? = null
-        var photoDbPath: String? = null
-        var outPath: String? = null
-        var provisionalOrder = false
-        var i = 0
-        while (i < rest.size) {
-            when (rest[i]) {
-                "--ledger" -> { ledgerPath = rest.getOrNull(i + 1); i += 2 }
-                "--photo-db" -> { photoDbPath = rest.getOrNull(i + 1); i += 2 }
-                "--out" -> { outPath = rest.getOrNull(i + 1); i += 2 }
-                "--provisional-order" -> { provisionalOrder = true; i++ }
-                else -> {
-                    System.err.println("usage: --disk1-build --ledger <ledger.json> --photo-db <photo.db> --out <Disk1 出力フォルダ> [--provisional-order]")
-                    exitProcess(64)
-                }
-            }
-        }
-        if (ledgerPath == null || photoDbPath == null || outPath == null) {
-            System.err.println("usage: --disk1-build --ledger <ledger.json> --photo-db <photo.db> --out <Disk1 出力フォルダ> [--provisional-order]")
-            exitProcess(64)
-        }
-        try {
-            val ledger = com.jpaver.trianglelist.agent.Disk1Ledger.loadJson(File(ledgerPath))
-            val summary = com.jpaver.trianglelist.agent.Disk1Builder.build(
-                ledger,
-                File(photoDbPath),
-                File(outPath),
-                provisionalOrder = provisionalOrder
-            )
-            println(summary.oneLine())
             exitProcess(0)
         } catch (e: Exception) {
             System.err.println("失敗: ${e.message}")
