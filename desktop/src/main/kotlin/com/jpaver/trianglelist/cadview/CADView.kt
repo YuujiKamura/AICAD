@@ -32,6 +32,9 @@ import androidx.compose.ui.graphics.Matrix
 fun CADView(
     parseResult: DxfParseResult,
     modifier: Modifier = Modifier,
+    rasterUnderlay: RasterUnderlay? = null,
+    placingRaster: Boolean = false,
+    onRasterPoint: ((Double, Double) -> Unit)? = null,
     debugMode: Boolean = false,
     showLabelBoxes: Boolean = false,
     initialScale: Float? = null,
@@ -205,17 +208,17 @@ fun CADView(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(editable, rubberBand, selectedIndices) {
+                .pointerInput(editable, rubberBand, selectedIndices, placingRaster) {
                     detectDragGestures(
                         onDragStart = { pos ->
-                            if (editable && rubberBand) {
+                            if (!placingRaster && editable && rubberBand) {
                                 bandStart = pos
                                 bandNow = pos
                             }
                         },
                         onDragEnd = {
                             val s = bandStart; val e = bandNow
-                            if (editable && rubberBand && s != null && e != null) {
+                            if (!placingRaster && editable && rubberBand && s != null && e != null) {
                                 val mx1 = ((s.x - offset.x) / scale).toDouble()
                                 val my1 = (-(s.y - offset.y) / scale).toDouble()
                                 val mx2 = ((e.x - offset.x) / scale).toDouble()
@@ -227,7 +230,9 @@ fun CADView(
                         onDragCancel = { bandStart = null; bandNow = null }
                     ) { change, dragAmount ->
                         change.consume()
-                        if (editable && rubberBand) {
+                        if (placingRaster) {
+                            // Do not move selected CAD entities while placing the raster.
+                        } else if (editable && rubberBand) {
                             // 範囲選択中: 帯を伸ばすだけ。図面は動かさない
                             bandNow = (bandNow ?: change.position) + dragAmount
                         } else if (editable && selectedIndices.isNotEmpty()) {
@@ -243,13 +248,17 @@ fun CADView(
                         }
                     }
                 }
-                .pointerInput(editable, rubberBand) {
-                    if (editable && !rubberBand) {
+                .pointerInput(editable, rubberBand, placingRaster) {
+                    if (placingRaster || (editable && !rubberBand)) {
                         detectTapGestures { pos ->
                             val mx = ((pos.x - offset.x) / scale).toDouble()
                             val my = (-(pos.y - offset.y) / scale).toDouble()
-                            val tol = (12f / scale).toDouble()
-                            onPick?.invoke(com.jpaver.trianglelist.agent.AgentEdit.hitTest(mx, my, tol))
+                            if (placingRaster) {
+                                onRasterPoint?.invoke(mx, my)
+                            } else {
+                                val tol = (12f / scale).toDouble()
+                                onPick?.invoke(com.jpaver.trianglelist.agent.AgentEdit.hitTest(mx, my, tol))
+                            }
                         }
                     }
                 }
@@ -288,6 +297,20 @@ fun CADView(
                 scale(scale, scale)
             }
             drawContext.transform.transform(viewMatrix)
+
+            // Image origin is its top-left; CAD model Y increases upward.
+            rasterUnderlay?.let { raster ->
+                val p = raster.placement
+                drawContext.canvas.save()
+                drawContext.transform.translate(p.x.toFloat(), -(p.y + p.height).toFloat())
+                drawContext.transform.scale(
+                    (p.width / raster.image.width).toFloat(),
+                    (p.height / raster.image.height).toFloat(),
+                    Offset.Zero
+                )
+                drawImage(raster.bitmap, alpha = p.opacity)
+                drawContext.canvas.restore()
+            }
 
             // 1000mm固定グリッド（ワールド座標）
             val gridSpacing = 1000f  // 1000mm = 1m

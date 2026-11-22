@@ -14,6 +14,9 @@ import javax.swing.JPanel
  */
 class AwtCadPanel : JPanel() {
 
+    private var rasterUnderlay: RasterUnderlay? = null
+    fun setRasterUnderlay(value: RasterUnderlay?) { rasterUnderlay = value; repaint() }
+
     private var parseResult: DxfParseResult? = null
     private var flippedData: DxfParseResult? = null
 
@@ -470,6 +473,18 @@ class AwtCadPanel : JPanel() {
             scale(scale, scale)
         }
         g2d.transform(viewTransform)
+
+        rasterUnderlay?.let { raster ->
+            val p = raster.placement
+            val before = g2d.composite
+            g2d.composite = AlphaComposite.getInstance(AlphaComposite.SRC_OVER, p.opacity)
+            val placement = AffineTransform().apply {
+                translate(p.x, -(p.y + p.height))
+                scale(p.width / raster.image.width, p.height / raster.image.height)
+            }
+            g2d.drawImage(raster.image, placement, null)
+            g2d.composite = before
+        }
 
         // グリッド描画
         if (showGuides) drawGrid(g2d)

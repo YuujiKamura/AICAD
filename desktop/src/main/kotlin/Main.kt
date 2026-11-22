@@ -16,6 +16,8 @@ import androidx.compose.ui.window.rememberWindowState
 import com.jpaver.trianglelist.cadview.CADView
 import com.jpaver.trianglelist.cadview.CADViewAwt
 import com.jpaver.trianglelist.cadview.ViewStateManager
+import com.jpaver.trianglelist.cadview.RasterUnderlay
+import com.jpaver.trianglelist.cadview.RasterPlacement
 import com.jpaver.trianglelist.dxf.DxfParseResult
 import com.jpaver.trianglelist.agent.AgentLayers
 import com.jpaver.trianglelist.agent.AgentEdit
@@ -164,6 +166,73 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
     var showLabelBoxes by remember { mutableStateOf(false) }
     var currentFile by remember { mutableStateOf<File?>(null) }
     var lastModified by remember { mutableStateOf(0L) }
+    var rasterUnderlay by remember { mutableStateOf<RasterUnderlay?>(null) }
+    var placingRaster by remember { mutableStateOf(false) }
+    var firstRasterPoint by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var rasterLoadError by remember { mutableStateOf<String?>(null) }
+    var rasterOwner by remember { mutableStateOf<String?>(null) }
+
+    fun suggestedPlacement(file: File): RasterPlacement {
+        val image = javax.imageio.ImageIO.read(file) ?: error("対応していない画像形式です")
+        val r = parseResult ?: error("先に図面を開いてください")
+        val xs = mutableListOf<Double>(); val ys = mutableListOf<Double>()
+        r.lines.forEach { xs.add(it.x1); xs.add(it.x2); ys.add(it.y1); ys.add(it.y2) }
+        r.lwPolylines.forEach { poly -> poly.vertices.forEach { (x, y) -> xs.add(x); ys.add(y) } }
+        r.circles.forEach { xs.add(it.centerX-it.radius); xs.add(it.centerX+it.radius); ys.add(it.centerY-it.radius); ys.add(it.centerY+it.radius) }
+        require(xs.isNotEmpty() && ys.isNotEmpty()) { "配置の目安となる図形がありません" }
+        val minX = xs.min(); val maxX = xs.max(); val minY = ys.min(); val maxY = ys.max()
+        require(maxX > minX && maxY > minY) { "図面の範囲を取得できません" }
+        val factor = minOf((maxX-minX)/image.width, (maxY-minY)/image.height)
+        val w = image.width*factor; val h = image.height*factor
+        return RasterPlacement((minX+maxX-w)/2, (minY+maxY-h)/2, w, h, 0.65f)
+    }
+
+    fun parseRasterPlacement(value: String): RasterPlacement {
+        val parts = value.trim().split(Regex("[,\\s]+"))
+        require(parts.size == 5) { "左下X, 左下Y, 幅, 高さ, 不透明度の5項目が必要です" }
+        return RasterPlacement(parts[0].toDouble(), parts[1].toDouble(), parts[2].toDouble(), parts[3].toDouble(), parts[4].toFloat())
+    }
+    fun placementText(p: RasterPlacement) = "${p.x}, ${p.y}, ${p.width}, ${p.height}, ${p.opacity}"
+    fun promptRasterPlacement(p: RasterPlacement): RasterPlacement? {
+        val value = javax.swing.JOptionPane.showInputDialog(awtWindow,
+            "左下X, 左下Y, 幅, 高さ, 不透明度 (0〜1)\n初期配置は概算です。位置合わせを確認してください。",
+            placementText(p)) ?: return null
+        return parseRasterPlacement(value)
+    }
+    fun saveRasterConfig(file: File, raster: RasterUnderlay) {
+        val p = raster.placement
+        val props = java.util.Properties().apply {
+            val relative = runCatching { file.absoluteFile.parentFile.toPath().relativize(raster.file.toPath()).toString() }
+                .getOrElse { raster.file.absolutePath }
+            setProperty("image", relative); setProperty("x", p.x.toString()); setProperty("y", p.y.toString())
+            setProperty("width", p.width.toString()); setProperty("height", p.height.toString()); setProperty("opacity", p.opacity.toString())
+        }
+        file.outputStream().use { props.store(it, "AICAD background image, model units") }
+    }
+    fun loadRasterConfig(file: File): RasterUnderlay {
+        val props = java.util.Properties().apply { file.inputStream().use { load(it) } }
+        val imagePath = props.getProperty("image") ?: error("画像パスがありません")
+        val imageFile = File(imagePath).let { if (it.isAbsolute) it else File(file.absoluteFile.parentFile, imagePath) }
+        val p = RasterPlacement(props.getProperty("x").toDouble(), props.getProperty("y").toDouble(),
+            props.getProperty("width").toDouble(), props.getProperty("height").toDouble(), props.getProperty("opacity").toFloat())
+        return RasterUnderlay.load(imageFile, p)
+    }
+
+    // A saved sidecar is opt-in and belongs to exactly one drawing.
+    // Never carry the previous drawing's background into a different file.
+    LaunchedEffect(currentFile?.absolutePath) {
+        val owner = currentFile?.absolutePath
+        if (rasterOwner != owner) {
+            rasterUnderlay = null; placingRaster = false; firstRasterPoint = null; rasterLoadError = null
+            val sidecar = currentFile?.let { File(it.absolutePath + ".background.properties") }
+            if (sidecar?.isFile == true) {
+                try { rasterUnderlay = loadRasterConfig(sidecar) }
+                catch (e: Exception) { rasterLoadError = "背景を開けません: ${e.message}" }
+            }
+            rasterOwner = owner
+        }
+    }
+
 
     // サンプル切替 (2026-08-28 user「そのつど作り直すよりビューワーにリスト UI を持たせて
     // 切り替えられるようにしたほうが良い」)。自動配置の効き目は「同じ図面を ON/OFF で
@@ -340,8 +409,9 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
     LaunchedEffect(Unit) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
-                val server = java.net.ServerSocket(9876, 50, java.net.InetAddress.getByName("127.0.0.1"))
-                println("CP listening on 127.0.0.1:9876")
+                val cpPort = System.getenv("AICAD_CP_PORT")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 9876
+                val server = java.net.ServerSocket(cpPort, 50, java.net.InetAddress.getByName("127.0.0.1"))
+                println("CP listening on 127.0.0.1:$cpPort")
                 while (true) {
                     val socket = server.accept()
                     try {
@@ -356,6 +426,52 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                         println("CP recv: $line")
                         val out = socket.getOutputStream()
                         when {
+                            line.startsWith("background set ") -> {
+                                try {
+                                    val parts = line.removePrefix("background set ").split("|", limit = 2)
+                                    require(parts.size == 2) { "usage: background set x y width height opacity | image-path" }
+                                    require(currentFile != null && parseResult != null) { "先に図面を開いてください" }
+                                    val placement = parseRasterPlacement(parts[0])
+                                    val target = File(parts[1].trim())
+                                    val loaded = RasterUnderlay.load(target, placement)
+                                    rasterOwner = currentFile?.absolutePath; rasterLoadError = null; rasterUnderlay = loaded
+                                    out.write("ok background ${target.absolutePath}\n".toByteArray(Charsets.UTF_8))
+                                } catch (e: Exception) { out.write("error: ${e.message}\n".toByteArray(Charsets.UTF_8)) }
+                            }
+                            line == "background place" -> {
+                                if (rasterUnderlay == null) out.write("error: no background\n".toByteArray(Charsets.UTF_8))
+                                else if (useAwtViewer || (!editMode && currentFile?.extension?.lowercase() in setOf("tfv", "sfc"))) out.write("error: two-point placement is unavailable in this viewer\n".toByteArray(Charsets.UTF_8))
+                                else { placingRaster = true; firstRasterPoint = null; out.write("ok background placement started\n".toByteArray(Charsets.UTF_8)) }
+                            }
+                            line == "background cancel" -> {
+                                placingRaster = false; firstRasterPoint = null
+                                out.write("ok background placement cancelled\n".toByteArray(Charsets.UTF_8))
+                            }
+                            line == "background clear" -> {
+                                rasterOwner = currentFile?.absolutePath; rasterLoadError = null
+                                rasterUnderlay = null; placingRaster = false; firstRasterPoint = null
+                                out.write("ok background cleared\n".toByteArray(Charsets.UTF_8))
+                            }
+                            line == "background state" -> {
+                                val raster = rasterUnderlay
+                                val info = if (raster == null) "none" else "${placementText(raster.placement)} | ${raster.file.absolutePath}"
+                                out.write("ok background $info\n".toByteArray(Charsets.UTF_8))
+                            }
+                            line.startsWith("background save ") -> {
+                                try {
+                                    val raster = rasterUnderlay ?: error("背景画像がありません")
+                                    saveRasterConfig(File(line.removePrefix("background save ").trim()), raster)
+                                    out.write("ok background saved\n".toByteArray(Charsets.UTF_8))
+                                } catch (e: Exception) { out.write("error: ${e.message}\n".toByteArray(Charsets.UTF_8)) }
+                            }
+                            line.startsWith("background load ") -> {
+                                try {
+                                    require(currentFile != null && parseResult != null) { "先に図面を開いてください" }
+                                    val loaded = loadRasterConfig(File(line.removePrefix("background load ").trim()))
+                                    rasterOwner = currentFile?.absolutePath; rasterLoadError = null; rasterUnderlay = loaded
+                                    out.write("ok background loaded\n".toByteArray(Charsets.UTF_8))
+                                } catch (e: Exception) { out.write("error: ${e.message}\n".toByteArray(Charsets.UTF_8)) }
+                            }
                             line.startsWith("open ") -> {
                                 val path = line.removePrefix("open ").trim()
                                 val target = File(path)
@@ -1158,6 +1274,51 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
     MenuBar {
         Menu("ファイル(F)", mnemonic = 'F') {
             Item("CADファイルを開く...", onClick = { showDialog = true })
+            Item("背景画像を読み込む...", onClick = {
+                val dlg = FileDialog(null as Frame?, "背景画像を選択", FileDialog.LOAD)
+                dlg.isVisible = true
+                val directory = dlg.directory; val name = dlg.file
+                if (directory != null && name != null) try {
+                    val file = File(directory, name)
+                    val placement = promptRasterPlacement(suggestedPlacement(file))
+                    if (placement != null) {
+                        val loaded = RasterUnderlay.load(file, placement)
+                        rasterOwner = currentFile?.absolutePath; rasterLoadError = null; rasterUnderlay = loaded
+                    }
+                } catch (e: Exception) { javax.swing.JOptionPane.showMessageDialog(awtWindow, e.message, "背景画像", javax.swing.JOptionPane.ERROR_MESSAGE) }
+                dlg.dispose()
+            })
+            Item("背景を2点で配置", enabled = rasterUnderlay != null && !useAwtViewer && (editMode || currentFile?.extension?.lowercase() !in setOf("tfv", "sfc")), onClick = {
+                placingRaster = true; firstRasterPoint = null
+            })
+            Item("背景の位置・大きさ...", enabled = rasterUnderlay != null, onClick = {
+                try {
+                    val raster = rasterUnderlay
+                    if (raster != null) promptRasterPlacement(raster.placement)?.let { rasterUnderlay = raster.copy(placement = it) }
+                } catch (e: Exception) { javax.swing.JOptionPane.showMessageDialog(awtWindow, e.message, "背景画像", javax.swing.JOptionPane.ERROR_MESSAGE) }
+            })
+            Item("背景設定を保存...", enabled = rasterUnderlay != null, onClick = {
+                val dlg = FileDialog(null as Frame?, "背景設定を保存", FileDialog.SAVE)
+                dlg.directory = currentFile?.parent
+                dlg.file = (currentFile?.name ?: "drawing") + ".background.properties"
+                dlg.isVisible = true
+                val directory = dlg.directory; val name = dlg.file; val raster = rasterUnderlay
+                if (directory != null && name != null && raster != null) try { saveRasterConfig(File(directory, name), raster) }
+                catch (e: Exception) { javax.swing.JOptionPane.showMessageDialog(awtWindow, e.message, "背景画像", javax.swing.JOptionPane.ERROR_MESSAGE) }
+                dlg.dispose()
+            })
+            Item("背景設定を開く...", onClick = {
+                val dlg = FileDialog(null as Frame?, "背景設定を選択", FileDialog.LOAD); dlg.isVisible = true
+                val directory = dlg.directory; val name = dlg.file
+                if (directory != null && name != null) try {
+                    require(currentFile != null) { "先に図面を開いてください" }
+                    val loaded = loadRasterConfig(File(directory, name))
+                    rasterOwner = currentFile?.absolutePath; rasterLoadError = null; rasterUnderlay = loaded
+                }
+                catch (e: Exception) { javax.swing.JOptionPane.showMessageDialog(awtWindow, e.message, "背景画像", javax.swing.JOptionPane.ERROR_MESSAGE) }
+                dlg.dispose()
+            })
+            Item("背景画像を外す", enabled = rasterUnderlay != null, onClick = { rasterOwner = currentFile?.absolutePath; rasterLoadError = null; rasterUnderlay = null; placingRaster = false; firstRasterPoint = null })
             Separator()
             Menu("サンプルを開く") {
                 sampleFiles.forEach { f ->
@@ -1263,6 +1424,17 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
             }
         }
 
+        rasterLoadError?.let { message ->
+            Text(message, color = androidx.compose.ui.graphics.Color.Red)
+        }
+        if (placingRaster) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (firstRasterPoint == null) "背景画像の一方の角をクリック" else "対角をクリック（縦横比は選択位置に従います）")
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = { placingRaster = false; firstRasterPoint = null }) { Text("配置を取消") }
+            }
+        }
+
         // 衝突サマリ + 凡例。boxes on の枠の色が何を意味するかを画面上で対応づける
         // (色だけ出しても「赤が何件で何と当たっているのか」は引きの倍率では読めない)。
         if (showLabelBoxes) {
@@ -1321,11 +1493,27 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                 if (useAwtViewer || (!editMode && currentFile?.extension?.lowercase() in setOf("tfv", "sfc"))) {
                     CADViewAwt(
                         parseResult = result,
+                        rasterUnderlay = rasterUnderlay,
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
                     CADView(
                         parseResult = result,
+                        rasterUnderlay = rasterUnderlay,
+                        placingRaster = placingRaster,
+                        onRasterPoint = { x, y ->
+                            val first = firstRasterPoint
+                            if (first == null) firstRasterPoint = x to y
+                            else {
+                                val raster = rasterUnderlay
+                                val width = kotlin.math.abs(x-first.first); val height = kotlin.math.abs(y-first.second)
+                                if (raster != null && width > 0 && height > 0) {
+                                    rasterUnderlay = raster.copy(placement = RasterPlacement.fromCorners(
+                                        first.first, first.second, x, y, raster.placement.opacity))
+                                }
+                                placingRaster = false; firstRasterPoint = null
+                            }
+                        },
                         debugMode = debugMode,
                         showLabelBoxes = showLabelBoxes,
                         initialScale = initialScale,
