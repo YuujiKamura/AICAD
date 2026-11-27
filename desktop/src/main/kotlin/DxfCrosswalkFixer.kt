@@ -4,8 +4,12 @@ import java.io.File
  * DXF内の横断歩道を修正するツール
  * No.3+11を中央→起点に変更（+2000mmシフト）
  */
-fun main() {
-    val path = "H:/マイドライブ/〇市道 南千反畑町第１号線舗装補修工事/１０測量と設計照査/面積展開図_南千反畑町第１号線.dxf"
+fun main(args: Array<String>) {
+    if (args.isEmpty()) {
+        System.err.println("usage: DxfCrosswalkFixer <file.dxf>  (writes <file>_backup.dxf, then edits <file.dxf> in place)")
+        kotlin.system.exitProcess(2)
+    }
+    val path = args[0]
     val file = File(path)
 
     if (!file.exists()) {

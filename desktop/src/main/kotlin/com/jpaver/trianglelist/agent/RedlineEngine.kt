@@ -208,9 +208,10 @@ object RedlineEngine {
         val redY: Double
         val h: Double
 
-        // 標題欄（タイトル枠）の工事名テキスト（熊本空港線など）を検索
+        // 標題欄（タイトル枠）の工事名テキスト（「一般県道 ○○線」「舗装補修工事」など）を検索
+        val roadName = Regex("""(県道|市道|町道|村道|国道).*線""")
         val titleBoxKouji = parseResult.texts.firstOrNull {
-            it.x > 700.0 && it.y in 85.0..100.0 && (it.text.contains("熊本空港線") || it.text.contains("舗装補修"))
+            it.x > 700.0 && it.y in 85.0..100.0 && (roadName.containsMatchIn(it.text) || it.text.contains("舗装補修"))
         }
 
         if (title.contains("横断図") || titleBoxKouji != null && !title.contains("平面図")) {

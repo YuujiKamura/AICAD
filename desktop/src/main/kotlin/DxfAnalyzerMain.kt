@@ -4,11 +4,11 @@ import com.jpaver.trianglelist.dxf.DxfIndex
 import java.io.File
 
 fun main(args: Array<String>) {
-    val path = if (args.isNotEmpty()) {
-        args[0]
-    } else {
-        "H:/マイドライブ/〇市道 南千反畑町第１号線舗装補修工事/１０測量と設計照査/面積展開図_南千反畑町第１号線.dxf"
+    if (args.isEmpty()) {
+        System.err.println("usage: DxfAnalyzerMain <file.dxf>")
+        kotlin.system.exitProcess(2)
     }
+    val path = args[0]
 
     val file = File(path)
     if (!file.exists()) {

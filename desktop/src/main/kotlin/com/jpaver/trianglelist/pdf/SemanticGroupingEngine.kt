@@ -88,9 +88,9 @@ class SemanticGroupingEngine {
         structured["縮尺"] = "1:$preferredScale"
 
         // 工事名 / 路線名
-        if (allText.contains("熊本空港線") || allText.contains("戸島西工区") || allText.contains("熊本県")) {
-            structured["工事件名"] = "一般県道 熊本空港線（戸島西工区）舗装補修工事（２工区）"
-        }
+        // 表題欄の語のうち「工事」を含む最長のもの(例: 「一般県道 ○○線 舗装補修工事」)
+        titleWords.map { it.text.trim() }.filter { it.contains("工事") && it.length > 2 }.maxByOrNull { it.length }
+            ?.let { structured["工事件名"] = it }
 
         // 図面番号
         val noMatch = Regex("""第\s*(\d+)\s*号""").find(allText)

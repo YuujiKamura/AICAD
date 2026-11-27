@@ -161,10 +161,10 @@ object SemanticStamper {
 
         // 5. 挿入位置の決定:
         // 標題欄または参照テキストと同じ figure 内に配置するため、
-        // 参照テキスト（工事箇所、熊本空港線など、または主図面名）のエンティティ直後を探索する
+        // 参照テキスト（工事箇所、工事名、または主図面名）のエンティティ直後を探索する
         val targetRefText = when {
             options.anchor.startsWith("title-right") || options.anchor.startsWith("title-left") -> layout.mainTitleText
-            else -> listOf("工事箇所", "熊本空港線", "舗装補修", "図面名").firstOrNull { sfcContent.contains(it) }
+            else -> listOf("工事箇所", "舗装補修", "図面名").firstOrNull { sfcContent.contains(it) }
         }
 
         val refRegex = targetRefText?.let {
