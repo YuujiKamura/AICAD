@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
 class DrawingPackageTest {
 
     private val ms932 = Charset.forName("MS932")
-    private val meta = DrawingPackage.Meta(author = "有限会社三雄建設")
+    private val meta = DrawingPackage.Meta(author = "株式会社サンプル建設")
 
     /** 検査に通る SFC(A1・輪郭 20mm・赤い図形あり) を作って書く */
     private fun validSfc(dir: File, name: String): File {
@@ -172,7 +172,7 @@ class DrawingPackageTest {
         try {
             val a = validSfc(dir, "a"); val b = validSfc(dir, "b")
             val mf = File(dir, "m.txt").also {
-                it.writeText("# 注釈\nauthor=有限会社三雄建設\nlatitude=0324844\nlongitude=1304650\n" +
+                it.writeText("# 注釈\nauthor=株式会社サンプル建設\nlatitude=0324844\nlongitude=1304650\n" +
                     "drawing=${a.path}\t実施平面図\tPL\t1\t1/500\ndrawing=${b.path}\t実施舗装展開図\tPL\t4\n", Charsets.UTF_8)
             }
             val r = DrawingPackage.fromManifest(mf, File(dir, "Disk1"))

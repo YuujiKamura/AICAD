@@ -368,7 +368,7 @@ class DxfObject {
               7
             
               8
-            三雄
+            ${dxfLastSavedBy()}
               9
             
             300

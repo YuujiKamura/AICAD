@@ -48,7 +48,7 @@ class Dns2RegisterTest {
         fun put(t: String, vararg rows: Map<String, Any?>) = Dns2Table.open(db, t).apply { rows.forEach { insert(it) }; save() }
         put("DrawKindInfo", mapOf("ID" to 1, "KshName" to "道路\r\n", "DrawKind" to "PL"), mapOf("ID" to 2, "KshName" to "道路\r\n", "DrawKind" to "PF"))
         put("DrawF02", mapOf("InfoID" to 1, "DrawID" to -1), mapOf("InfoID" to 2, "Name" to "C0PL001Z", "LifeCycle" to "C", "ReferenceNumber" to "0",
-            "DrawNumberF" to "001", "RevisonHistory" to "Z", "Maker" to "三雄建設", "Scale" to "1:500", "DrawNumber" to "1",
+            "DrawNumberF" to "001", "RevisonHistory" to "Z", "Maker" to "サンプル建設", "Scale" to "1:500", "DrawNumber" to "1",
             "ContractorExplanation" to "\r\n", "UpdateDate" to 1.0, "SurveyCode" to "01", "DrawID" to 1))
         put("DrawF02_CtrlPts", mapOf("InfoID" to 1), mapOf("InfoID" to 2, "Latitude" to "0324844", "Longitude" to "1304650"))
         put("DrawF02_NewLayer", mapOf("InfoID" to 1), mapOf("InfoID" to 2))
@@ -87,7 +87,7 @@ class Dns2RegisterTest {
             assertEquals(listOf(145, 3, 6, 2, "PC1"), listOf(doc["FldID"], doc["InfoID"], doc["DocType"], doc["SortOrder"], doc["Maker"]), "並びは同じフォルダの最大 + 1")
             assertEquals(Dns2Table.timestamp(now), doc["CreationDate"])
             val info = rows(root, "DrawF02").single { it.values["InfoID"] == 3 }.values
-            assertEquals(listOf("実施舗装展開図", "C", "0", "004", "Z", "1/500", "4", "三雄建設", "01", 1),
+            assertEquals(listOf("実施舗装展開図", "C", "0", "004", "Z", "1/500", "4", "サンプル建設", "01", 1),
                 listOf(info["Name"], info["LifeCycle"], info["ReferenceNumber"], info["DrawNumberF"], info["RevisonHistory"], info["Scale"], info["DrawNumber"], info["Maker"], info["SurveyCode"], info["DrawID"]))
             assertContentEquals("\r\n".toByteArray(), info["ContractorExplanation"] as ByteArray)
             val f = rows(root, "Files").single { it.values["FileID"] == 2 }.values
@@ -136,7 +136,7 @@ class Dns2RegisterTest {
             assertEquals(listOf(160, 2, 1), listOf(doc["FldID"], doc["DocType"], doc["SortOrder"]), "種類は登録先のフォルダの 2。手本の 6 ではない")
             val info = rows(root, "DrawS02").single { it.values["InfoID"] == r.infoId }.values
             assertEquals(3, r.infoId)
-            assertEquals(listOf("（変更）平面図", "C", "0", "001", "1", "1/500", "1", "三雄建設", 1),   // 作成者は手本の行のまま(完成図と同じ)
+            assertEquals(listOf("（変更）平面図", "C", "0", "001", "1", "1/500", "1", "サンプル建設", 1),   // 作成者は手本の行のまま(完成図と同じ)
                 listOf(info["Name"], info["LifeCycle"], info["ReferenceNumber"], info["DrawNumberF"], info["RevisonHistory"], info["Scale"], info["DrawNumber"], info["Maker"], info["DrawID"]))
             assertEquals(beforeF, key(rows(root, "DrawF02")), "完成図の表は変えない")
             assertEquals(listOf("0324844"), rows(root, "DrawS02_CtrlPts").filter { it.values["InfoID"] == 3 }.map { it.values["Latitude"] })

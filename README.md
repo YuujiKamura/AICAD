@@ -70,6 +70,14 @@ Kotlin Compose Desktop で実装された、**AIエージェントとの協調�
 
 ---
 
+## 設定
+
+| 名前 | 既定値 | 説明 |
+|---|---|---|
+| `AICAD_COMPANY`(環境変数)/ `-Daicad.company=...`(システムプロパティ、こちらが優先) | 空 | 書き出す DXF の図面プロパティ「最終保存者」(OBJECTS の `DWGPROPS COOKIE`、グループコード 8)に入れる会社名。改行以降は捨てる |
+
+---
+
 ## テスト
 
 ```powershell

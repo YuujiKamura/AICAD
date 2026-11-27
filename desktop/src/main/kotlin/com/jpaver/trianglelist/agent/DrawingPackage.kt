@@ -135,7 +135,7 @@ object DrawingPackage {
     /**
      * 設定ファイル(UTF-8)から作る。1行1項目、`#` 始まりは注釈。
      * ```
-     * author=有限会社三雄建設
+     * author=株式会社サンプル建設
      * software=AICAD
      * folder=DRAWINGF
      * latitude=0324844
