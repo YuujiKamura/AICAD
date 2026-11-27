@@ -92,4 +92,4 @@ Kotlin Compose Desktop で実装された、**AIエージェントとの協調�
 
 ## ライセンス
 
-MIT License
+MIT License — [`LICENSE`](./LICENSE) を参照。Copyright (c) 2026 Yuuji Kamura
