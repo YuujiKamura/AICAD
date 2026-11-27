@@ -12,19 +12,17 @@ import java.nio.charset.Charset
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 class AllCrossSectionsRedlineTest {
 
-    private val baseDrawingDir = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\提供資料1（9.18）\図面""")
-    private val deployDir = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\照査平面図""")
+    private val baseDrawingDir = LocalData.file("site-a", "１０測量と設計照査/提供資料1（9.18）/図面")
+    private val deployDir = LocalData.file("site-a", "１０測量と設計照査/照査平面図")
     private val outputDir = File("build/redline_test_all")
 
     @Test
     fun `全15測点の横断図に工夫を凝らした設計照査朱書きを一括適用してSFCおよび検証画像を生成する`() {
-        if (!baseDrawingDir.exists()) {
-            println("Skip: Base drawing directory not found")
-            return
-        }
+        LocalData.require(baseDrawingDir)
 
         outputDir.mkdirs()
         deployDir.mkdirs()

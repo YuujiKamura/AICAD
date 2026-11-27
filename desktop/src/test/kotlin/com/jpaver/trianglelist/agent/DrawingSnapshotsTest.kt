@@ -17,6 +17,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 class DrawingSnapshotsTest {
 
@@ -304,7 +305,7 @@ class DrawingSnapshotsTest {
 
     @Test
     fun `real files catches degradation on 1 and 5 and passes repair on 1 and 5`() {
-        val cDir = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中")
+        val cDir = LocalData.file("site-a", "１９実施数量/作成中")
         val refDir = File("_ref")
         fun find(relInC: String): File? {
             val fRef = File(refDir, File(relInC).name)

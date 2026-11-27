@@ -4,6 +4,7 @@ import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 class SfcIntegrityValidatorTest {
 
@@ -95,8 +96,8 @@ END-ISO-10303-21;
 
     @Test
     fun `Google Drive配備の横断図1および横断図2のSFCファイルが完全合格すること`() {
-        val driveDir = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\照査平面図""")
-        if (!driveDir.exists()) return
+        val driveDir = LocalData.file("site-a", "１０測量と設計照査/照査平面図")
+        LocalData.require(driveDir)
 
         val sfc1 = File(driveDir, "02＿横断図（1）_設計照査朱書き.SFC")
         assertTrue(sfc1.exists(), "横断図1が存在すること")

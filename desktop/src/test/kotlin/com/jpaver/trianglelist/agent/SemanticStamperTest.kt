@@ -8,14 +8,15 @@ import kotlin.test.assertTrue
 import com.jpaver.trianglelist.dxf.SfcParser
 import javax.imageio.ImageIO
 import org.junit.Assume.assumeTrue
+import testsupport.LocalData
 
 class SemanticStamperTest {
 
-    private val sampleDir = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中")
+    private val sampleDir = LocalData.file("site-a", "１９実施数量/作成中")
 
     @Test
     fun `モデル空間図面と用紙空間図面の空間レイアウトが正しく認識され乗数が切り替わること`() {
-        if (!sampleDir.isDirectory) return
+        LocalData.require(sampleDir)
 
         val planarFile = File(sampleDir, "完成図面_第1号_平面図.sfc")
         if (planarFile.isFile) {
@@ -51,7 +52,7 @@ class SemanticStamperTest {
 
     @Test
     fun `意味的アンカー指定で朱書きスタンプが正常に打刻され完全性検証にパスすること`() {
-        if (!sampleDir.isDirectory) return
+        LocalData.require(sampleDir)
 
         val planarFile = File(sampleDir, "完成図面_第1号_平面図.sfc")
         if (!planarFile.isFile) return
@@ -91,7 +92,7 @@ class SemanticStamperTest {
 
     @Test
     fun `用紙空間の横断図に対しても外枠突き抜けを起こさずミリメートル単位で作図配置されること`() {
-        if (!sampleDir.isDirectory) return
+        LocalData.require(sampleDir)
 
         val crossSectionFile = File(sampleDir, "完成図面_横断図（1）.SFC")
         if (!crossSectionFile.isFile) return

@@ -13,9 +13,11 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import org.junit.Assume.assumeTrue
+import testsupport.LocalData
 
 /**
- * TfvLayerEditor.separate(条件つき)を実 tfv(熊本空港線 完成図面 横断図(1)(2) の GH 分離前、読み取りのみ)で固定する。
+ * TfvLayerEditor.separate(条件つき)を実 tfv(site-a 完成図面 横断図(1)(2) の GH 分離前、読み取りのみ)で固定する。
  *
  * 軸(generator で積を全件): 対象ファイル {横断図(1), 横断図(2)} × 条件 {接頭辞 GH=, 正規表現 ^DL=(部分), ^NO\.(部分),
  * NO\.[0-9]+.*(完全), type=各種別, color=各 SXF 色, layer=D-BGD, layerid=D-BGD の番号, bbox 全体 / 空, 複数 AND 2 種}
@@ -24,7 +26,7 @@ import kotlin.test.fail
  * 編集件数は tfv の独立図形レコードから数え、条件の意味はテスト側で独立に書いた判定で確かめる。
  */
 class TfvLayerSeparateMatrixTest {
-    private val dir = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中/テスト用")
+    private val dir = LocalData.file("site-a", "１９実施数量/作成中/テスト用")
     private val files = listOf("完成図面_横断図（1）_GH分離前.tfv", "完成図面_横断図（2）_GH分離前.tfv")
     private val newLayer = "分離"
 
@@ -75,7 +77,7 @@ class TfvLayerSeparateMatrixTest {
             assertEquals((e[Kind.LINE] ?: 0) + if (n == files[0]) 4 else 0, dec, "$n (複合寸法の矢印4本を含む)")
             ran++
         }
-        if (ran == 0) println("Skip: 実 tfv が無い環境 (${files.size} 件 skip)")
+        assumeTrue("実 tfv が無い環境ではスキップ (${files.size} 件)", ran > 0)
     }
 
     @Test
@@ -136,7 +138,7 @@ class TfvLayerSeparateMatrixTest {
             }
         }
         println("matrix: ran=$ran zero-hit=$zero skipped-files=$skipped")
-        if (ran == 0) println("Skip: 実 tfv が無い環境 (${files.size} 件 skip)")
+        assumeTrue("実 tfv が無い環境ではスキップ (${files.size} 件)", ran > 0)
     }
 
     /** 原本と結果で中身の違う図形レコードを数える(レイヤ表の塊は除く)。違いは本体 +4,+5(データの 14,15)だけであること */

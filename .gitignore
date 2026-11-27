@@ -37,3 +37,6 @@ Thumbs.db
 /_viewer_fix/
 /_sfc_fix/
 /_restyle/
+
+# Local real-data mapping (see local-data.properties.example)
+/local-data.properties

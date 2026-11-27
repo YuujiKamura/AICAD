@@ -70,6 +70,18 @@ Kotlin Compose Desktop で実装された、**AIエージェントとの協調�
 
 ---
 
+## テスト
+
+```powershell
+.\gradlew.bat :common:allTests :desktop:test
+```
+
+一部のテストは、リポジトリに含めない実データ(現場の図面など)を読みます。置き場所は中立なキーで引き、
+環境変数 `AICAD_DATA_<KEY>`(例 `AICAD_DATA_SITE_A`)か、リポジトリ直下の `local-data.properties`
+(git 管理外。`local-data.properties.example` を写して書く)で設定します。未設定ならそのテストはスキップされます。
+
+---
+
 ## ライセンス
 
 MIT License

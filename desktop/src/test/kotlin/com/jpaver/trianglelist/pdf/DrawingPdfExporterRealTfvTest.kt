@@ -18,9 +18,10 @@ import org.junit.runner.RunWith
 import org.junit.runners.Parameterized
 import java.awt.geom.Point2D
 import java.io.File
+import testsupport.LocalData
 
 /**
- * 実 tfv(熊本空港線 実施 完成図面)を PDF にして、機械で確かめられる不変条件を 入力 × 検査項目 の全組合せで確かめる。
+ * 実 tfv(site-a 実施 完成図面)を PDF にして、機械で確かめられる不変条件を 入力 × 検査項目 の全組合せで確かめる。
  * 入力が無い環境では skip(Assume)。案件フォルダは読むだけ、PDF は一時フォルダに書く。
  * 入力フォルダは環境変数 AICAD_JISSHI_DIR で差し替えられる。
  */
@@ -31,7 +32,7 @@ class DrawingPdfExporterRealTfvTest(private val input: String, private val check
 
     companion object {
         private val DIR = File(System.getenv("AICAD_JISSHI_DIR")
-            ?: """I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１９実施数量\作成中""")
+            ?: LocalData.file("site-a", "１９実施数量/作成中").path)
 
         /** GH 分離後の 5 図面(PDF に GH= が出てはいけない) */
         val INPUTS = listOf(
@@ -175,7 +176,7 @@ class DrawingPdfExporterNegativeControlTest {
     @Test
     fun ghBeforeSeparationShowsGh() {
         val dir = File(System.getenv("AICAD_JISSHI_DIR")
-            ?: """I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１９実施数量\作成中""")
+            ?: LocalData.file("site-a", "１９実施数量/作成中").path)
         val src = File(dir, "テスト用/完成図面_横断図（1）_GH分離前.tfv")
         assumeTrue("input not found (skip): ${src.path}", src.isFile)
         val out = File.createTempFile("aicad_pdf_neg_", ".pdf").also { it.delete(); it.deleteOnExit() }

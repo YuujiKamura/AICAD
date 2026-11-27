@@ -17,6 +17,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import org.junit.Assume.assumeTrue
+import testsupport.LocalData
 
 /**
  * tfv の縦書きの文字を SFC の縦書き(text_string_feature の direct=2)で書く(2026-11-14 の欠陥: 縦書きが direct=1 の横書きで書かれ、
@@ -153,7 +155,7 @@ class SfcVerticalTextTest {
     // ---- 実ファイル ------------------------------------------------------------------------------------
 
     private val dir = File(System.getenv("AICAD_FIDELITY_DIR")
-        ?: "I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中")
+        ?: LocalData.file("site-a", "１９実施数量/作成中").path)
 
     /** 横断図(1)(2) の縦書き件数(2026-11-14 時点の tfv。全部 配置 2(+78)・縦書きフォント 0x40・字の幅 1750・間隔 70)。tfv を直したら数え直す */
     private val pinned = mapOf("完成図面_横断図（1）.tfv" to 15, "完成図面_横断図（2）.tfv" to 23)
@@ -161,7 +163,7 @@ class SfcVerticalTextTest {
     @Test
     fun `実ファイル 横断図の縦書きは全件 direct=2 で件数が tfv と一致し 検査 error 0`() {
         val present = pinned.keys.map { File(dir, it) }.filter { it.isFile }
-        if (present.isEmpty()) { println("SKIP: 実ファイルが無い $dir"); return }
+        assumeTrue("実ファイルが無い環境ではスキップ: $dir", present.isNotEmpty())
         val tmp = Files.createTempDirectory("vtext-real").toFile()
         for (f in present) for (fixFrame in listOf(false, true)) {
             val tag = "${f.name} fixFrame=$fixFrame"

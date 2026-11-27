@@ -15,19 +15,17 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 class No24CrossSectionRedlineTest {
 
-    private val sourceSfcPath = """I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\提供資料1（9.18）\図面\02＿横断図（1）.SFC"""
+    private val sourceSfcPath = LocalData.file("site-a", "１０測量と設計照査/提供資料1（9.18）/図面/02＿横断図（1）.SFC").path
     private val outputDir = File("build/redline_test")
 
     @Test
     fun `NO24横断図に今回測量データを自動朱書きして検証画像を生成する`() {
         val sourceFile = File(sourceSfcPath)
-        if (!sourceFile.exists()) {
-            println("Skip: Source SFC file not found on disk")
-            return
-        }
+        LocalData.require(sourceFile)
 
         outputDir.mkdirs()
         AgentLayers.clearAll()

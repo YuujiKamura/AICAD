@@ -13,6 +13,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.test.Test
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 /**
  * TFVバイナリパース結果と提出原本PDFの視覚的・意味的突き合わせ検証テスト
@@ -24,15 +25,12 @@ import kotlin.test.assertTrue
  */
 class TfvPdfVisualAuditTest {
 
-    private val pdfFile = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\01 照査時_第1号_平面図.pdf""")
-    private val tfvFile = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\照査平面図\01＿平面図.tfv""")
+    private val pdfFile = LocalData.file("site-a", "１０測量と設計照査/01 照査時_第1号_平面図.pdf")
+    private val tfvFile = LocalData.file("site-a", "１０測量と設計照査/照査平面図/01＿平面図.tfv")
 
     @Test
     fun `01_平面図_PDF原本とTFV復元の視覚的差分とテキスト一致度を突合検証する`() {
-        if (!pdfFile.exists() || !tfvFile.exists()) {
-            println("Skip: PDF or TFV file not found on disk")
-            return
-        }
+        LocalData.require(pdfFile); LocalData.require(tfvFile)
 
         val outDir = File("build/test-render").apply { mkdirs() }
         val w = 1682

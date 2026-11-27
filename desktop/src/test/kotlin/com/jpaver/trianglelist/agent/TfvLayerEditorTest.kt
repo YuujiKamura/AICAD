@@ -14,15 +14,17 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 import kotlin.test.fail
+import org.junit.Assume.assumeTrue
+import testsupport.LocalData
 
 /**
- * TfvLayerEditor を実 tfv(熊本空港線 完成図面 横断図(1)(2)、読み取りのみ)で固定する。
+ * TfvLayerEditor を実 tfv(site-a 完成図面 横断図(1)(2)、読み取りのみ)で固定する。
  * 軸: 対象ファイル {横断図(1), 横断図(2)} × prefix {GH=} × 初期状態 {未適用, 適用済} を機械生成して全件回す。
  * 未適用の版は テスト用/<元名>_GH分離前.tfv(置き換え後の元ファイルは適用済なので、退避した版を優先する)。
  */
 class TfvLayerEditorTest {
     private val ms932 = Charset.forName("MS932")
-    private val project = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）")
+    private val project = LocalData.file("site-a")
     private val dir = File(project, "１９実施数量/作成中")
     private val names = listOf("完成図面_横断図（1）", "完成図面_横断図（2）")
     private val prefixes = listOf("GH=")
@@ -48,7 +50,8 @@ class TfvLayerEditorTest {
             val input = if (c.state == "適用済") TfvLayerEditor.separateTexts(orig, c.prefix, "GH", false).bytes else orig
             body(c, orig, input); ran++
         }
-        if (ran == 0) println("Skip: 実 tfv が無い環境") else assertEquals(cases.size, ran, "全ケース回ること")
+        assumeTrue("実 tfv が無い環境ではスキップ", ran > 0)
+        assertEquals(cases.size, ran, "全ケース回ること")
     }
 
     private fun i32(b: ByteArray, o: Int) = ByteBuffer.wrap(b, o, 4).order(ByteOrder.LITTLE_ENDIAN).int
@@ -63,7 +66,7 @@ class TfvLayerEditorTest {
     @Test
     fun `案件の全 tfv でレイヤ表が構造どおり読め 総数欄が件数の和 名前長欄が名前長+1`() {
         val all = project.walkTopDown().filter { it.isFile && it.extension.equals("tfv", true) }.toList()
-        if (all.isEmpty()) { println("Skip: 案件フォルダが無い"); return }
+        assumeTrue("案件フォルダが無い環境ではスキップ", all.isNotEmpty())
         for (f in all) {
             val c = TfvContainer.read(f.readBytes()) ?: continue
             val body = c.sections.flatMap { it.orEmpty() }.filter { it.compressed }

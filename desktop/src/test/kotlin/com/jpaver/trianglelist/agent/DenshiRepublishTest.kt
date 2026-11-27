@@ -9,6 +9,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 /**
  * 図面の作り直しと差し替え([DenshiRepublish])の各経路。
@@ -263,9 +264,9 @@ class DenshiRepublishTest {
     @Test
     fun `実ファイル 横断図(1) 本物の道具で 完了し 縮小画像は 200x200 の JPEG`() {
         val dir = File(System.getenv("AICAD_FIDELITY_DIR")
-            ?: "I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中")
+            ?: LocalData.file("site-a", "１９実施数量/作成中").path)
         val tfv = File(dir, "完成図面_横断図（1）.tfv")
-        if (!tfv.isFile) { println("skip: $tfv が無い"); return }
+        LocalData.require(tfv)
         val e = env()
         try {
             val r = DenshiRepublish.run(DenshiRepublish.Options(tfv, e.target, e.dns2, 1, e.backup), DenshiRepublish.Tools(dexpertRunning = { emptyList() }, now = { now }))

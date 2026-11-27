@@ -13,6 +13,7 @@ import java.nio.ByteOrder
 import kotlin.math.abs
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 /**
  * 劣化した図面の文字の字の幅・間隔を、元の図面の値に戻す(TfvTextRestyle)。
@@ -212,7 +213,7 @@ class TfvTextRestyleTest {
         assertEquals(2, plan.count { it.byShift })
     }
 
-    private val dir = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中/テスト用")
+    private val dir = LocalData.file("site-a", "１９実施数量/作成中/テスト用")
 
     /** 実ファイル(劣化した版を テスト用/ に残したもの)。件数を固定し、文字とポリラインの該当欄以外が 1 バイトも変わらないこと・2 回掛けても同じことを確かめる */
     @Test
@@ -223,6 +224,7 @@ class TfvTextRestyleTest {
             Triple("完成図面_第4号_舗装展開図_字幅修正前.tfv", "実施_第4号_舗装展開図_backup_20261104_1049.tfv", listOf(379, 0, 0, 2, 0, 0, 0, 4)),
             Triple("完成図面_第5号_区画線平面図_字幅修正前.tfv", "実施_第5号_区画線平面図_方位記号移動前.tfv", listOf(203, 2, 0, 3, 340, 13, 109, 1)),
         )
+        LocalData.require(dir)
         for ((degraded, original, expected) in cases) {
             val a = File(dir, degraded); val o = File(dir, original)
             if (!a.isFile || !o.isFile) continue

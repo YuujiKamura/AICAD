@@ -9,6 +9,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 /** 条件の部品・構文・レイヤ名の確かめ(実ファイル不要)。図形の見本 × 条件の積を全件回す */
 class TfvLayerSpecTest {
@@ -94,8 +95,8 @@ class TfvLayerSpecTest {
 
     @Test
     fun `separateFile 0件なら書かず 0件 と分かるエラー 出力先が既にあれば書かない`() {
-        val b = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中/テスト用/完成図面_横断図（1）_GH分離前.tfv")
-            .takeIf { it.isFile }?.readBytes() ?: run { println("Skip: 実 tfv が無い (1 件 skip)"); return }
+        val b = LocalData.file("site-a", "１９実施数量/作成中/テスト用/完成図面_横断図（1）_GH分離前.tfv")
+            .let { LocalData.require(it) }.readBytes()
         val tmp = kotlin.io.path.createTempDirectory("tfvsep").toFile()
         try {
             val inF = File(tmp, "in.tfv").also { it.writeBytes(b) }

@@ -11,6 +11,7 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 /**
  * tfv と変換した SFC の件数突き合わせ([SfcFidelity])。
@@ -20,7 +21,7 @@ import kotlin.test.assertTrue
 class SfcFidelityTest {
     private val ms932 = Charset.forName("MS932")
     private val dir = File(System.getenv("AICAD_FIDELITY_DIR")
-        ?: "I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中")
+        ?: LocalData.file("site-a", "１９実施数量/作成中").path)
 
     /** 名前 → (tfv の相対パス, GH 分離の状態) */
     private enum class Gh { SEPARATED, BEFORE, NONE }
@@ -53,6 +54,7 @@ class SfcFidelityTest {
 
     @Test
     fun `実ファイル 全組 期待と実SFCが一致し 表の合計が両側の独立集計と一致する`() {
+        LocalData.require(dir)
         val (cs, skipped) = cases()
         println("SfcFidelity 実ファイル: ${cs.size} 組, skip=$skipped")
         val tmp = Files.createTempDirectory("fidelity").toFile()
@@ -135,6 +137,7 @@ class SfcFidelityTest {
 
     @Test
     fun `陰性対照 実ファイル 全組 × 図形種別 1 件削った SFC は NG`() {
+        LocalData.require(dir)
         val (cs, skipped) = cases()
         println("SfcFidelity 陰性対照: ${cs.size} 組, skip=$skipped")
         val tmp = Files.createTempDirectory("fidelity-neg").toFile()
@@ -166,6 +169,7 @@ class SfcFidelityTest {
     @Test
     fun `参考 CADWe'll の SFC は tfv のレコードの値と一致する(SFC が tfv 以後の組)`() {
         val pairs = listOf("完成図面_第1号_平面図", "完成図面_第4号_舗装展開図", "完成図面_第5号_区画線平面図", "完成図面_横断図（1）", "完成図面_横断図（2）")
+        LocalData.require(dir)
         var run = 0; var skip = 0
         for (base in pairs) {
             val tfv = File(dir, "$base.tfv")

@@ -9,6 +9,7 @@ import java.io.File
 import kotlin.math.abs
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 /**
  * 横書きの文字の字幅・字間が SFC を往復しても変わらないこと(2026-11-14: SFC の文字範囲幅が推定値で、
@@ -30,7 +31,7 @@ class SfcHorizontalTextTest {
 
     private val strings = mapOf(
         "半角のみ" to "NO.22+12.5",
-        "全角のみ" to "一般県道熊本空港線",
+        "全角のみ" to "一般県道サンプル線",
         "混在" to "切削オーバーレイ t=50mm(2工区)",
     )
     private val paddings = mapOf(
@@ -91,7 +92,7 @@ class SfcHorizontalTextTest {
     /** 実ファイル: tfv の文字と、変換した SFC を読み戻した文字で、文字列・字幅・字間の比が一致する */
     @Test
     fun `実ファイル 5 枚で tfv と SFC の字幅 字間が一致する`() {
-        val dir = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中")
+        val dir = LocalData.require("site-a", "１９実施数量/作成中")
         val files = dir.listFiles { f -> f.name.startsWith("完成図面_") && f.name.endsWith(".tfv") }?.sortedBy { it.name } ?: return
         if (files.isEmpty()) return
         assertEquals(5, files.size, "完成図面の tfv の枚数")

@@ -17,6 +17,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 /** 合成データでの関数ごとのテスト(ファイル不要) */
 class TfvInspectorTest {
@@ -154,9 +155,9 @@ class TfvInspectorTest {
     }
 }
 
-/** 実 tfv(熊本空港線 完成図面 横断図、読み取りのみ) */
+/** 実 tfv(site-a 完成図面 横断図、読み取りのみ) */
 internal object TfvInspectorFiles {
-    private val dir = File("I:/マイドライブ/〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）/１９実施数量/作成中")
+    private val dir = LocalData.file("site-a", "１９実施数量/作成中")
     val drawings = listOf("1", "2")
     val states = listOf("分離前", "分離後")
     fun file(drawing: String, state: String): File =

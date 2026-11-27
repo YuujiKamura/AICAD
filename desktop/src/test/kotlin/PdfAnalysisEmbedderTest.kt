@@ -10,11 +10,12 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 class PdfAnalysisEmbedderTest {
 
-    private val realPdfFile = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\01 照査時_第1号_平面図.pdf""")
-    private val realTfvFile = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\照査平面図\01＿平面図.tfv""")
+    private val realPdfFile = LocalData.file("site-a", "１０測量と設計照査/01 照査時_第1号_平面図.pdf")
+    private val realTfvFile = LocalData.file("site-a", "１０測量と設計照査/照査平面図/01＿平面図.tfv")
 
     @Test
     fun `PDFメタデータの埋め込みと読み出しが完全な往復で動作する`() {
@@ -61,7 +62,7 @@ class PdfAnalysisEmbedderTest {
 
     @Test
     fun `実現場PDFの解析結果を埋め込み_AICAD内部でCADとの突合が即座に実行できる`() {
-        if (!realPdfFile.exists() || !realTfvFile.exists()) return
+        LocalData.require(realPdfFile); LocalData.require(realTfvFile)
 
         val outDir = File("build/test-embed").apply { mkdirs() }
         val workPdf = File(outDir, "01＿平面図_with_metadata.pdf")
@@ -124,9 +125,9 @@ class PdfAnalysisEmbedderTest {
 
     @Test
     fun `05_区画線平面図に対してもセマンティックグルーピングとメタデータ埋め込みが機能する`() {
-        val pdf05 = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\01 照査時_第5号_区画線平面図.pdf""")
-        val tfv05 = File("""I:\マイドライブ\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\１０測量と設計照査\照査平面図\05＿区画線平面図.tfv""")
-        if (!pdf05.exists() || !tfv05.exists()) return
+        val pdf05 = LocalData.file("site-a", "１０測量と設計照査/01 照査時_第5号_区画線平面図.pdf")
+        val tfv05 = LocalData.file("site-a", "１０測量と設計照査/照査平面図/05＿区画線平面図.tfv")
+        LocalData.require(pdf05); LocalData.require(tfv05)
 
         val outDir = File("build/test-embed").apply { mkdirs() }
         val workPdf = File(outDir, "05＿区画線平面図_with_metadata.pdf")

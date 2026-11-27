@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
+import testsupport.LocalData
 
 class RedlineEngineTest {
 
@@ -93,12 +94,9 @@ class RedlineEngineTest {
 
     @Test
     fun `01_平面図_SFCのパース結果でA1用紙枠と要素が用紙内に収まる`() {
-        val sfcPath = "I:\\マイドライブ\\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\\１０測量と設計照査\\照査平面図\\01＿平面図.SFC"
+        val sfcPath = LocalData.file("site-a", "１０測量と設計照査/照査平面図/01＿平面図.SFC").path
         val file = File(sfcPath)
-        if (!file.exists()) {
-            println("Skip: SFC file not found at $sfcPath")
-            return
-        }
+        LocalData.require(file)
 
         val parser = SfcParser()
         val text = file.readText(java.nio.charset.Charset.forName("MS932"))
@@ -119,8 +117,8 @@ class RedlineEngineTest {
 
     @Test
     fun `01_平面図_および05_区画線平面図のオフスクリーン描画画像を出力する`() {
-        val dir = File("I:\\マイドライブ\\〇一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\\一般県道　熊本空港線（戸島西工区）舗装補修工事（２工区）\\１０測量と設計照査\\照査平面図")
-        if (!dir.exists()) return
+        val dir = LocalData.file("site-a", "１０測量と設計照査/照査平面図")
+        LocalData.require(dir)
 
         val outDir = File("build/test-render").apply { mkdirs() }
         val parser = SfcParser()
