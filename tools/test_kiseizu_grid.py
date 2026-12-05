@@ -442,3 +442,9 @@ def test_preview_は凡例つきで描ける(tmp_path):
     im = Image.open(out)
     assert im.size == (400, 400)
     assert im.getpixel((12, 12)) == (0, 0, 0), "左上に凡例の黒い箱"
+
+
+@pytest.mark.parametrize("label", [s[3] for s in K.LINE_STYLES])
+def test_凡例の名前はどれもAICADの色と線幅を持つ(label):
+    aci, w = K.LINE_ACI[label]
+    assert 1 <= aci <= 255 and 1 <= w <= 9

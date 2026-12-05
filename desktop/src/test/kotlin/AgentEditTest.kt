@@ -123,4 +123,45 @@ class AgentEditTest {
         val e = AgentLayers.flat()[0].second as DxfLwPolyline
         assertEquals(2.0 to -1.0, e.vertices.first())
     }
+
+    // 線の太さ w(SXF 線幅番号) は line / circle / island に付き、DXF には 370(1/100mm) で書く。w=0 は書かない
+    @Test fun partLineWidthAllKindsAndExport() {
+        val mm = listOf(13, 18, 25, 35, 50, 70, 100, 140, 200)
+        for (kind in listOf("line", "circle", "island")) for (w in 0..9) {
+            val a = mapOf("x1" to "0", "y1" to "0", "x2" to "1", "y2" to "1", "x" to "0", "y" to "0", "r" to "1",
+                "pts" to "0,0 1,0 0,1", "w" to "$w")
+            val e = Parts.build(kind, a, "L")!!.single()
+            val lw = when (e) { is DxfLine -> e.lineWidth; is com.jpaver.trianglelist.dxf.DxfCircle -> e.lineWidth
+                is DxfLwPolyline -> e.lineWidth; else -> error("$e") }
+            assertEquals(w, lw, "$kind w=$w")
+            val r = com.jpaver.trianglelist.dxf.DxfParseResult(
+                lines = listOfNotNull(e as? DxfLine), circles = listOfNotNull(e as? com.jpaver.trianglelist.dxf.DxfCircle),
+                lwPolylines = listOfNotNull(e as? DxfLwPolyline))
+            val text = com.jpaver.trianglelist.agent.exportDxf(r)
+            val nl = '\u000A'
+            if (w == 0) assertTrue("${nl}370$nl" !in text, "$kind w=0")
+            else assertTrue("${nl}370$nl${mm[w - 1]}$nl" in text, "$kind w=$w")
+        }
+    }
+
+    // 縮尺の無い図面の画面の線: 0 と細い線は 1px、0.5mm 2px、1.0mm 4px、2.0mm 8px
+    @Test fun screenPxFromSxfWidth() {
+        val px = (0..10).map { com.jpaver.trianglelist.cadview.PaperStroke.screenPx(it) }
+        assertEquals(listOf(1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 1.0), px)
+    }
+
+    // AICAD は図面を DXF に書いて読み直すので、線幅は書いて読んでも同じ番号に戻る
+    @Test fun lineWidthSurvivesDxfRoundTrip() {
+        for (kind in listOf("line", "circle", "island")) for (w in 0..9) {
+            val a = mapOf("x1" to "0", "y1" to "0", "x2" to "1", "y2" to "1", "x" to "0", "y" to "0", "r" to "1",
+                "pts" to "0,0 1,0 0,1", "w" to "$w")
+            val e = Parts.build(kind, a, "L")!!.single()
+            val r = com.jpaver.trianglelist.dxf.DxfParseResult(
+                lines = listOfNotNull(e as? DxfLine), circles = listOfNotNull(e as? com.jpaver.trianglelist.dxf.DxfCircle),
+                lwPolylines = listOfNotNull(e as? DxfLwPolyline))
+            val back = com.jpaver.trianglelist.dxf.DxfParser().parse(com.jpaver.trianglelist.agent.exportDxf(r))
+            val lw = back.lines.map { it.lineWidth } + back.circles.map { it.lineWidth } + back.lwPolylines.map { it.lineWidth }
+            assertEquals(listOf(w), lw, "$kind w=$w")
+        }
+    }
 }

@@ -30,6 +30,10 @@ object PaperStroke {
         10 to doubleArrayOf(3.0, 1.0, 0.5, 1.0),                // dashed dotted 一点短鎖線
     )
 
+    /** 縮尺の無い図面を画面に描く時の線の太さ(px)。紙 mm ÷ 0.25（0.5mm→2px、1.0mm→4px、2.0mm→8px）、最低 1px。0(指定なし)は 1px */
+    fun screenPx(sxfWidth: Int): Double =
+        if (sxfWidth !in 1..9) 1.0 else maxOf(1.0, Math.round(SXF_WIDTH_MM[sxfWidth - 1] / 0.25).toDouble())
+
     /** 線幅番号 → 紙 mm。[dpi] があればそのドットに丸める(最低 1 ドット) */
     fun widthMm(sxfWidth: Int, dpi: Int? = null): Double {
         val mm = SXF_WIDTH_MM[(if (sxfWidth in 1..9) sxfWidth else 1) - 1]

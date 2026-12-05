@@ -15,6 +15,7 @@ package com.jpaver.trianglelist.agent
  *
  * 単位はモデル空間 = 紙面 mm (A3 420x297, 1:1) を想定。
  */
+import com.jpaver.trianglelist.cadview.PaperStroke
 import com.jpaver.trianglelist.dxf.DxfCircle
 import com.jpaver.trianglelist.dxf.DxfLine
 import com.jpaver.trianglelist.dxf.DxfLwPolyline
@@ -131,13 +132,14 @@ object Parts {
     const val TAPER_ANGLE_MAX_DEG = 30.0
 
     fun build(kind: String, a: Map<String, String>, layer: String): List<Any>? = when (kind) {
-        "line" -> listOf(DxfLine(a.d("x1"), a.d("y1"), a.d("x2"), a.d("y2"), a.i("color", 7), layer))
+        // w = SXF 線幅番号(1..9 = 0.13〜2.0mm)。0 = 指定なし
+        "line" -> listOf(DxfLine(a.d("x1"), a.d("y1"), a.d("x2"), a.d("y2"), a.i("color", 7), layer, lineWidth = a.i("w", 0)))
         "rect" -> {
             val x = a.d("x"); val y = a.d("y"); val w = a.d("w"); val h = a.d("h")
             listOf(DxfLwPolyline(listOf(x to y, x + w to y, x + w to y + h, x to y + h), true, a.i("color", 7), layer))
         }
         "text" -> listOf(DxfText(a.d("x"), a.d("y"), a["t"] ?: "", a.d("h", 3.5), a.d("rot"), a.i("color", 7), layer = layer))
-        "circle" -> listOf(DxfCircle(a.d("x"), a.d("y"), a.d("r", 2.0), a.i("color", 7), layer))
+        "circle" -> listOf(DxfCircle(a.d("x"), a.d("y"), a.d("r", 2.0), a.i("color", 7), layer, lineWidth = a.i("w", 0)))
         // --- 保安施設の部品 ---
         "cone_line" -> {
             // x1,y1 -> x2,y2 を n 個のコーンで埋める。n 未指定なら pitch(紙mm) から求める。
@@ -162,7 +164,7 @@ object Parts {
                 if (xy.size == 2) xy[0] to xy[1] else null
             }
             require(pts.size >= 3) { "island は3点以上: pts=\"x,y x,y x,y\"" }
-            listOf(DxfLwPolyline(pts, true, a.i("color", 1), layer))
+            listOf(DxfLwPolyline(pts, true, a.i("color", 1), layer, lineWidth = a.i("w", 0)))
         }
         "guard" -> {
             // 交通誘導警備員。kind=A(検定合格者)/B
@@ -223,19 +225,22 @@ fun exportDxf(r: DxfParseResult): String {
     g(9, "\$DWGCODEPAGE"); g(3, "ANSI_932")
     g(0, "ENDSEC")
     g(0, "SECTION"); g(2, "ENTITIES")
-    fun head(type: String, layer: String, color: Int, sub: String) {
-        g(0, type); g(100, "AcDbEntity"); g(8, layer); g(62, color); g(100, sub)
+    // 線幅は 370(lineweight、1/100mm)。SXF 線幅番号 0(指定なし)は書かない
+    fun head(type: String, layer: String, color: Int, sub: String, width: Int = 0) {
+        g(0, type); g(100, "AcDbEntity"); g(8, layer); g(62, color)
+        if (width in 1..9) g(370, Math.round(PaperStroke.SXF_WIDTH_MM[width - 1] * 100))
+        g(100, sub)
     }
     for (e in r.lines) {
-        head("LINE", e.layer, e.color, "AcDbLine")
+        head("LINE", e.layer, e.color, "AcDbLine", e.lineWidth)
         g(10, e.x1); g(20, e.y1); g(30, 0.0); g(11, e.x2); g(21, e.y2); g(31, 0.0)
     }
     for (e in r.circles) {
-        head("CIRCLE", e.layer, e.color, "AcDbCircle")
+        head("CIRCLE", e.layer, e.color, "AcDbCircle", e.lineWidth)
         g(10, e.centerX); g(20, e.centerY); g(30, 0.0); g(40, e.radius)
     }
     for (e in r.lwPolylines) {
-        head("LWPOLYLINE", e.layer, e.color, "AcDbPolyline")
+        head("LWPOLYLINE", e.layer, e.color, "AcDbPolyline", e.lineWidth)
         g(90, e.vertices.size); g(70, if (e.isClosed) 1 else 0)
         for (v in e.vertices) { g(10, v.first); g(20, v.second) }
     }

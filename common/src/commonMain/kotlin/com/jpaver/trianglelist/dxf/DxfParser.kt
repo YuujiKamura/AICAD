@@ -282,6 +282,7 @@ class DxfParser {
         var color = 7 // デフォルト色（白/黒）
         var layer = "0" // レイヤー
         
+        var width = 0 // SXF 線幅番号。370(lineweight)から
         while (iterator.hasNext()) {
             // 次のエンティティの開始をチェック
             val nextCode = iterator.peek()?.trim()
@@ -296,11 +297,12 @@ class DxfParser {
                 11 -> x2 = value.toDoubleOrNull()
                 21 -> y2 = value.toDoubleOrNull()
                 62 -> color = value.toIntOrNull() ?: 7
+                370 -> width = sxfWidthOfLineweight(value.toIntOrNull() ?: 0)
             }
         }
         
         return if (x1 != null && y1 != null && x2 != null && y2 != null) {
-            DxfLine(x1, y1, x2, y2, color, layer)
+            DxfLine(x1, y1, x2, y2, color, layer, lineWidth = width)
         } else null
     }
     
@@ -314,6 +316,7 @@ class DxfParser {
         var color = 7 // デフォルト色（白/黒）
         var layer = "0" // レイヤー
         
+        var width = 0 // SXF 線幅番号。370(lineweight)から
         while (iterator.hasNext()) {
             // 次のエンティティの開始をチェック
             val nextCode = iterator.peek()?.trim()
@@ -327,11 +330,12 @@ class DxfParser {
                 20 -> centerY = value.toDoubleOrNull()
                 40 -> radius = value.toDoubleOrNull()
                 62 -> color = value.toIntOrNull() ?: 7
+                370 -> width = sxfWidthOfLineweight(value.toIntOrNull() ?: 0)
             }
         }
         
         return if (centerX != null && centerY != null && radius != null) {
-            DxfCircle(centerX, centerY, radius, color, layer)
+            DxfCircle(centerX, centerY, radius, color, layer, lineWidth = width)
         } else null
     }
 
@@ -347,6 +351,7 @@ class DxfParser {
         var color = 7
         var layer = "0"
 
+        var width = 0 // SXF 線幅番号。370(lineweight)から
         while (iterator.hasNext()) {
             val nextCode = iterator.peek()?.trim()
             if (nextCode == "0") break
@@ -361,11 +366,12 @@ class DxfParser {
                 50 -> startAngle = value.toDoubleOrNull() ?: 0.0
                 51 -> endAngle = value.toDoubleOrNull() ?: 360.0
                 62 -> color = value.toIntOrNull() ?: 7
+                370 -> width = sxfWidthOfLineweight(value.toIntOrNull() ?: 0)
             }
         }
 
         return if (centerX != null && centerY != null && radius != null) {
-            DxfArc(centerX, centerY, radius, startAngle, endAngle, color, layer)
+            DxfArc(centerX, centerY, radius, startAngle, endAngle, color, layer, lineWidth = width)
         } else null
     }
 
@@ -379,6 +385,7 @@ class DxfParser {
         var layer = "0" // レイヤー
         var currentX: Double? = null
         
+        var width = 0 // SXF 線幅番号。370(lineweight)から
         while (iterator.hasNext()) {
             // 次のエンティティの開始をチェック
             val nextCode = iterator.peek()?.trim()
@@ -398,11 +405,12 @@ class DxfParser {
                     }
                 }
                 62 -> color = value.toIntOrNull() ?: 7
+                370 -> width = sxfWidthOfLineweight(value.toIntOrNull() ?: 0)
             }
         }
         
         return if (vertices.isNotEmpty()) {
-            DxfLwPolyline(vertices, isClosed, color, layer)
+            DxfLwPolyline(vertices, isClosed, color, layer, lineWidth = width)
         } else null
     }
     
@@ -423,6 +431,13 @@ class DxfParser {
     /**
      * グループコードと値のペアを読み取り
      */
+    /** DXF の lineweight(370、1/100mm)を、いちばん近い SXF 線幅番号(1..9 = 0.13〜2.0mm)にする。0 以下(ByLayer 等)は 0 */
+    internal fun sxfWidthOfLineweight(lw: Int): Int {
+        if (lw <= 0) return 0
+        val mm = listOf(13, 18, 25, 35, 50, 70, 100, 140, 200)
+        return mm.indices.minBy { kotlin.math.abs(mm[it] - lw) } + 1
+    }
+
     private fun readGroupCodePair(iterator: PeekableIterator<String>): Pair<Int, String>? {
         if (!iterator.hasNext()) return null
         val codeStr = iterator.next().trim()

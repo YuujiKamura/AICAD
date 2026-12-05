@@ -407,15 +407,21 @@ def cmd_push(a) -> None:
             f"clear {ISLAND_LAYER}", f"clear {GUARD_LAYER}"]
     for i in plan.get("islands", []):
         pts = " ".join(f"{x:.3f},{y:.3f}" for x, y in i["pts"])
-        cmds.append(f'part {ISLAND_LAYER} island agent={AGENT} color=1 pts="{pts}"')
+        cmds.append(f'part {ISLAND_LAYER} island agent={AGENT} color={ISLAND_ACI[0]} w={ISLAND_ACI[1]} pts="{pts}"')
     for gd in plan.get("guards", []):
         cmds.append(f"part {GUARD_LAYER} guard agent={AGENT} x={gd['x']:.3f} y={gd['y']:.3f} k={gd.get('k', 'B')}")
     cmds.append(f"clear {LINE_LAYER}")
     for ln in plan.get("lines", []):
+        aci, w = LINE_ACI[line_style(ln["name"])[2]]
         for (x1, y1), (x2, y2) in zip(ln["pts"], ln["pts"][1:]):
-            cmds.append(f"part {LINE_LAYER} line agent={AGENT} color=4 x1={x1:.3f} y1={y1:.3f} x2={x2:.3f} y2={y2:.3f}")
+            cmds.append(f"part {LINE_LAYER} line agent={AGENT} color={aci} w={w} x1={x1:.3f} y1={y1:.3f} x2={x2:.3f} y2={y2:.3f}")
     for q in plan.get("points", []):
-        cmds.append(f"part {LINE_LAYER} circle agent={AGENT} color=4 r=0.4 x={q['pt'][0]:.3f} y={q['pt'][1]:.3f}")
+        aci = next((c for key, c in POINT_ACI.items() if key in q["name"]), 7)
+        cmds.append(f"part {LINE_LAYER} circle agent={AGENT} color={aci} w=6 r=0.6 x={q['pt'][0]:.3f} y={q['pt'][1]:.3f}")
+    if "center" in plan:
+        cx, cy = plan["center"]
+        for dx, dy in ((1, 0), (0, 1)):
+            cmds.append(f"part {LINE_LAYER} line agent={AGENT} color=7 w=6 x1={cx - dx:.3f} y1={cy - dy:.3f} x2={cx + dx:.3f} y2={cy + dy:.3f}")
     cmds.append("fit")
     if a.view:
         cmds.append("view " + a.view)
@@ -423,6 +429,8 @@ def cmd_push(a) -> None:
         cmds.append(f"capture {Path(a.capture).resolve().as_posix()}")
     bad = 0
     for c in cmds:
+        if c.startswith("view"):
+            time.sleep(1.5)                 # fit が画面に効いてから寄せる（先に送ると fit に上書きされる）
         r = cp(c)
         ok = r.startswith("ok") or r.startswith("scale") or c.startswith("clear")
         bad += not ok
@@ -818,7 +826,7 @@ PREVIEW_COLORS = {"道路の端": (255, 255, 255), "歩道の線": (0, 255, 0), 
                   "川の線": (0, 160, 255), "建物": (255, 140, 0), "道路中心線_OSM": (255, 0, 255), "方眼": (255, 255, 0)}
 
 
-# 基準線の見え方（名前で決める）: (色, 太さ px, 凡例の名前)
+# 基準線の見え方（名前で決める）: (色, 太さ px, 凡例の名前)。AICAD へは LINE_ACI の色番号・線幅番号で送る
 LINE_STYLES = [
     ("交差点内の中央線", (255, 40, 40), 6, "交差点の中の中央線（4点を結ぶ）"),
     ("道路中心線", (255, 0, 255), 5, "道路中心線（折れ線）"),
@@ -828,6 +836,10 @@ LINE_STYLES = [
     ("ジョイント", (190, 190, 190), 4, "ジョイント"),
     ("", (0, 220, 255), 4, "車道端・車線の境"),
 ]
+# 凡例の名前 → (AICAD の色番号 ACI, SXF 線幅番号)。線幅番号 6 = 0.7mm = 画面 3px、7 = 1.0mm = 4px
+LINE_ACI = {"交差点の中の中央線（4点を結ぶ）": (1, 7), "道路中心線（折れ線）": (6, 6), "停止位置 → 出ていく側へずらす": (7, 6),
+            "中央線（中心線をずらした線）": (30, 6), "停止線": (3, 6), "ジョイント": (8, 6), "車道端・車線の境": (4, 6)}
+ISLAND_ACI, POINT_ACI = (2, 7), {"区分線と停止線の交点": 1, "停止位置": 7}
 POINT_STYLES = [("区分線と停止線の交点", (255, 40, 40), "中央線と停止線の交点"), ("停止位置", (255, 255, 255), "停止位置（中心線の上）")]
 
 
@@ -935,7 +947,7 @@ def main() -> None:
     p = sp.add_parser("import-px"); p.add_argument("grid"); p.add_argument("src"); p.add_argument("out")
     p.add_argument("--origin", type=float, nargs=2, required=True, help="写真の左上の z18 世界 px")
     u = sp.add_parser("push"); u.add_argument("grid"); u.add_argument("plan")
-    u.add_argument("--opacity", type=float, default=1.0); u.add_argument("--view"); u.add_argument("--capture")
+    u.add_argument("--opacity", type=float, default=1.0); u.add_argument("--view", help="寄せる: 「倍率 ox oy」(画面の値。例 25 1075 100)"); u.add_argument("--capture")
     l = sp.add_parser("pull"); l.add_argument("out"); l.add_argument("--plan", help="名前を引き継ぐ元の配置表")
     x = sp.add_parser("pptx"); x.add_argument("grid"); x.add_argument("plan"); x.add_argument("out")
     x.add_argument("--name", default="plan"); x.add_argument("--title")

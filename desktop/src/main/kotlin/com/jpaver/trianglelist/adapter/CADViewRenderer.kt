@@ -36,6 +36,9 @@ class CADViewRenderer {
         return flipped
     }
 
+    /** 線の太さ(画面 px)。SXF 線幅番号から。AWT 表示と同じ表 [com.jpaver.trianglelist.cadview.PaperStroke.screenPx] */
+    private fun px(lineWidth: Int): Float = com.jpaver.trianglelist.cadview.PaperStroke.screenPx(lineWidth).toFloat()
+
     fun drawAllEntities(
         drawScope: DrawScope,
         parseResult: DxfParseResult,
@@ -55,7 +58,7 @@ class CADViewRenderer {
                 color = color,
                 start = androidx.compose.ui.geometry.Offset(line.x1.toFloat(), line.y1.toFloat()),
                 end = androidx.compose.ui.geometry.Offset(line.x2.toFloat(), line.y2.toFloat()),
-                strokeWidth = 1f / scale
+                strokeWidth = px(line.lineWidth) / scale
             )
         }
         
@@ -66,7 +69,7 @@ class CADViewRenderer {
                 color = color,
                 radius = circle.radius.toFloat(),
                 center = androidx.compose.ui.geometry.Offset(circle.centerX.toFloat(), circle.centerY.toFloat()),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1f / scale)
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = px(circle.lineWidth) / scale)
             )
         }
 
@@ -95,7 +98,7 @@ class CADViewRenderer {
                 useCenter = false,
                 topLeft = androidx.compose.ui.geometry.Offset(centerX - radius, centerY - radius),
                 size = androidx.compose.ui.geometry.Size(radius * 2, radius * 2),
-                style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1f / scale)
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = px(arc.lineWidth) / scale)
             )
         }
 
@@ -118,7 +121,7 @@ class CADViewRenderer {
                 drawScope.drawPath(
                     path = path,
                     color = color,
-                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 1f / scale)
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = px(polyline.lineWidth) / scale)
                 )
             }
         }

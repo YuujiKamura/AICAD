@@ -629,9 +629,9 @@ class AwtCadPanel : JPanel() {
         g2d.draw(Line2D.Double(0.0, -crossSize, 0.0, crossSize))
     }
 
-    /** 線 1 本の筆。[paperUnitsPerMm] が無ければ従来の画面 1px 実線 */
+    /** 線 1 本の筆。[paperUnitsPerMm] が無ければ画面の px で描く実線（太さは [screenPx]） */
     private fun strokeFor(lineType: Int, lineWidth: Int, lengthWorld: Double? = null): Stroke {
-        val k = paperUnitsPerMm ?: return BasicStroke((1.0 / scale).toFloat())
+        val k = paperUnitsPerMm ?: return BasicStroke((PaperStroke.screenPx(lineWidth) / scale).toFloat())
         return PaperStroke.stroke(lineType, lineWidth, k, lineWidthDpi, lengthWorld?.let { it / k })
     }
 
