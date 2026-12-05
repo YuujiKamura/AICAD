@@ -809,7 +809,69 @@ def guard_at_end(pts, end: int, r_max: float = 1.2, margin: float = 0.1) -> tupl
     return best, max(0.05, best_d - margin)
 
 
-def site_plan(site: dict) -> dict:
+def chain_lines(lines: list, tol: float = 0.05) -> list:
+    """端と端が tol m 以内で接する折れ線をつないで、長い折れ線の並びにする（地図の線は角ごとに切れている）。"""
+    work = [list(map(tuple, l)) for l in lines if len(l) >= 2]
+    out = []
+    while work:
+        cur = work.pop()
+        grown = True
+        while grown:
+            grown = False
+            for i, l in enumerate(work):
+                if math.dist(cur[-1], l[0]) <= tol: cur += l[1:]
+                elif math.dist(cur[-1], l[-1]) <= tol: cur += l[::-1][1:]
+                elif math.dist(cur[0], l[-1]) <= tol: cur = l[:-1] + cur
+                elif math.dist(cur[0], l[0]) <= tol: cur = l[::-1][:-1] + cur
+                else: continue
+                work.pop(i); grown = True; break
+        out.append([q for k, q in enumerate(cur) if k == 0 or math.dist(q, cur[k - 1]) > 1e-9])
+    return out
+
+
+def drop_close(pts: list, tol: float = 0.3) -> list:
+    """隣り合ってほぼ同じ所にある点を1つにする（なぞった線の端と、決めた点が重なる時）。最初と最後も見る。"""
+    out = []
+    for q in pts:
+        if not out or math.dist(q, out[-1]) > tol:
+            out.append(q)
+    while len(out) > 3 and math.dist(out[0], out[-1]) <= tol:
+        out.pop()
+    return out
+
+
+def follow_line(lines: list, a, b, d: float) -> list:
+    """lines（折れ線の並び）のうち点 a・b の両方にいちばん近い1本を、a に近い所から b に近い所までなぞり、
+    a のある側へ d m ずらした点の並び。歩車道境界（縁石）に沿って島を囲う時に使う。"""
+    best = None
+    for pl in chain_lines(lines):
+        if len(pl) < 2:
+            continue
+        P = Polyline(pl)
+        pa, pb = P.project(a), P.project(b)
+        cost = math.dist(a, P.point(pa)) + math.dist(b, P.point(pb))
+        if best is None or cost < best[0]:
+            best = (cost, P, pa, pb)
+    if best is None:
+        raise ValueError("なぞる線が無い")
+    _, P, pa, pb = best
+    step = 1 if pb >= pa else -1
+    ss = [pa] + [x for x in (P.acc if step > 0 else P.acc[::-1]) if (pa < x < pb if step > 0 else pb < x < pa)] + [pb]
+    # a のある側（左右）を決める
+    tx, ty = P.tangent(pa, step); px, py = P.point(pa, step)
+    side = 1 if (tx * (a[1] - py) - ty * (a[0] - px)) > 0 else -1     # +1 = 進む向きの左
+    out = []
+    for x in ss:
+        (qx, qy), (ux, uy) = P.point(x, step), P.tangent(x, step)
+        if step < 0:
+            ux, uy = -ux, -uy
+        out.append((qx - side * d * uy, qy + side * d * ux))
+    return out
+
+
+def site_plan(site: dict, layers: dict | None = None) -> dict:
+    """layers: grid.dxf のレイヤ名 → 折れ線の並び（島の {"follow": レイヤ} で使う）"""
+    layers = layers or {}
     """site.json から配置表（plan.json と同じ形＋基準線）を作る。"""
     roads = {k: Polyline(v["pts"]) for k, v in site.get("roads", {}).items() if isinstance(v, dict)}
     center = site.get("center")
@@ -859,7 +921,17 @@ def site_plan(site: dict) -> dict:
                 raise ValueError(f"{isl['name']}: to は from より外（車が来る側）に")
             pts = [sd.at(s0, n0), sd.at(s0, n1), sd.at(s1, f1), sd.at(s1, f0)]
         else:
-            pts = [site_point(site, sides, p, ref_lines) for p in isl["pts"]]
+            pts = []
+            for p in isl["pts"]:
+                if "follow" in p:
+                    # 歩車道境界などの線を from から to までなぞる（d m 車道側＝from のある側へ）
+                    if p["follow"] not in layers:
+                        raise ValueError(f"{isl['name']}: なぞる線のレイヤ「{p['follow']}」が無い")
+                    a = site_point(site, sides, p["from"], ref_lines); b = site_point(site, sides, p["to"], ref_lines)
+                    pts += follow_line(layers[p["follow"]], a, b, p.get("d", 0.5))
+                else:
+                    pts.append(site_point(site, sides, p, ref_lines))
+            pts = drop_close(pts)
         islands.append({"name": isl["name"], "pts": [[round(x, 3), round(y, 3)] for x, y in pts]})
     guards = []
     by_name = {i["name"]: i["pts"] for i in islands}
@@ -902,7 +974,13 @@ def site_plan(site: dict) -> dict:
 
 def cmd_islands(a) -> None:
     site = json.loads(Path(a.site).read_text(encoding="utf-8"))
-    plan = site_plan(site)
+    layers = {}
+    dxf = Path(a.site).parent / "grid.dxf"
+    if dxf.exists():
+        import ezdxf
+        for e in ezdxf.readfile(dxf).modelspace().query("LWPOLYLINE"):
+            layers.setdefault(e.dxf.layer, []).append([(x, y) for x, y, *_ in e.get_points()])
+    plan = site_plan(site, layers)
     Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"→ {a.out}: 島 {len(plan['islands'])}、誘導員 {len(plan['guards'])}、基準線 {len(plan['lines'])}")
 

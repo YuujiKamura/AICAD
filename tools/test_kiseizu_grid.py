@@ -581,3 +581,50 @@ def test_細長い腕の先の端部でも端の近くに置く(arm, w):
     assert math.dist(q, pts[3]) < 0.6 * arm, "腕の先の近く（島の太い部分へ行かない）"
     inside, d = _poly_dist(pts, q)
     assert inside and d >= 1.3 - 1e-9
+
+
+CURB = [[(-30, 10), (-10, 10), (-2, 8), (2, 2), (4, -10), (4, -30)]]   # 交差点の角を回る縁石
+
+
+@pytest.mark.parametrize("d", [0.0, 0.5, 1.0])
+@pytest.mark.parametrize("a,b", [((-25, 8), (2, -25)), ((2, -25), (-25, 8)), ((-15, 9), (3, -5))])
+def test_歩車道境界をなぞる(a, b, d):
+    out = K.follow_line(CURB + [[(100, 100), (120, 100)]], a, b, d)
+    P = K.Polyline(CURB[0])
+    # 端は a・b に近い所、間は縁石の折れ点を全部通る
+    assert math.dist(out[0], a) < math.dist(out[-1], a)
+    inner = [v for v in CURB[0] if min(P.project(a), P.project(b)) < P.project(v) < max(P.project(a), P.project(b))]
+    assert len(out) == len(inner) + 2
+    # どの点も縁石から d 離れ、a のある側（車道側）
+    from shapely.geometry import LineString, Point
+    ls = LineString(CURB[0])
+    for q in out:
+        assert ls.distance(Point(q)) == pytest.approx(d, abs=0.35 * d + 1e-6)
+
+
+def test_なぞる線のレイヤが無いと断る():
+    site = _bent_site()
+    site["islands"] = [{"name": "島", "kind": "points", "pts": [
+        {"follow": "歩道の線", "from": {"side": "北側", "s": ["停止線", 0], "t": "車道端"}, "to": {"side": "北側", "s": ["停止線", 5], "t": "車道端"}},
+        {"side": "北側", "s": ["停止線", 2], "t": "中央線"}]}]
+    with pytest.raises(ValueError, match="歩道の線"):
+        K.site_plan(site, {})
+
+
+@pytest.mark.parametrize("flip", [(False, False), (True, False), (False, True), (True, True)])
+@pytest.mark.parametrize("order", [0, 1])
+def test_切れた線をつないでからなぞる(flip, order):
+    whole = CURB[0]
+    p1, p2 = whole[:3], whole[2:]
+    if flip[0]: p1 = p1[::-1]
+    if flip[1]: p2 = p2[::-1]
+    pieces = [p1, p2] if order == 0 else [p2, p1]
+    ch = K.chain_lines(pieces + [[(100, 100), (120, 100)]])
+    joined = [c for c in ch if len(c) == len(whole)]
+    assert len(joined) == 1 and (joined[0] == whole or joined[0] == whole[::-1])
+    out = K.follow_line(pieces, (-25, 8), (2, -25), 0.5)
+    assert len(out) == 2 + 4, "角の折れ点を全部通る"
+
+
+def test_重なった点は1つにする():
+    assert K.drop_close([(0, 0), (0.1, 0), (5, 0), (5, 5), (0.05, 0.1)]) == [(0, 0), (5, 0), (5, 5)]
