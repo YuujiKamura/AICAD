@@ -506,3 +506,17 @@ def test_基準線の点を停止線からの距離で決める(name, s_out, s_i
     assert L["横断歩道"][0] == pytest.approx(list(sd.at(["停止線", s_out], "外側の車道端")), abs=1e-3)
     assert L["横断歩道"][1] == pytest.approx(list(sd.at(["停止線", s_in], "車道端")), abs=1e-3)
     assert plan["islands"][0]["pts"][0] == pytest.approx(L["横断歩道"][0], abs=1e-3)
+
+
+@pytest.mark.parametrize("a,b", [("北側", "南側"), ("南側", "北側"), ("東側", "西側"), ("西側", "東側")])
+def test_直進の導流線は右折と直進の境から向かいの中央線へ(a, b):
+    site = _bent_site()
+    site["links"] = {"直進の導流線": [[a, "車線境1"], [b, "中央線"]]}
+    plan = K.site_plan(site)
+    L = {ln["name"]: ln["pts"] for ln in plan["lines"]}
+    P = {q["name"]: q["pt"] for q in plan["points"]}
+    assert L["直進の導流線"][0] == pytest.approx(P[f"{a}_右折直進境と停止線の交点"], abs=1e-3)
+    assert L["直進の導流線"][1] == pytest.approx(P[f"{b}_区分線と停止線の交点"], abs=1e-3)
+    assert K.line_style("直進の導流線")[2].startswith("直進の導流線")
+    # 境の点は中心線をはさんで中央線の反対側、中心線から shift
+    assert math.dist(P[f"{a}_右折直進境と停止線の交点"], P[f"{a}_停止位置"]) == pytest.approx(1.5, abs=1e-3)
