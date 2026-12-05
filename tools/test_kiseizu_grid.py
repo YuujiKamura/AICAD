@@ -284,12 +284,86 @@ def test_右折レーンが無ければ中央線と道路中心線は同じ():
     assert sd.offset == pytest.approx(0.7)
 
 
-def test_道路中心線は交差点をまたいで1本():
-    site = {"center": [0, 0],
-            "sides": {"北側": {"dir": 90, "road_offset": 0.0, "stop": 20, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]},
-                      "南側": {"dir": -90, "road_offset": 0.0, "stop": 22, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]}},
-            "roads": {"南北": ["北側", "南側"]}}
-    L = {ln["name"]: ln["pts"] for ln in K.site_plan(site)["lines"]}
-    assert L["南北_道路中心線"] == [pytest.approx([0.0, 20.0]), pytest.approx([0.0, -22.0])]
-    assert L["北側_中央線"][0] == pytest.approx([-1.5, 20.0])
-    assert L["南側_中央線"][0] == pytest.approx([1.5, -22.0])
+def _bent_site(shift=1.5):
+    # 南北の中心線は交差点で折れる（北へは真北から西へ 20° 振れる）。東西はまっすぐ
+    r = math.radians(110)
+    north = (40 * math.cos(r), 40 * math.sin(r))
+    return {"shift": shift,
+            "roads": {"南北": {"pts": [[0, -40], [0, 0], list(north)]}, "東西": {"pts": [[-40, 0], [40, 0]]}},
+            "sides": {"北側": {"road": "南北", "toward": "終点", "stop": 15, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]},
+                      "南側": {"road": "南北", "toward": "始点", "stop": 18, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]},
+                      "東側": {"road": "東西", "toward": "終点", "stop": 16, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]},
+                      "西側": {"road": "東西", "toward": "始点", "stop": 17, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]}}}
+
+
+def test_交差点の中心は中心線の交わる点():
+    assert K.site_plan(_bent_site())["center"] == pytest.approx([0.0, 0.0])
+
+
+@pytest.mark.parametrize("name,expect_u", [("北側", (math.cos(math.radians(110)), math.sin(math.radians(110)))), ("南側", (0, -1)), ("東側", (1, 0)), ("西側", (-1, 0))])
+def test_各側の向きは中心線の折れに沿う(name, expect_u):
+    site = _bent_site()
+    plan = K.site_plan(site)
+    roads = {k: K.Polyline(v["pts"]) for k, v in site["roads"].items()}
+    sd = K.Side(name, (0, 0), {"shift": 1.5} | site["sides"][name], roads[site["sides"][name]["road"]])
+    assert sd.u == pytest.approx(expect_u)
+    # 停止線は中心線に沿って stop m 先、中央線は中心線から出ていく側へ 1.5m
+    road_pt = sd.at("停止線", "道路中心線")
+    assert math.hypot(*road_pt) == pytest.approx(site["sides"][name]["stop"])
+    mid = sd.at("停止線", "中央線")
+    out_dir = (-sd.n[0], -sd.n[1])
+    assert ((mid[0] - road_pt[0]) * out_dir[0] + (mid[1] - road_pt[1]) * out_dir[1]) == pytest.approx(1.5)
+
+
+@pytest.mark.parametrize("name,axis,sign", [("北側", 0, -1), ("南側", 0, +1), ("東側", 1, +1), ("西側", 1, -1)])
+def test_中央線は北側は西_南側は東_東側は北_西側は南へ寄る(name, axis, sign):
+    plan = K.site_plan(_bent_site())
+    L = {ln["name"]: ln["pts"] for ln in plan["lines"]}
+    site = _bent_site()
+    roads = {k: K.Polyline(v["pts"]) for k, v in site["roads"].items()}
+    sd = K.Side(name, (0, 0), {"shift": 1.5} | site["sides"][name], roads[site["sides"][name]["road"]])
+    mid = L[f"{name}_中央線"][0]
+    road_pt = sd.at("停止線", "道路中心線")
+    assert (mid[axis] - road_pt[axis]) * sign > 1.0
+
+
+@pytest.mark.parametrize("bend", [-30.0, -10.0, 0.0, 15.0, 40.0])
+@pytest.mark.parametrize("stop,d1", [(10.0, 30.0), (15.0, 12.0)])
+def test_小さい島は折れた中心線に沿う(bend, stop, d1):
+    r = math.radians(90 + bend)
+    site = {"shift": 1.5,
+            "roads": {"A": {"pts": [[0, -40], [0, 0], [60 * math.cos(r), 60 * math.sin(r)]]}, "B": {"pts": [[-40, 0], [40, 0]]}},
+            "sides": {"北側": {"road": "A", "toward": "終点", "stop": stop, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]}},
+            "islands": [{"name": "島", "side": "北側", "lanes": ["直進"], "from": ["停止線", 0], "to": ["停止線", d1]}]}
+    p = K.site_plan(site)["islands"][0]["pts"]
+    u = (math.cos(r), math.sin(r))
+    # 停止線の側の辺は折れた後の中心線と直角、長辺は中心線と平行
+    e = (p[1][0] - p[0][0], p[1][1] - p[0][1])
+    # 配置表は mm で丸めるので 2mm まで
+    assert e[0] * u[0] + e[1] * u[1] == pytest.approx(0, abs=2e-3)
+    side_vec = (p[3][0] - p[0][0], p[3][1] - p[0][1])
+    assert side_vec[0] * u[1] - side_vec[1] * u[0] == pytest.approx(0, abs=2e-3)
+    assert math.hypot(*side_vec) == pytest.approx(d1, abs=2e-3)
+
+
+def test_中心線の上の位置を求める():
+    pl = K.Polyline([[0, 0], [10, 0], [10, 10]])
+    assert pl.length == pytest.approx(20)
+    assert pl.project((5, 3)) == pytest.approx(5)
+    assert pl.project((13, 4)) == pytest.approx(14)
+    assert pl.point(15) == pytest.approx((10, 5))
+    assert pl.point(-2) == pytest.approx((-2, 0)), "始点の外は端の線を延ばす"
+    assert pl.point(22) == pytest.approx((10, 12))
+    assert pl.tangent(10, 1) == pytest.approx((0, 1)) and pl.tangent(10, -1) == pytest.approx((1, 0))
+
+
+def test_交わらない中心線は断る():
+    with pytest.raises(ValueError):
+        K.Polyline([[0, 0], [10, 0]]).crossing(K.Polyline([[0, 5], [10, 5]]))
+
+
+def test_道路中心線が無い側は断る():
+    site = _bent_site()
+    site["sides"]["北側"]["road"] = "国道"
+    with pytest.raises(ValueError, match="国道"):
+        K.site_plan(site)

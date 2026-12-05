@@ -556,13 +556,77 @@ def cmd_pptx(a) -> None:
 # 左側通行なので、外へ向かう向き u に対し、流入側は右手 n = (u_y, −u_x)。
 
 
+class Polyline:
+    """道路中心線の折れ線。始点からの距離（m）で点と向きを引く。両端の外は端の線を延ばす。"""
+
+    def __init__(self, pts):
+        self.p = [tuple(map(float, q)) for q in pts]
+        if len(self.p) < 2:
+            raise ValueError("中心線は2点以上")
+        self.acc = [0.0]
+        for a, b in zip(self.p, self.p[1:]):
+            self.acc.append(self.acc[-1] + math.dist(a, b))
+        self.length = self.acc[-1]
+
+    def _seg(self, a: float, ahead: int) -> int:
+        # a のある区間。ちょうど折れ点の上なら、ahead（+1 = 終点へ、−1 = 始点へ）の側の区間
+        for i in range(len(self.p) - 1):
+            lo, hi = self.acc[i], self.acc[i + 1]
+            if lo < a < hi or (a == lo and ahead > 0) or (a == hi and ahead < 0):
+                return i
+        return 0 if a <= 0 else len(self.p) - 2
+
+    def point(self, a: float, ahead: int = 1) -> tuple[float, float]:
+        i = self._seg(a, ahead)
+        (x0, y0), (x1, y1) = self.p[i], self.p[i + 1]
+        f = (a - self.acc[i]) / (self.acc[i + 1] - self.acc[i])
+        return (x0 + f * (x1 - x0), y0 + f * (y1 - y0))
+
+    def tangent(self, a: float, ahead: int = 1) -> tuple[float, float]:
+        i = self._seg(a, ahead)
+        (x0, y0), (x1, y1) = self.p[i], self.p[i + 1]
+        L = math.hypot(x1 - x0, y1 - y0)
+        return ((x1 - x0) / L, (y1 - y0) / L)
+
+    def project(self, q) -> float:
+        """点 q にいちばん近い線上の位置（始点からの距離）。"""
+        best = (math.inf, 0.0)
+        for i, (a, b) in enumerate(zip(self.p, self.p[1:])):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            L2 = dx * dx + dy * dy
+            f = max(0.0, min(1.0, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / L2))
+            d = math.dist(q, (a[0] + f * dx, a[1] + f * dy))
+            best = min(best, (d, self.acc[i] + f * math.sqrt(L2)))
+        return best[1]
+
+    def crossing(self, other: "Polyline") -> tuple[float, float]:
+        """2本の折れ線の交わる点。"""
+        for a, b in zip(self.p, self.p[1:]):
+            for c, d in zip(other.p, other.p[1:]):
+                den = (b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0])
+                if abs(den) < 1e-12:
+                    continue
+                t = ((c[0] - a[0]) * (d[1] - c[1]) - (c[1] - a[1]) * (d[0] - c[0])) / den
+                u = ((c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0])) / den
+                if -1e-9 <= t <= 1 + 1e-9 and -1e-9 <= u <= 1 + 1e-9:
+                    return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+        raise ValueError("2本の中心線が交わらない")
+
+
 class Side:
-    def __init__(self, name: str, center, spec: dict):
+    def __init__(self, name: str, center, spec: dict, road: "Polyline | None" = None):
         self.name, self.spec = name, spec
-        r = math.radians(spec["dir"])
-        self.u = (math.cos(r), math.sin(r))
-        self.n = (self.u[1], -self.u[0])
         self.c = tuple(center)
+        self.road = road
+        if road is not None:
+            # 道路中心線（折れ線）に沿う。toward: "始点" か "終点"（交差点から外へ向かう側）
+            self.sign = 1 if spec.get("toward", "終点") == "終点" else -1
+            self.c_arc = road.project(self.c)
+            self.u = self._u(0.0)
+        else:
+            r = math.radians(spec["dir"])
+            self.u = (math.cos(r), math.sin(r))
+        self.n = (self.u[1], -self.u[0])
         self.stop = spec["stop"]
         self.w_in = list(spec.get("in", []))
         self.w_out = list(spec.get("out", []))
@@ -570,7 +634,12 @@ class Side:
         # 道路中心線は右折レーンの真ん中を通る。向きの境目の線（中央線）は、右折レーンの半幅だけ
         # 出ていく側へ寄る（北側なら西、南側なら東）。右折レーンが無ければ両者は同じ線。
         self.half_turn = self.w_in[0] / 2 if self.in_names[:1] == ["右折"] else 0.0
-        if "road_offset" in spec:
+        if road is not None:
+            # 中央線は道路中心線から出ていく側へ shift（m）。既定は右折レーンの半幅
+            self.half_turn = spec.get("shift", self.half_turn)
+            self.road_offset = 0.0
+            self.offset = -self.half_turn
+        elif "road_offset" in spec:
             self.road_offset = spec["road_offset"]
             self.offset = self.road_offset - self.half_turn
         else:
@@ -612,8 +681,16 @@ class Side:
             raise ValueError(f"t の基準「{name}」は無い")
         return base + d
 
+    def _u(self, S: float) -> tuple[float, float]:
+        tx, ty = self.road.tangent(self.c_arc + self.sign * S, self.sign)
+        return (self.sign * tx, self.sign * ty)
+
     def at(self, s, t) -> tuple[float, float]:
         S, T = self.s_of(s), self.t_of(t) + self.offset
+        if self.road is not None:
+            px, py = self.road.point(self.c_arc + self.sign * S, self.sign)
+            ux, uy = self._u(S)
+            return (px + T * uy, py - T * ux)
         return (self.c[0] + S * self.u[0] + T * self.n[0], self.c[1] + S * self.u[1] + T * self.n[1])
 
     def lane_no(self, lane) -> int:
@@ -648,12 +725,27 @@ def site_point(site: dict, sides: dict, p: dict, lines: dict | None = None) -> t
 
 def site_plan(site: dict) -> dict:
     """site.json から配置表（plan.json と同じ形＋基準線）を作る。"""
-    sides = {k: Side(k, site["center"], v) for k, v in site["sides"].items()}
+    roads = {k: Polyline(v["pts"]) for k, v in site.get("roads", {}).items() if isinstance(v, dict)}
+    center = site.get("center")
+    if center is None:
+        rl = list(roads.values())
+        if len(rl) < 2:
+            raise ValueError("center か、交わる2本の道路中心線（roads）が要る")
+        center = rl[0].crossing(rl[1])
+    shift = site.get("shift")
+    sides = {}
+    for k, v in site["sides"].items():
+        if "road" in v:
+            if v["road"] not in roads:
+                raise ValueError(f"交差点{k}の道路中心線「{v['road']}」が roads に無い")
+            sides[k] = Side(k, center, ({"shift": shift} if shift is not None else {}) | v, roads[v["road"]])
+        else:
+            sides[k] = Side(k, center, v)
     # 交差点をまたいでつながる線: 例えば北側の中央線は、右折レーンの分だけずれて南側の「右折と直進の境」へ
     # つながる（中央線は曲がるのではなく互い違い）。両側の停止線の位置どうしを結ぶ。
     ref_lines = {k: [tuple(q) for q in v] for k, v in site.get("lines", {}).items()}
-    for k, (a, b) in site.get("roads", {}).items():   # 交差点をまたいで1本につながる道路中心線
-        ref_lines[f"{k}_道路中心線"] = [sides[a].at("停止線", "道路中心線"), sides[b].at("停止線", "道路中心線")]
+    for k, rd in roads.items():
+        ref_lines[f"{k}_道路中心線"] = rd.p
     for k, (a, b) in site.get("links", {}).items():
         ref_lines[k] = [sides[a[0]].at("停止線", a[1]), sides[b[0]].at("停止線", b[1])]
     islands = []
@@ -677,20 +769,23 @@ def site_plan(site: dict) -> dict:
     lines = []
     for k, sd in sides.items():
         far = sd.stop + 15
-        lines.append({"name": f"{k}_中央線", "pts": [sd.at(sd.stop, 0), sd.at(far, 0)]})   # 交差点の中は links で
-        lines.append({"name": f"{k}_車道端", "pts": [sd.at(sd.stop, "車道端"), sd.at(far, "車道端")]})
-        lines.append({"name": f"{k}_外側の車道端", "pts": [sd.at(sd.stop, "外側の車道端"), sd.at(far, "外側の車道端")]})
-        if sd.half_turn:
-            lines.append({"name": f"{k}_道路中心線", "pts": [sd.at(sd.stop, "道路中心線"), sd.at(far, "道路中心線")]})
+        ss = [sd.stop] + ([sorted(sd.sign * (a - sd.c_arc) for a in sd.road.acc
+                                  if sd.stop < sd.sign * (a - sd.c_arc) < far)] if sd.road else [[]])[0] + [far]
+        along = lambda t: [sd.at(S, t) for S in ss]   # 折れ点でも中心線に沿って折れる
+        lines.append({"name": f"{k}_中央線", "pts": along(0)})
+        lines.append({"name": f"{k}_車道端", "pts": along("車道端")})
+        lines.append({"name": f"{k}_外側の車道端", "pts": along("外側の車道端")})
+        if sd.half_turn and sd.road is None:
+            lines.append({"name": f"{k}_道路中心線", "pts": along("道路中心線")})
         lines.append({"name": f"{k}_停止線", "pts": [sd.at(sd.stop, 0), sd.at(sd.stop, "車道端")]})
         for i in range(1, len(sd.w_in)):
             nm = (f"{sd.in_names[i - 1]}と{sd.in_names[i]}の境" if len(sd.in_names) == len(sd.w_in) else f"車線境{i}")
-            lines.append({"name": f"{k}_{nm}", "pts": [sd.at(sd.stop, f"車線境{i}"), sd.at(far, f"車線境{i}")]})
+            lines.append({"name": f"{k}_{nm}", "pts": along(f"車線境{i}")})
     for k, pts in ref_lines.items():
         lines.append({"name": k, "pts": pts})
     for ln in lines:
         ln["pts"] = [[round(x, 3), round(y, 3)] for x, y in ln["pts"]]
-    return {"islands": islands, "guards": guards, "lines": lines}
+    return {"islands": islands, "guards": guards, "lines": lines, "center": [round(center[0], 3), round(center[1], 3)]}
 
 
 def cmd_islands(a) -> None:
