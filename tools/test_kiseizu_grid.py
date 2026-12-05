@@ -201,3 +201,95 @@ def test_配置表に基準線が出る():
     sd = K.Side("西側", CENTER, site["sides"]["西側"])
     g = plan["guards"][0]
     assert local(sd, (g["x"], g["y"])) == pytest.approx((25.9, 4.9), abs=1e-3)
+
+
+def _stagger_site():
+    # 北側も南側も 右折＋直進 と 出ていく1車線。中央線は右折レーンの分だけ互い違い
+    return {"center": [0.0, 0.0],
+            "sides": {"北側": {"dir": 90, "offset": -1.0, "stop": 20, "in": [3.0, 3.5], "in_names": ["右折", "直進"], "out": [3.5]},
+                      "南側": {"dir": -90, "offset": -1.0, "stop": 20, "in": [3.0, 3.5], "in_names": ["右折", "直進"], "out": [3.5]}},
+            "links": {"北側中央線のつながり": [["北側", "中央線"], ["南側", "車線境1"]],
+                      "南側中央線のつながり": [["北側", "車線境1"], ["南側", "中央線"]]}}
+
+
+def test_中央線は互い違いにつながる():
+    plan = K.site_plan(_stagger_site())
+    L = {ln["name"]: ln["pts"] for ln in plan["lines"]}
+    (x0, y0), (x1, y1) = L["北側中央線のつながり"]
+    # 北側の中央線（x = -1）から、南側の右折と直進の境（x = 1 − 3 = −2）へ
+    assert (x0, y0) == pytest.approx((-1.0, 20.0)) and (x1, y1) == pytest.approx((-2.0, -20.0))
+    (x0, y0), (x1, y1) = L["南側中央線のつながり"]
+    assert (x0, y0) == pytest.approx((2.0, 20.0)) and (x1, y1) == pytest.approx((1.0, -20.0))
+    assert "北側_右折と直進の境" in L and "北側_中央線" in L
+    assert L["北側_中央線"][0] == pytest.approx([-1.0, 20.0]), "各側の中央線は停止線から外へ（交差点の中はつながりの線で）"
+
+
+@pytest.mark.parametrize("lanes,expect", [(["直進"], (3.0, 6.5)), (["右折"], (0.0, 3.0)), (["右折", "直進"], (0.0, 6.5)), ([2], (3.0, 6.5))])
+def test_車線は名前でも選べる(lanes, expect):
+    sd = K.Side("北側", (0, 0), _stagger_site()["sides"]["北側"])
+    assert sd.lane_range(lanes) == pytest.approx(expect)
+
+
+def test_無い車線の名前は断る():
+    sd = K.Side("北側", (0, 0), _stagger_site()["sides"]["北側"])
+    with pytest.raises(ValueError, match="左折"):
+        sd.lane_range(["左折"])
+
+
+@pytest.mark.parametrize("m", [0.0, 5.0, 20.0, 40.0])
+def test_つながりの線の上に始点から何mで置ける(m):
+    site = _stagger_site()
+    site["islands"] = [{"name": "島", "kind": "points", "pts": [
+        {"on": "北側中央線のつながり", "m": m}, {"side": "北側", "s": ["停止線", 5], "t": "中央線"}, {"side": "北側", "s": ["停止線", 5], "t": "車道端"}]}]
+    p = K.site_plan(site)["islands"][0]["pts"][0]
+    L = math.hypot(1.0, 40.0)
+    assert p == pytest.approx([-1.0 - m / L, 20.0 - 40.0 * m / L], abs=1e-3)
+
+
+def test_無い基準線は断る():
+    site = _stagger_site()
+    site["guards"] = [{"name": "g", "on": "東西の中央線", "f": 0.5}]
+    with pytest.raises(ValueError, match="東西の中央線"):
+        K.site_plan(site)
+
+
+TURN_W = [2.0, 2.7, 3.3]
+
+
+@pytest.mark.parametrize("d,road_off,rt", list(itertools.product(DIRS, [0.0, 1.2, -1.3], TURN_W)))
+def test_中央線は道路中心線から右折レーンの半幅だけ出ていく側へ寄る(d, road_off, rt):
+    sd = K.Side("X", CENTER, {"dir": d, "road_offset": road_off, "stop": 20, "in": [rt, 3.4], "in_names": ["右折", "直進"], "out": [3.6]})
+    road = sd.at("停止線", "道路中心線")
+    mid = sd.at("停止線", "中央線")
+    assert local(sd, road) == pytest.approx((20.0, rt / 2), abs=1e-6)
+    assert local(sd, road)[1] + sd.offset == pytest.approx(road_off)
+    # 右折レーンは道路中心線をはさんで半分ずつ
+    a, b = sd.lane_range(["右折"])
+    assert (a + b) / 2 == pytest.approx(sd.t_of("道路中心線"))
+    assert math.dist(road, mid) == pytest.approx(rt / 2)
+
+
+@pytest.mark.parametrize("name,d,axis,sign", [("北側", 90, 0, -1), ("南側", -90, 0, +1), ("東側", 0, 1, +1), ("西側", 180, 1, -1)])
+def test_中央線の寄る向き(name, d, axis, sign):
+    # 北側は西、南側は東、東側は北、西側は南へ寄る
+    sd = K.Side(name, (0, 0), {"dir": d, "road_offset": 0.0, "stop": 20, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]})
+    road = sd.at("停止線", "道路中心線")
+    mid = sd.at("停止線", "中央線")
+    assert (mid[axis] - road[axis]) * sign == pytest.approx(1.5)
+
+
+def test_右折レーンが無ければ中央線と道路中心線は同じ():
+    sd = K.Side("X", (0, 0), {"dir": 90, "road_offset": 0.7, "stop": 20, "in": [3.4], "in_names": ["直進"], "out": [3.6]})
+    assert sd.at("停止線", "道路中心線") == pytest.approx(sd.at("停止線", "中央線"))
+    assert sd.offset == pytest.approx(0.7)
+
+
+def test_道路中心線は交差点をまたいで1本():
+    site = {"center": [0, 0],
+            "sides": {"北側": {"dir": 90, "road_offset": 0.0, "stop": 20, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]},
+                      "南側": {"dir": -90, "road_offset": 0.0, "stop": 22, "in": [3.0, 3.4], "in_names": ["右折", "直進"], "out": [3.6]}},
+            "roads": {"南北": ["北側", "南側"]}}
+    L = {ln["name"]: ln["pts"] for ln in K.site_plan(site)["lines"]}
+    assert L["南北_道路中心線"] == [pytest.approx([0.0, 20.0]), pytest.approx([0.0, -22.0])]
+    assert L["北側_中央線"][0] == pytest.approx([-1.5, 20.0])
+    assert L["南側_中央線"][0] == pytest.approx([1.5, -22.0])

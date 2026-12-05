@@ -538,15 +538,20 @@ def cmd_pptx(a) -> None:
 #   center: 交差点の中心 [x, y]（方眼の m）
 #   sides:  交差点の北側・東側など、方向ごとに
 #     dir    外へ向かう向き（度、東 = 0、反時計回り）
-#     offset 中央線が中心から流入側へずれている量（m）
+#     road_offset 道路中心線が交差点の中心から流入側へずれている量（m）。道路中心線は右折レーンの真ん中を通り、
+#            中央線（向きの境目）は右折レーンの半幅だけ出ていく側へ寄る。（offset を書くと中央線のずれとして読む）
 #     stop   中心から停止線までの距離（m、道路の向きに沿って）
 #     in     流入側の車線幅（中央線側から順に、m）。流入側 = 交差点へ入ってくる車の側
 #     out    流出側の車線幅（中央線側から順に、m）
+#     in_names 流入側の車線の名前（"右折" "直進" など、in と同じ並び）。島の lanes に名前で書ける
+#   roads:  交差点をまたいで1本につながる道路中心線 {"南北": ["北側", "南側"]}
+#   links:  交差点をまたいでつながる線 {"名前": [["北側", "中央線"], ["南側", "車線境1"]]}
+#           （右折レーンのある交差点では、中央線は互い違いにつながる）
 #   lines:  ほかの基準線（ジョイントなど） {"名前": [[x, y], [x, y]]}
 # 交差点の各側の中の位置:
 #   s（道路の向きに沿った距離）: ["中心", d] か ["停止線", d]。d は外へ向かって +
 #   t（横の位置）: 中央線から流入側へ +、流出側へ − の m。または名前 / [名前, d]:
-#     "中央線" 0、"車道端" 流入側の車道の端、"外側の車道端" 流出側の車道の端、
+#     "中央線" 0、"道路中心線" 右折レーンの真ん中、"車道端" 流入側の車道の端、"外側の車道端" 流出側の車道の端、
 #     "車線境1" 流入側の1本目と2本目の車線の境（"外側の車線境1" は流出側）
 # 左側通行なので、外へ向かう向き u に対し、流入側は右手 n = (u_y, −u_x)。
 
@@ -558,10 +563,19 @@ class Side:
         self.u = (math.cos(r), math.sin(r))
         self.n = (self.u[1], -self.u[0])
         self.c = tuple(center)
-        self.offset = spec.get("offset", 0.0)
         self.stop = spec["stop"]
         self.w_in = list(spec.get("in", []))
         self.w_out = list(spec.get("out", []))
+        self.in_names = list(spec.get("in_names", []))   # 流入側の車線の名前（中央線側から。"右折" "直進" など）
+        # 道路中心線は右折レーンの真ん中を通る。向きの境目の線（中央線）は、右折レーンの半幅だけ
+        # 出ていく側へ寄る（北側なら西、南側なら東）。右折レーンが無ければ両者は同じ線。
+        self.half_turn = self.w_in[0] / 2 if self.in_names[:1] == ["右折"] else 0.0
+        if "road_offset" in spec:
+            self.road_offset = spec["road_offset"]
+            self.offset = self.road_offset - self.half_turn
+        else:
+            self.offset = spec.get("offset", 0.0)
+            self.road_offset = self.offset + self.half_turn
 
     def s_of(self, ref) -> float:
         if isinstance(ref, (int, float)):
@@ -578,6 +592,8 @@ class Side:
         name, d = (ref, 0.0) if isinstance(ref, str) else (ref[0], ref[1])
         if name == "中央線":
             base = 0.0
+        elif name == "道路中心線":
+            base = self.half_turn
         elif name == "車道端":
             base = sum(self.w_in)
         elif name == "外側の車道端":
@@ -600,20 +616,31 @@ class Side:
         S, T = self.s_of(s), self.t_of(t) + self.offset
         return (self.c[0] + S * self.u[0] + T * self.n[0], self.c[1] + S * self.u[1] + T * self.n[1])
 
+    def lane_no(self, lane) -> int:
+        if isinstance(lane, str):
+            if lane not in self.in_names:
+                raise ValueError(f"交差点{self.name}の流入側に「{lane}」の車線は無い（{'・'.join(self.in_names) or '名前なし'}）")
+            return self.in_names.index(lane) + 1
+        return lane
+
     def lane_range(self, lanes) -> tuple[float, float]:
-        """流入側の車線番号（1 = 中央線側）の並びから、横の範囲 (t0, t1)。"""
-        lanes = sorted(lanes)
+        """流入側の車線（番号 1 = 中央線側、または "直進" などの名前）の並びから、横の範囲 (t0, t1)。"""
+        lanes = sorted(self.lane_no(x) for x in lanes)
         if lanes[0] < 1 or lanes[-1] > len(self.w_in):
             raise ValueError(f"交差点{self.name}の流入側は {len(self.w_in)} 車線: {lanes} は無い")
         return sum(self.w_in[:lanes[0] - 1]), sum(self.w_in[:lanes[-1]])
 
 
-def site_point(site: dict, sides: dict, p: dict) -> tuple[float, float]:
-    """点の決め方 → 方眼の座標。{"side", "s", "t"} か {"on": 基準線, "f": 0〜1, "d": 横 m（進む向きの右 +）}。"""
+def site_point(site: dict, sides: dict, p: dict, lines: dict | None = None) -> tuple[float, float]:
+    """点の決め方 → 方眼の座標。{"side", "s", "t"} か
+    {"on": 基準線, "f": 始点からの割合 0〜1 か "m": 始点からの m, "d": 横 m（進む向きの右 +）}。"""
     if "on" in p:
-        (x0, y0), (x1, y1) = site["lines"][p["on"]]
+        lines = lines if lines is not None else site.get("lines", {})
+        if p["on"] not in lines:
+            raise ValueError(f"基準線「{p['on']}」は無い（{'・'.join(lines)}）")
+        (x0, y0), (x1, y1) = lines[p["on"]]
         L = math.hypot(x1 - x0, y1 - y0)
-        f, d = p.get("f", 0.0), p.get("d", 0.0)
+        f, d = (p["m"] / L if "m" in p else p.get("f", 0.0)), p.get("d", 0.0)
         ux, uy = (x1 - x0) / L, (y1 - y0) / L
         return (x0 + f * (x1 - x0) + d * uy, y0 + f * (y1 - y0) - d * ux)
     return sides[p["side"]].at(p["s"], p["t"])
@@ -622,6 +649,13 @@ def site_point(site: dict, sides: dict, p: dict) -> tuple[float, float]:
 def site_plan(site: dict) -> dict:
     """site.json から配置表（plan.json と同じ形＋基準線）を作る。"""
     sides = {k: Side(k, site["center"], v) for k, v in site["sides"].items()}
+    # 交差点をまたいでつながる線: 例えば北側の中央線は、右折レーンの分だけずれて南側の「右折と直進の境」へ
+    # つながる（中央線は曲がるのではなく互い違い）。両側の停止線の位置どうしを結ぶ。
+    ref_lines = {k: [tuple(q) for q in v] for k, v in site.get("lines", {}).items()}
+    for k, (a, b) in site.get("roads", {}).items():   # 交差点をまたいで1本につながる道路中心線
+        ref_lines[f"{k}_道路中心線"] = [sides[a].at("停止線", "道路中心線"), sides[b].at("停止線", "道路中心線")]
+    for k, (a, b) in site.get("links", {}).items():
+        ref_lines[k] = [sides[a[0]].at("停止線", a[1]), sides[b[0]].at("停止線", b[1])]
     islands = []
     for isl in site.get("islands", []):
         if isl.get("kind", "lane") == "lane":
@@ -634,22 +668,25 @@ def site_plan(site: dict) -> dict:
                 raise ValueError(f"{isl['name']}: to は from より外（車が来る側）に")
             pts = [sd.at(s0, n0), sd.at(s0, n1), sd.at(s1, f1), sd.at(s1, f0)]
         else:
-            pts = [site_point(site, sides, p) for p in isl["pts"]]
+            pts = [site_point(site, sides, p, ref_lines) for p in isl["pts"]]
         islands.append({"name": isl["name"], "pts": [[round(x, 3), round(y, 3)] for x, y in pts]})
     guards = []
     for gd in site.get("guards", []):
-        x, y = site_point(site, sides, gd)
+        x, y = site_point(site, sides, gd, ref_lines)
         guards.append({"name": gd["name"], "x": round(x, 3), "y": round(y, 3), "k": gd.get("k", "B")})
     lines = []
     for k, sd in sides.items():
         far = sd.stop + 15
-        lines.append({"name": f"{k}_中央線", "pts": [sd.at(0, 0), sd.at(far, 0)]})
+        lines.append({"name": f"{k}_中央線", "pts": [sd.at(sd.stop, 0), sd.at(far, 0)]})   # 交差点の中は links で
         lines.append({"name": f"{k}_車道端", "pts": [sd.at(sd.stop, "車道端"), sd.at(far, "車道端")]})
         lines.append({"name": f"{k}_外側の車道端", "pts": [sd.at(sd.stop, "外側の車道端"), sd.at(far, "外側の車道端")]})
+        if sd.half_turn:
+            lines.append({"name": f"{k}_道路中心線", "pts": [sd.at(sd.stop, "道路中心線"), sd.at(far, "道路中心線")]})
         lines.append({"name": f"{k}_停止線", "pts": [sd.at(sd.stop, 0), sd.at(sd.stop, "車道端")]})
         for i in range(1, len(sd.w_in)):
-            lines.append({"name": f"{k}_車線境{i}", "pts": [sd.at(sd.stop, f"車線境{i}"), sd.at(far, f"車線境{i}")]})
-    for k, pts in site.get("lines", {}).items():
+            nm = (f"{sd.in_names[i - 1]}と{sd.in_names[i]}の境" if len(sd.in_names) == len(sd.w_in) else f"車線境{i}")
+            lines.append({"name": f"{k}_{nm}", "pts": [sd.at(sd.stop, f"車線境{i}"), sd.at(far, f"車線境{i}")]})
+    for k, pts in ref_lines.items():
         lines.append({"name": k, "pts": pts})
     for ln in lines:
         ln["pts"] = [[round(x, 3), round(y, 3)] for x, y in ln["pts"]]
