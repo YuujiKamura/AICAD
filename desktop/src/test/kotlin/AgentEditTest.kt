@@ -164,4 +164,20 @@ class AgentEditTest {
             assertEquals(listOf(w), lw, "$kind w=$w")
         }
     }
+
+    // 誘導員の円は r で大きさが決まり、字も同じ割合で縮む。r<=0 は断る
+    @Test fun guardRadiusScalesCircleAndLetter() {
+        for (r in listOf(0.5, 1.0, 1.2, 2.2, 3.0)) for (k in listOf("A", "B")) {
+            val out = Parts.build("guard", mapOf("x" to "10", "y" to "20", "k" to k, "r" to "$r"), "誘導員")!!
+            val c = out.filterIsInstance<com.jpaver.trianglelist.dxf.DxfCircle>().single()
+            val t = out.filterIsInstance<DxfText>().single()
+            assertEquals(r, c.radius, 1e-9)
+            assertEquals(2.5 * r / 2.2, t.height, 1e-9)
+            assertEquals(k, t.text)
+            assertTrue(Math.hypot(t.x - 10.0, t.y - 20.0) < r, "字は円の中 r=$r")
+        }
+        val d = Parts.build("guard", mapOf("x" to "0", "y" to "0"), "L")!!.filterIsInstance<com.jpaver.trianglelist.dxf.DxfCircle>().single()
+        assertEquals(2.2, d.radius, 1e-9)
+        for (bad in listOf("0", "-1")) assertFailsWith<IllegalArgumentException> { Parts.build("guard", mapOf("x" to "0", "y" to "0", "r" to bad), "L") }
+    }
 }

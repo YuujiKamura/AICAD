@@ -167,11 +167,13 @@ object Parts {
             listOf(DxfLwPolyline(pts, true, a.i("color", 1), layer, lineWidth = a.i("w", 0)))
         }
         "guard" -> {
-            // 交通誘導警備員。kind=A(検定合格者)/B
+            // 交通誘導警備員。kind=A(検定合格者)/B。r = 円の半径(既定 2.2)。字は円に合わせて縮む
             val x = a.d("x"); val y = a.d("y"); val k = a["k"] ?: "B"
+            val r = a.d("r", 2.2); require(r > 0) { "guard の r は正: r=$r" }
+            val f = r / 2.2
             listOf(
-                DxfCircle(x, y, 2.2, a.i("color", 5), layer),
-                DxfText(x - 0.9, y - 1.2, k, 2.5, 0.0, a.i("color", 5), layer = layer)
+                DxfCircle(x, y, r, a.i("color", 5), layer, lineWidth = a.i("w", 0)),
+                DxfText(x - 0.9 * f, y - 1.2 * f, k, 2.5 * f, 0.0, a.i("color", 5), layer = layer)
             )
         }
         "sign" -> {

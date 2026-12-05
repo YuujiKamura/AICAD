@@ -520,3 +520,52 @@ def test_直進の導流線は右折と直進の境から向かいの中央線�
     assert K.line_style("直進の導流線")[2].startswith("直進の導流線")
     # 境の点は中心線をはさんで中央線の反対側、中心線から shift
     assert math.dist(P[f"{a}_右折直進境と停止線の交点"], P[f"{a}_停止位置"]) == pytest.approx(1.5, abs=1e-3)
+
+
+def _poly_dist(pts, q):
+    from shapely.geometry import Point, Polygon
+    P = Polygon(pts)
+    return P.contains(Point(q)), P.exterior.distance(Point(q))
+
+
+TAPERS = {  # 停止線の側が幅 w、内側の辺が L_in まで、L_tip で尖る（スライドの小さい島の形）
+    f"w{w}_in{li}_tip{lt}": [(0, 0), (0, w), (li, w), (lt, 0)]
+    for w in (2.0, 3.0, 4.5) for li, lt in ((7, 13), (8.5, 13), (0.5, 6))}
+
+
+@pytest.mark.parametrize("name", list(TAPERS))
+@pytest.mark.parametrize("end", [0, 3])
+@pytest.mark.parametrize("r", [0.5, 1.2, 3.0])
+def test_誘導員は規制端部で島に収まる(name, end, r):
+    pts = TAPERS[name]
+    q, rr = K.guard_at_end(pts, end, r)
+    inside, d = _poly_dist(pts, q)
+    assert inside and d >= rr + 0.1 - 1e-9, "円は島の中に収まる（縁と 0.1m あける）"
+    assert rr <= r
+    # 収まる範囲で端部にいちばん近い: 端部へ 0.1m 戻ると、もう半径 rr+余裕 が取れないか島の外
+    tip = pts[end]
+    if rr == r:
+        L = math.dist(tip, q)
+        back = (q[0] + (tip[0] - q[0]) * 0.1 / L, q[1] + (tip[1] - q[1]) * 0.1 / L)
+        ib, db = _poly_dist(pts, back)
+        assert not ib or db < r + 0.1 + 1e-6
+
+
+def test_誘導員の島が無いと断る():
+    site = _bent_site(); site["guards"] = [{"name": "g", "island": "無い島"}]
+    with pytest.raises(ValueError, match="無い島"):
+        K.site_plan(site)
+
+
+def test_誘導員は島の頂点から決まり_配置表に半径が入る():
+    site = _bent_site()
+    site["islands"] = [{"name": "島", "kind": "points", "pts": [
+        {"side": "南側", "s": ["停止線", 0], "t": ["車道端", -0.5]}, {"side": "南側", "s": ["停止線", 0], "t": "車線境1"},
+        {"side": "南側", "s": ["停止線", 8], "t": "車線境1"}, {"side": "南側", "s": ["停止線", 13], "t": ["車道端", -0.5]}]}]
+    site["guards"] = [{"name": "南", "island": "島", "end": 3, "r": 1.2}]
+    plan = K.site_plan(site)
+    g = plan["guards"][0]; isl = plan["islands"][0]["pts"]
+    inside, d = _poly_dist(isl, (g["x"], g["y"]))
+    assert inside and d >= g["r"] + 0.1 - 1e-3 and 0 < g["r"] <= 1.2
+    # 尖った端（頂点 3）の側にいる: 停止線の辺より尖った端に近い
+    assert math.dist((g["x"], g["y"]), isl[3]) < math.dist((g["x"], g["y"]), isl[0])

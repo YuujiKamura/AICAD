@@ -409,7 +409,8 @@ def cmd_push(a) -> None:
         pts = " ".join(f"{x:.3f},{y:.3f}" for x, y in i["pts"])
         cmds.append(f'part {ISLAND_LAYER} island agent={AGENT} color={ISLAND_ACI[0]} w={ISLAND_ACI[1]} pts="{pts}"')
     for gd in plan.get("guards", []):
-        cmds.append(f"part {GUARD_LAYER} guard agent={AGENT} x={gd['x']:.3f} y={gd['y']:.3f} k={gd.get('k', 'B')}")
+        rr = f" r={gd['r']:.3f}" if "r" in gd else ""
+        cmds.append(f"part {GUARD_LAYER} guard agent={AGENT} x={gd['x']:.3f} y={gd['y']:.3f} k={gd.get('k', 'B')}{rr}")
     cmds.append(f"clear {LINE_LAYER}")
     for ln in plan.get("lines", []):
         aci, w = LINE_ACI[line_style(ln["name"])[2]]
@@ -757,6 +758,40 @@ def site_point(site: dict, sides: dict, p: dict, lines: dict | None = None) -> t
     return sides[p["side"]].at(p["s"], p["t"])
 
 
+def guard_at_end(pts, end: int, r_max: float = 1.2, margin: float = 0.1) -> tuple[tuple[float, float], float]:
+    """島 pts の頂点 end から島の中へ進み、縁まで r_max+margin 取れる最初の点と、その半径を返す。
+    取れなければ、縁からいちばん離れられる点と、そこで収まる半径（縁との間に margin）。
+    進む向きは、頂点 end から「島の中でいちばん縁から離れた点」へ。"""
+    from shapely.geometry import Point, Polygon
+    poly = Polygon(pts)
+    if not poly.is_valid or poly.area <= 0:
+        raise ValueError("島の形が正しくない（辺が交差している・面積が無い）")
+    tip = pts[end % len(pts)]
+    # 島の中でいちばん縁から離れた点（極点）をざっと探す
+    minx, miny, maxx, maxy = poly.bounds
+    step = max(maxx - minx, maxy - miny) / 80
+    best, best_d = None, -1.0
+    y = miny
+    while y <= maxy:
+        x = minx
+        while x <= maxx:
+            p = Point(x, y)
+            if poly.contains(p):
+                d = poly.exterior.distance(p)
+                if d > best_d:
+                    best, best_d = (x, y), d
+            x += step
+        y += step
+    L = math.dist(tip, best)
+    n = max(2, int(L / 0.05))
+    want = r_max + margin
+    for i in range(1, n + 1):
+        q = (tip[0] + (best[0] - tip[0]) * i / n, tip[1] + (best[1] - tip[1]) * i / n)
+        if poly.contains(Point(q)) and poly.exterior.distance(Point(q)) >= want:
+            return q, r_max
+    return best, max(0.05, best_d - margin)
+
+
 def site_plan(site: dict) -> dict:
     """site.json から配置表（plan.json と同じ形＋基準線）を作る。"""
     roads = {k: Polyline(v["pts"]) for k, v in site.get("roads", {}).items() if isinstance(v, dict)}
@@ -810,7 +845,15 @@ def site_plan(site: dict) -> dict:
             pts = [site_point(site, sides, p, ref_lines) for p in isl["pts"]]
         islands.append({"name": isl["name"], "pts": [[round(x, 3), round(y, 3)] for x, y in pts]})
     guards = []
+    by_name = {i["name"]: i["pts"] for i in islands}
     for gd in site.get("guards", []):
+        if "island" in gd:
+            # 規制端部: 島の頂点 end（車が来る側の端）から島の中へ進み、半径 r が島に収まる最初の位置
+            if gd["island"] not in by_name:
+                raise ValueError(f"誘導員「{gd['name']}」の島「{gd['island']}」は無い")
+            (x, y), r = guard_at_end(by_name[gd["island"]], gd.get("end", 0), gd.get("r", 1.2))
+            guards.append({"name": gd["name"], "x": round(x, 3), "y": round(y, 3), "r": round(r, 3), "k": gd.get("k", "B")})
+            continue
         x, y = site_point(site, sides, gd, ref_lines)
         guards.append({"name": gd["name"], "x": round(x, 3), "y": round(y, 3), "k": gd.get("k", "B")})
     lines = []
@@ -932,7 +975,7 @@ def cmd_preview(a) -> None:
             for i in plan.get("islands", []):
                 line(i["pts"] + i["pts"][:1], (255, 255, 0), 5); used["島"] = (255, 255, 0)
             for gd in plan.get("guards", []):
-                ring(gd["x"], gd["y"], (60, 120, 255), 0.9 * k); used["誘導員"] = (60, 120, 255)
+                ring(gd["x"], gd["y"], (60, 120, 255), gd.get("r", 0.9) * k); used["誘導員"] = (60, 120, 255)
         for q in plan.get("points", []):
             col, label = next(((c, l) for key, c, l in POINT_STYLES if key in q["name"]), ((255, 255, 255), q["name"]))
             ring(*q["pt"], col, 0.6 * k); used[label] = col
