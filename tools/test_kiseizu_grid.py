@@ -569,3 +569,15 @@ def test_誘導員は島の頂点から決まり_配置表に半径が入る():
     assert inside and d >= g["r"] + 0.1 - 1e-3 and 0 < g["r"] <= 1.2
     # 尖った端（頂点 3）の側にいる: 停止線の辺より尖った端に近い
     assert math.dist((g["x"], g["y"]), isl[3]) < math.dist((g["x"], g["y"]), isl[0])
+
+
+@pytest.mark.parametrize("arm", [15.0, 25.0, 40.0])
+@pytest.mark.parametrize("w", [5.0, 6.0, 8.0])
+def test_細長い腕の先の端部でも端の近くに置く(arm, w):
+    # L 字の島（南北の太い部分 + 東へ伸びる腕）。腕の先が端部
+    pts = [(0, 0), (12, 0), (12, 20 - w), (12 + arm, 20 - w / 2), (12, 20), (0, 20)]
+    q, r = K.guard_at_end(pts, 3, 1.2)
+    assert r == 1.2
+    assert math.dist(q, pts[3]) < 0.6 * arm, "腕の先の近く（島の太い部分へ行かない）"
+    inside, d = _poly_dist(pts, q)
+    assert inside and d >= 1.3 - 1e-9

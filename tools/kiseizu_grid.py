@@ -782,13 +782,30 @@ def guard_at_end(pts, end: int, r_max: float = 1.2, margin: float = 0.1) -> tupl
                     best, best_d = (x, y), d
             x += step
         y += step
-    L = math.dist(tip, best)
-    n = max(2, int(L / 0.05))
     want = r_max + margin
-    for i in range(1, n + 1):
-        q = (tip[0] + (best[0] - tip[0]) * i / n, tip[1] + (best[1] - tip[1]) * i / n)
-        if poly.contains(Point(q)) and poly.exterior.distance(Point(q)) >= want:
-            return q, r_max
+    # 進む向き: 端の角を二等分する向き（島の中へ）。細長い島でも端から離れない。
+    # 二等分線が島の外へ出たら、島の中でいちばん縁から離れた点へ向かう
+    k = end % len(pts)
+    prev, nxt = pts[k - 1], pts[(k + 1) % len(pts)]
+    u1 = (prev[0] - tip[0], prev[1] - tip[1]); u2 = (nxt[0] - tip[0], nxt[1] - tip[1])
+    n1, n2 = math.hypot(*u1), math.hypot(*u2)
+    bis = (u1[0] / n1 + u2[0] / n2, u1[1] / n1 + u2[1] / n2)
+    targets = []
+    if math.hypot(*bis) > 1e-9:
+        bl = math.hypot(*bis); reach = max(maxx - minx, maxy - miny)
+        targets.append((tip[0] + bis[0] / bl * reach, tip[1] + bis[1] / bl * reach))
+    targets.append(best)
+    for tgt in targets:
+        L = math.dist(tip, tgt)
+        n = max(2, int(L / 0.05))
+        for i in range(1, n + 1):
+            q = (tip[0] + (tgt[0] - tip[0]) * i / n, tip[1] + (tgt[1] - tip[1]) * i / n)
+            if not poly.contains(Point(q)):
+                if i > 1:
+                    break       # 島の外へ出た
+                continue
+            if poly.exterior.distance(Point(q)) >= want:
+                return q, r_max
     return best, max(0.05, best_d - margin)
 
 
