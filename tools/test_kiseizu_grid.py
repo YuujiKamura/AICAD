@@ -420,6 +420,7 @@ def test_まっすぐな交差点でずらさなければ十字は中心を通�
     ("北側_車線境1", "車道端"),
     ("東へ抜ける車の通り道_北の端", "一般車の通り道の端"),
     ("ジョイント", "ジョイント"),
+    ("東側横断歩道_内側の端", "横断歩道の端"),
     ("何か", "車道端"),
 ])
 def test_基準線は名前で見え方が決まる(name, label):
@@ -489,3 +490,19 @@ def test_右折レーンは道路中心線を真ん中に挟む(name, shift, w_t
     assert (mid[0] - c[0]) * (b1[0] - c[0]) + (mid[1] - c[1]) * (b1[1] - c[1]) < 0, "中央線と右折直進の境は中心線の反対側"
     # 直進レーンの幅はそのまま
     assert math.dist(b1, sd.at("停止線", "車道端")) == pytest.approx(3.4)
+
+
+@pytest.mark.parametrize("name", ["北側", "南側", "東側", "西側"])
+@pytest.mark.parametrize("s_out,s_in", [(-1.0, -1.0), (-5.4, -8.0), (-8.0, -5.4)])
+def test_基準線の点を停止線からの距離で決める(name, s_out, s_in):
+    site = _bent_site()
+    site["lines"] = {"横断歩道": [{"side": name, "s": ["停止線", s_out], "t": "外側の車道端"},
+                                  {"side": name, "s": ["停止線", s_in], "t": "車道端"}]}
+    site["islands"] = [{"name": "島", "kind": "points", "pts": [{"on": "横断歩道", "f": 0}, {"on": "横断歩道", "f": 1}, {"side": name, "s": ["停止線", 5], "t": "中央線"}]}]
+    plan = K.site_plan(site)
+    roads = {k: K.Polyline(v["pts"]) for k, v in site["roads"].items()}
+    sd = K.Side(name, (0, 0), {"shift": 1.5} | site["sides"][name], roads[site["sides"][name]["road"]])
+    L = {ln["name"]: ln["pts"] for ln in plan["lines"]}
+    assert L["横断歩道"][0] == pytest.approx(list(sd.at(["停止線", s_out], "外側の車道端")), abs=1e-3)
+    assert L["横断歩道"][1] == pytest.approx(list(sd.at(["停止線", s_in], "車道端")), abs=1e-3)
+    assert plan["islands"][0]["pts"][0] == pytest.approx(L["横断歩道"][0], abs=1e-3)
