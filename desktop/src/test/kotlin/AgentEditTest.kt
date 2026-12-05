@@ -4,6 +4,8 @@ import com.jpaver.trianglelist.agent.AgentLayers
 import com.jpaver.trianglelist.agent.Parts
 import com.jpaver.trianglelist.dxf.DxfText
 import com.jpaver.trianglelist.dxf.DxfLine
+import com.jpaver.trianglelist.dxf.DxfLwPolyline
+import kotlin.test.assertFailsWith
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -70,5 +72,55 @@ class AgentEditTest {
         assertTrue(AgentLayers.claim("X", "a1"))
         assertTrue(!AgentLayers.claim("X", "a2"), "別エージェントは同じレイヤを取れない")
         assertTrue(AgentLayers.claim("X", "a1"), "同一エージェントは再取得できる")
+    }
+
+    @Test fun `島は点の並びどおりの閉じた多角形になる`() {
+        val e = Parts.build("island", mapOf("pts" to "0,0 10,0 10,5.5;0,5"), "島")!!.single() as DxfLwPolyline
+        assertEquals(listOf(0.0 to 0.0, 10.0 to 0.0, 10.0 to 5.5, 0.0 to 5.0), e.vertices)
+        assertTrue(e.isClosed)
+    }
+
+    @Test fun `島は3点未満なら理由つきで断る`() {
+        val err = assertFailsWith<IllegalArgumentException> { Parts.build("island", mapOf("pts" to "0,0 1,1"), "島") }
+        assertTrue(err.message!!.contains("3点以上"))
+    }
+
+    @Test fun `書き出した島は AcDbPolyline の印つきで、読み戻すと同じ形`() {
+        val island = Parts.build("island", mapOf("pts" to "0,0 10,0 10,5.5 0,5", "color" to "1"), "島")!!.single() as DxfLwPolyline
+        val text = com.jpaver.trianglelist.agent.exportDxf(com.jpaver.trianglelist.dxf.DxfParseResult(lwPolylines = listOf(island)))
+        val lines = text.lines()
+        val at = lines.indexOf("LWPOLYLINE")
+        val body = lines.drop(at).takeWhile { it != "ENDSEC" }
+        assertTrue(body.windowed(2).any { it == listOf("100", "AcDbEntity") })
+        assertTrue(body.windowed(2).any { it == listOf("100", "AcDbPolyline") })
+        val back = com.jpaver.trianglelist.dxf.DxfParser().parse(text).lwPolylines.single()
+        assertEquals(island.vertices, back.vertices)
+        assertEquals("島", back.layer)
+        assertTrue(back.isClosed)
+    }
+
+    @Test fun `書き出しは版 AC1015 で、線・円・文字も読み戻すと同じ`() {
+        val src = com.jpaver.trianglelist.dxf.DxfParseResult(
+            lines = listOf(DxfLine(0.0, 0.0, 3.0, 4.0, 3, "方眼")),
+            circles = listOf(com.jpaver.trianglelist.dxf.DxfCircle(1.0, 2.0, 0.5, 5, "誘導員")),
+            texts = listOf(DxfText(7.0, 8.0, "B", 1.5, 0.0, 5, 0, 0, "誘導員")),
+        )
+        val text = com.jpaver.trianglelist.agent.exportDxf(src)
+        assertTrue(text.lines().windowed(4).any { it == listOf("9", "\$ACADVER", "1", "AC1015") })
+        for (sub in listOf("AcDbLine", "AcDbCircle", "AcDbText")) assertTrue(text.contains("100\n$sub\n"), sub)
+        val back = com.jpaver.trianglelist.dxf.DxfParser().parse(text)
+        assertEquals(src.lines, back.lines)
+        assertEquals(src.circles, back.circles)
+        assertEquals(listOf("B" to "誘導員"), back.texts.map { it.text to it.layer })
+        assertEquals(7.0 to 8.0, back.texts.single().let { it.x to it.y })
+    }
+
+    @Test fun `島は掴んで丸ごと動かせる`() {
+        reset()
+        AgentLayers.claim("島", "a")
+        AgentLayers.add("島", Parts.build("island", mapOf("pts" to "0,0 10,0 10,10 0,10"), "島")!!)
+        AgentEdit.move(0, 2.0, -1.0)
+        val e = AgentLayers.flat()[0].second as DxfLwPolyline
+        assertEquals(2.0 to -1.0, e.vertices.first())
     }
 }

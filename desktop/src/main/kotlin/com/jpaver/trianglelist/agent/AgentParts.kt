@@ -155,6 +155,15 @@ object Parts {
             }
             out
         }
+        "island" -> {
+            // 島（規制で囲う範囲）。pts="x,y x,y x,y ..." の閉じた多角形。3点未満は作らない。
+            val pts = (a["pts"] ?: "").trim().split(Regex("[\\s;]+")).filter { it.isNotBlank() }.mapNotNull { p ->
+                val xy = p.split(",").mapNotNull { it.trim().toDoubleOrNull() }
+                if (xy.size == 2) xy[0] to xy[1] else null
+            }
+            require(pts.size >= 3) { "island は3点以上: pts=\"x,y x,y x,y\"" }
+            listOf(DxfLwPolyline(pts, true, a.i("color", 1), layer))
+        }
         "guard" -> {
             // 交通誘導警備員。kind=A(検定合格者)/B
             val x = a.d("x"); val y = a.d("y"); val k = a["k"] ?: "B"
@@ -194,7 +203,7 @@ object Parts {
         else -> null
     }
 
-    val kinds = listOf("line", "rect", "text", "circle", "cone_line", "guard", "sign", "dim", "frame")
+    val kinds = listOf("line", "rect", "text", "circle", "cone_line", "island", "guard", "sign", "dim", "frame")
 }
 
 /**
@@ -206,27 +215,34 @@ object Parts {
 fun exportDxf(r: DxfParseResult): String {
     val sb = StringBuilder()
     fun g(code: Int, v: Any) { sb.append(code).append('\n').append(v).append('\n') }
+    // LWPOLYLINE は R2000 以降の図形。版を書かないと R12 扱いになり、ezdxf などは
+    // LWPOLYLINE を断るかレイヤ名を落とす。版を AC1015 と書き、各図形に 100 の印をつける。
     g(0, "SECTION"); g(2, "HEADER")
+    g(9, "\$ACADVER"); g(1, "AC1015")
     g(9, "\$INSUNITS"); g(70, 4)
     g(9, "\$DWGCODEPAGE"); g(3, "ANSI_932")
     g(0, "ENDSEC")
     g(0, "SECTION"); g(2, "ENTITIES")
+    fun head(type: String, layer: String, color: Int, sub: String) {
+        g(0, type); g(100, "AcDbEntity"); g(8, layer); g(62, color); g(100, sub)
+    }
     for (e in r.lines) {
-        g(0, "LINE"); g(8, e.layer); g(62, e.color)
+        head("LINE", e.layer, e.color, "AcDbLine")
         g(10, e.x1); g(20, e.y1); g(30, 0.0); g(11, e.x2); g(21, e.y2); g(31, 0.0)
     }
     for (e in r.circles) {
-        g(0, "CIRCLE"); g(8, e.layer); g(62, e.color)
+        head("CIRCLE", e.layer, e.color, "AcDbCircle")
         g(10, e.centerX); g(20, e.centerY); g(30, 0.0); g(40, e.radius)
     }
     for (e in r.lwPolylines) {
-        g(0, "LWPOLYLINE"); g(8, e.layer); g(62, e.color)
+        head("LWPOLYLINE", e.layer, e.color, "AcDbPolyline")
         g(90, e.vertices.size); g(70, if (e.isClosed) 1 else 0)
         for (v in e.vertices) { g(10, v.first); g(20, v.second) }
     }
     for (e in r.texts) {
-        g(0, "TEXT"); g(8, e.layer); g(62, e.color)
+        head("TEXT", e.layer, e.color, "AcDbText")
         g(10, e.x); g(20, e.y); g(30, 0.0); g(40, e.height); g(1, e.text); g(50, e.rotation)
+        g(100, "AcDbText")
     }
     g(0, "ENDSEC"); g(0, "EOF")
     return sb.toString()

@@ -1,0 +1,605 @@
+#!/usr/bin/env python3
+"""規制図の「メートル方眼」づくりと、AICAD での島・誘導員の配置。
+
+現場の点（橋の端など）を原点 (0,0) にし、東を +x・北を +y、単位をメートルにした
+平らな方眼に、航空写真・道路の線・配置した島と誘導員をそろえる。
+
+  build     地理院の航空写真（位置の基準）＋基盤地図情報の線（道路の端・歩道・川・建物）
+            ＋OSM の道路中心線＋10m 方眼 → grid.dxf / background.png / grid.json
+  add-image もっと細かい画像（Google マップの航空写真の画面など）を、地図の倍率から位置の
+            見当をつけ、地理院の写真と画素で突き合わせて背景に重ねる
+  import-px 既存の図の写真ピクセル座標（z18 の世界ピクセル基準）をメートルの配置表に直す
+  push      配置表（plan.json）を AICAD（CP 127.0.0.1:9876）に送って画面に出す
+  pull      AICAD で直した結果を配置表に読み戻す
+  pptx      配置表を背景の上に描いた A3 横の pptx を出す（島は点を動かせる多角形）
+  preview   背景に線・方眼・配置表を重ねた PNG（目で位置を確かめる用）
+
+配置表 plan.json（すべてメートル）:
+  {"islands": [{"name": "大きい島", "pts": [[x, y], ...]}],
+   "guards":  [{"name": "北", "x": 1.2, "y": -3.4, "k": "B"}]}
+
+座標の決まり: Web メルカトル（地理院・Google と同じ）の z18 世界ピクセルを、原点の緯度の
+1ピクセルの長さ（m）で割り戻す。数百 m の範囲なら誤差は 1cm 未満。
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import socket
+import sys
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+UA = {"User-Agent": "kiseizu-grid/1.0"}
+Z = 18                                   # 位置の基準にする地理院タイルのズーム
+EARTH_C = 156543.03392804097             # z0 の赤道での 1px の長さ（m）
+OVERPASS = ["https://overpass-api.de/api/interpreter",
+            "https://overpass.private.coffee/api/interpreter",
+            "https://lz4.overpass-api.de/api/interpreter"]
+# Google マップの画面（1568x778 前後）で地図に重なる操作部品。割合で持つ。
+GOOGLE_UI = [(0.00, 0.00, 0.165, 0.26),   # 左上の検索・候補の枠
+             (0.165, 0.00, 0.55, 0.06),   # 上の絞り込みボタン
+             (0.95, 0.00, 1.00, 0.06),    # 右上のアカウント
+             (0.93, 0.80, 1.00, 1.00),    # 右下のズーム・方位
+             (0.00, 0.91, 0.05, 1.00),    # 左下のレイヤ
+             (0.00, 0.955, 1.00, 1.00)]   # 下の帯（著作権表示・縮尺）
+
+
+# ---------------------------------------------------------------- 座標
+def world_px(lat: float, lon: float, z: int = Z) -> tuple[float, float]:
+    n = 2 ** z * 256
+    return (lon + 180) / 360 * n, (1 - math.asinh(math.tan(math.radians(lat))) / math.pi) / 2 * n
+
+
+def latlon(wx: float, wy: float, z: int = Z) -> tuple[float, float]:
+    n = 2 ** z * 256
+    return math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * wy / n)))), wx / n * 360 - 180
+
+
+class Frame:
+    """原点（緯度経度）を中心にしたメートル方眼。"""
+
+    def __init__(self, lat0: float, lon0: float):
+        self.lat0, self.lon0 = lat0, lon0
+        self.wx0, self.wy0 = world_px(lat0, lon0)
+        self.mpp = EARTH_C * math.cos(math.radians(lat0)) / 2 ** Z   # z18 の 1px の長さ（m）
+
+    def w2m(self, wx, wy):
+        return (wx - self.wx0) * self.mpp, -(wy - self.wy0) * self.mpp
+
+    def m2w(self, x, y):
+        return self.wx0 + x / self.mpp, self.wy0 - y / self.mpp
+
+    def ll2m(self, lat, lon):
+        return self.w2m(*world_px(lat, lon))
+
+    def m2ll(self, x, y):
+        return latlon(*self.m2w(x, y))
+
+
+def load_grid(d: Path) -> tuple[dict, Frame]:
+    g = json.loads((d / "grid.json").read_text(encoding="utf-8"))
+    return g, Frame(g["lat0"], g["lon0"])
+
+
+# ---------------------------------------------------------------- 取得
+def http(url: str, data: bytes | None = None, timeout: int = 60) -> bytes:
+    return urllib.request.urlopen(urllib.request.Request(url, data=data, headers=UA), timeout=timeout).read()
+
+
+def tile_cached(cache: Path, kind: str, z: int, x: int, y: int, ext: str) -> bytes | None:
+    f = cache / kind / str(z) / str(x) / f"{y}.{ext}"
+    if f.exists():
+        return f.read_bytes()
+    try:
+        b = http(f"https://cyberjapandata.gsi.go.jp/xyz/{kind}/{z}/{x}/{y}.{ext}")
+    except Exception as e:                      # 海や範囲外は 404
+        print(f"  タイルなし {kind}/{z}/{x}/{y}: {e}", file=sys.stderr)
+        return None
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(b)
+    return b
+
+
+def gsi_mosaic(cache: Path, kind: str, wx0: int, wy0: int, w: int, h: int, ext: str) -> Image.Image:
+    """z18 世界ピクセルの左上 (wx0, wy0) から w×h の範囲をタイルでつなぐ。"""
+    im = Image.new("RGB", (w, h), "white")
+    for tx in range(wx0 // 256, (wx0 + w) // 256 + 1):
+        for ty in range(wy0 // 256, (wy0 + h) // 256 + 1):
+            b = tile_cached(cache, kind, Z, tx, ty, ext)
+            if b:
+                im.paste(Image.open(io.BytesIO(b)).convert("RGB"), (tx * 256 - wx0, ty * 256 - wy0))
+    return im
+
+
+def fgd_features(cache: Path, wx0: int, wy0: int, w: int, h: int) -> list[dict]:
+    """基盤地図情報（地理院 experimental_fgd、z18）の線。タイルをまたぐ線は切れたまま使う。"""
+    out = []
+    for tx in range(wx0 // 256, (wx0 + w) // 256 + 1):
+        for ty in range(wy0 // 256, (wy0 + h) // 256 + 1):
+            b = tile_cached(cache, "experimental_fgd", Z, tx, ty, "geojson")
+            if b:
+                out += json.loads(b)["features"]
+    return out
+
+
+def osm_roads(cache: Path, s: float, w: float, n: float, e: float) -> list[dict]:
+    f = cache / f"osm_{s:.5f}_{w:.5f}_{n:.5f}_{e:.5f}.json"
+    if f.exists():
+        return json.loads(f.read_text(encoding="utf-8"))["elements"]
+    q = f'[out:json][timeout:60];way["highway"]({s},{w},{n},{e});out tags geom;'
+    for i in range(9):
+        try:
+            d = json.loads(http(OVERPASS[i % 3], urllib.parse.urlencode({"data": q}).encode(), 90))
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+            return d["elements"]
+        except Exception as ex:
+            print(f"  Overpass 失敗（{OVERPASS[i % 3]}）: {ex}", file=sys.stderr)
+            time.sleep(15)
+    print("  OSM の道路中心線は取れなかった（無しで続ける）", file=sys.stderr)
+    return []
+
+
+# ---------------------------------------------------------------- build
+LAYERS = {  # レイヤ名: (DXF の色番号, 説明)
+    "道路の端": (7, "基盤地図情報 道路縁"),
+    "歩道の線": (3, "基盤地図情報 道路構成線（歩道）"),
+    "道路の線_その他": (8, "基盤地図情報 道路構成線（歩道以外）"),
+    "川の線": (5, "基盤地図情報 水涯線"),
+    "建物": (30, "基盤地図情報 建築物の外周線"),
+    "道路中心線_OSM": (1, "OpenStreetMap の道路（車道の中心の目安）"),
+    "方眼": (9, "10m 方眼"),
+}
+
+
+def clip_polyline(pts, hw: float, hh: float, margin: float = 5.0) -> list[list[tuple[float, float]]]:
+    """線を範囲（±hw × ±hh、縁に margin の余り）で切る。範囲の外へ数 km 伸びる川や道路が
+    図面に残ると、AICAD の全体表示がそれに合わせて縮み、現場が点のようになる。
+    範囲を出て戻る線は、範囲内の部分ごとに分けて返す。"""
+    from shapely.geometry import LineString, box
+    if len(pts) < 2:
+        return []
+    cut = LineString(pts).intersection(box(-hw - margin, -hh - margin, hw + margin, hh + margin))
+    lines = getattr(cut, "geoms", [cut])
+    return [[(x, y) for x, y, *_ in g.coords] for g in lines
+            if g.geom_type == "LineString" and not g.is_empty and len(g.coords) >= 2]
+
+
+def clip_dxf(path: Path, hw: float, hh: float) -> int:
+    """出来ている grid.dxf の線を範囲で切り直す（背景画像には触らない）。切った線の数を返す。"""
+    import ezdxf
+    doc = ezdxf.readfile(path)
+    msp = doc.modelspace()
+    n = 0
+    for e in list(msp.query("LWPOLYLINE")):
+        pts = [(x, y) for x, y, *_ in e.get_points()]
+        runs = clip_polyline(pts, hw, hh)
+        if len(runs) == 1 and runs[0] == pts:
+            continue
+        lay = e.dxf.layer
+        msp.delete_entity(e)
+        for run in runs:
+            msp.add_lwpolyline(run, dxfattribs={"layer": lay})
+        n += 1
+    doc.saveas(path)
+    return n
+
+
+def fgd_layer(p: dict) -> str | None:
+    c, t = p.get("class"), p.get("type", "")
+    if c == "RdEdg":
+        return "道路の端"
+    if c == "RdCompt":
+        return "歩道の線" if "歩道" in t else "道路の線_その他"
+    if c == "WL":
+        return "川の線"
+    if c in ("BldL", "BldA"):
+        return "建物"
+    return None
+
+
+def cmd_build(a) -> None:
+    import ezdxf
+    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    cache = Path(a.cache) if a.cache else out / "_cache"
+    fr = Frame(a.lat, a.lon)
+    hw, hh, res = a.half_w, a.half_h, a.res
+    # 背景の範囲（z18 世界ピクセル）
+    wl, wt = fr.m2w(-hw, hh)
+    wr, wb = fr.m2w(hw, -hh)
+    wx0, wy0 = int(math.floor(wl)), int(math.floor(wt))
+    pw, ph = int(math.ceil(wr)) - wx0, int(math.ceil(wb)) - wy0
+    print(f"範囲 東西 {2*hw:.0f}m × 南北 {2*hh:.0f}m、地理院 z18 {pw}×{ph}px（1px={fr.mpp:.3f}m）")
+
+    photo = gsi_mosaic(cache, a.photo, wx0, wy0, pw, ph, "jpg")
+    photo.save(out / "gsi_z18.jpg", quality=95)
+    # 背景はメートル方眼に合わせて res m/px に引き伸ばす（左上 = (-hw, hh)）
+    W, H = int(round(2 * hw / res)), int(round(2 * hh / res))
+    sx, sy = fr.mpp / res, fr.mpp / res
+    ox, oy = (wl - wx0) * sx, (wt - wy0) * sy
+    bg = photo.resize((int(pw * sx), int(ph * sy)), Image.BICUBIC).crop((int(ox), int(oy), int(ox) + W, int(oy) + H))
+    bg.save(out / "background.png")
+
+    doc = ezdxf.new("R2010")
+    doc.header["$INSUNITS"] = 6            # メートル
+    doc.header["$MEASUREMENT"] = 1
+    for name, (col, _) in LAYERS.items():
+        doc.layers.add(name, color=col)
+    msp = doc.modelspace()
+
+    def add_clipped(pts, lay):
+        for run in clip_polyline(pts, hw, hh):
+            msp.add_lwpolyline(run, dxfattribs={"layer": lay})
+            counts[lay] = counts.get(lay, 0) + 1
+
+    counts: dict[str, int] = {}
+    for f in fgd_features(cache, wx0, wy0, pw, ph):
+        lay = fgd_layer(f["properties"])
+        g = f["geometry"]
+        if not lay or g["type"] not in ("LineString", "MultiLineString", "Polygon"):
+            continue
+        parts = [g["coordinates"]] if g["type"] == "LineString" else g["coordinates"]
+        for line in parts:
+            pts = [fr.ll2m(la, lo) for lo, la, *_ in line]
+            add_clipped(pts, lay)
+
+    s_, w_ = fr.m2ll(-hw, -hh); n_, e_ = fr.m2ll(hw, hh)
+    for el in osm_roads(cache, s_, w_, n_, e_):
+        t = el.get("tags", {})
+        if t.get("highway") in ("footway", "path", "steps", "cycleway", "track", "service", "pedestrian"):
+            continue
+        pts = [fr.ll2m(p["lat"], p["lon"]) for p in el.get("geometry", [])]
+        add_clipped(pts, "道路中心線_OSM")
+
+    step = 10
+    for v in range(-int(hw // step) * step, int(hw) + 1, step):
+        msp.add_line((v, -hh), (v, hh), dxfattribs={"layer": "方眼"})
+        if v % 50 == 0:
+            msp.add_text(f"{v}m", dxfattribs={"layer": "方眼", "height": 1.5}).set_placement((v + 0.5, -hh + 0.5))
+    for v in range(-int(hh // step) * step, int(hh) + 1, step):
+        msp.add_line((-hw, v), (hw, v), dxfattribs={"layer": "方眼"})
+        if v % 50 == 0:
+            msp.add_text(f"{v}m", dxfattribs={"layer": "方眼", "height": 1.5}).set_placement((-hw + 0.5, v + 0.5))
+    msp.add_circle((0, 0), 0.5, dxfattribs={"layer": "方眼", "color": 1})
+    doc.saveas(out / "grid.dxf")
+
+    grid = {"name": a.name, "lat0": a.lat, "lon0": a.lon, "half_w": hw, "half_h": hh, "res": res,
+            "z18_mpp": fr.mpp, "background": "background.png",
+            "background_placement": {"x": -hw, "y": -hh, "w": 2 * hw, "h": 2 * hh},
+            "sources": ["地理院タイル（" + a.photo + "）", "基盤地図情報（地理院 experimental_fgd）", "OpenStreetMap"],
+            "images": []}
+    (out / "grid.json").write_text(json.dumps(grid, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("線の本数:", ", ".join(f"{k} {v}" for k, v in counts.items()) or "なし")
+    print(f"→ {out / 'grid.dxf'} / background.png（{W}×{H}px、1px={res}m）/ grid.json")
+
+
+# ---------------------------------------------------------------- add-image
+def parse_masks(spec: list[str], w: int, h: int) -> list[tuple[int, int, int, int]]:
+    out = []
+    for s in spec or []:
+        if s == "google":
+            out += [(int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h)) for x0, y0, x1, y1 in GOOGLE_UI]
+        else:
+            out.append(tuple(int(float(v)) for v in s.split(",")))
+    return out
+
+
+def cmd_add_image(a) -> None:
+    import cv2
+    d = Path(a.grid)
+    g, fr = load_grid(d)
+    src = Image.open(a.image).convert("RGB")
+    W0, H0 = src.size
+    valid = np.full((H0, W0), 255, np.uint8)
+    for x0, y0, x1, y1 in parse_masks(a.mask, W0, H0):
+        valid[max(0, y0):y1, max(0, x0):x1] = 0
+    # 見当：画像の中心 = (lat, lon)、画像 1px = z18 の 1/s px
+    s = 2 ** (a.zoom - Z) * a.dpr
+    cwx, cwy = world_px(a.lat, a.lon)
+    # 画像 px → z18 世界 px の相似変換 [a -b tx; b a ty]
+    M = np.array([[1 / s, 0, cwx - W0 / 2 / s], [0, 1 / s, cwy - H0 / 2 / s]])
+
+    # 地理院の写真の z18 画素と突き合わせて見当を直す（ECC、回転＋平行移動）。
+    # 画像を z18 の大きさに縮めた small と、地理院の写真を見当の位置で同じ枠に写した ref を比べる。
+    gsi = np.asarray(Image.open(d / "gsi_z18.jpg").convert("L"))
+    gx0, gy0 = (math.floor(v) for v in fr.m2w(-g["half_w"], g["half_h"]))
+    sw, sh = max(8, round(W0 / s)), max(8, round(H0 / s))
+    small = cv2.resize(np.asarray(src.convert("L")), (sw, sh), interpolation=cv2.INTER_AREA)
+    smask = cv2.erode(cv2.resize(valid, (sw, sh), interpolation=cv2.INTER_NEAREST), np.ones((3, 3), np.uint8))
+    Ms = M @ np.diag([s, s, 1.0])                         # small px → 世界 px
+    Tg = Ms.copy(); Tg[0, 2] -= gx0; Tg[1, 2] -= gy0       # small px → 地理院の写真 px
+    ref = cv2.warpAffine(gsi, Tg.astype(np.float32), (sw, sh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+    shift_m = None
+
+    def prep(im):
+        im = cv2.GaussianBlur(im.astype(np.float32), (0, 0), 1.0)
+        return cv2.normalize(im, None, 0, 1, cv2.NORM_MINMAX)
+    try:
+        # small(W·x) ≈ ref(x) となる W。ref の x は世界 Ms(x)、small の y=W·x は世界 Ms(W⁻¹·y)。
+        cc, W = cv2.findTransformECC(prep(ref), prep(small), np.eye(2, 3, dtype=np.float32), cv2.MOTION_EUCLIDEAN,
+                                     (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 500, 1e-7), smask, 5)
+        Winv = np.vstack([cv2.invertAffineTransform(W), [0, 0, 1]])
+        newM = Ms @ Winv @ np.diag([1 / s, 1 / s, 1.0])
+        c_old = M @ [W0 / 2, H0 / 2, 1]; c_new = newM @ [W0 / 2, H0 / 2, 1]
+        shift_m = math.hypot(*(c_new - c_old)) * fr.mpp
+        rot = math.degrees(math.atan2(W[1, 0], W[0, 0]))
+        print(f"突き合わせ: 一致度 {cc:.3f}、見当からのずれ {shift_m:.2f}m、回転 {rot:.2f}°")
+        if cc < a.min_cc or shift_m > a.search or abs(rot) > 3:
+            print("  一致が弱い・ずれが大きいので、見当のまま使う", file=sys.stderr)
+        else:
+            M = newM
+    except cv2.error as e:
+        print(f"  突き合わせ失敗（見当のまま使う）: {e}", file=sys.stderr)
+
+    # 背景（res m/px、左上 = (-hw, hh)）の上に貼る。背景 px → 世界 px → 画像 px の逆写像。
+    bg = Image.open(d / g["background"]).convert("RGB")
+    res, hw, hh = g["res"], g["half_w"], g["half_h"]
+    wl, wt = fr.m2w(-hw, hh)
+    k = res / fr.mpp                                       # 背景 1px = 世界 k px
+    B = np.array([[k, 0, wl], [0, k, wt], [0, 0, 1]])      # 背景 px → 世界 px
+    Mi = np.linalg.inv(np.vstack([M, [0, 0, 1]]))          # 世界 px → 画像 px
+    T = (Mi @ B)[:2].astype(np.float32)                     # 背景 px → 画像 px
+    Wb, Hb = bg.size
+    warped = cv2.warpAffine(np.asarray(src), T, (Wb, Hb), flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
+                            borderMode=cv2.BORDER_CONSTANT)
+    wmask = cv2.warpAffine(valid, T, (Wb, Hb), flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP, borderValue=0)
+    wmask = cv2.erode(wmask, np.ones((5, 5), np.uint8))
+    base = np.asarray(bg).copy()
+    base[wmask > 0] = warped[wmask > 0]
+    Image.fromarray(base).save(d / g["background"])
+    px = M @ np.array([[0, W0, W0, 0], [0, 0, H0, H0], [1, 1, 1, 1]])
+    corners = [fr.w2m(px[0, i], px[1, i]) for i in range(4)]
+    g["images"].append({"file": str(Path(a.image)), "source": a.source, "lat": a.lat, "lon": a.lon, "zoom": a.zoom,
+                        "img_px_per_m": 1 / (math.sqrt(abs(np.linalg.det(M[:, :2]))) * fr.mpp),
+                        "ecc_shift_m": shift_m, "corners_m": [[round(x, 2), round(y, 2)] for x, y in corners]})
+    if a.source and a.source not in g["sources"]:
+        g["sources"].append(a.source)
+    (d / "grid.json").write_text(json.dumps(g, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"→ 背景に重ねた（画像 1m = {g['images'][-1]['img_px_per_m']:.1f}px）: "
+          + " ".join(f"({x:.0f},{y:.0f})" for x, y in corners))
+
+
+# ---------------------------------------------------------------- import-px
+def cmd_import_px(a) -> None:
+    _, fr = load_grid(Path(a.grid))
+    src = json.loads(Path(a.src).read_text(encoding="utf-8"))
+    ox, oy = a.origin
+    def m(p):
+        x, y = fr.w2m(ox + p[0], oy + p[1]); return [round(x, 3), round(y, 3)]
+    plan = {"islands": [{"name": i["name"], "pts": [m(p) for p in i["px"]]} for i in src.get("islands", [])],
+            "guards": [dict(name=gd["name"], k=gd.get("k", "B"), **dict(zip("xy", m(gd["px"])))) for gd in src.get("guards", [])],
+            "note": f"写真 px（左上 = z18 世界 px {ox},{oy}）から変換"}
+    Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"→ {a.out}: 島 {len(plan['islands'])}、誘導員 {len(plan['guards'])}")
+
+
+# ---------------------------------------------------------------- AICAD
+def cp(cmd: str, port: int = 9876, timeout: float = 30) -> str:
+    with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+        s.sendall((cmd + "\n").encode("utf-8"))
+        s.shutdown(socket.SHUT_WR)
+        buf = b""
+        while chunk := s.recv(65536):
+            buf += chunk
+    return buf.decode("utf-8", "replace").strip()
+
+
+ISLAND_LAYER, GUARD_LAYER, AGENT = "島", "誘導員", "kiseizu-grid"
+
+
+def cmd_push(a) -> None:
+    d = Path(a.grid).resolve()
+    g, _ = load_grid(d)
+    plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+    bp = g["background_placement"]
+    cmds = [f"open {(d / 'grid.dxf').as_posix()}",
+            f"background set {bp['x']} {bp['y']} {bp['w']} {bp['h']} {a.opacity} | {(d / g['background']).as_posix()}",
+            f"clear {ISLAND_LAYER}", f"clear {GUARD_LAYER}"]
+    for i in plan.get("islands", []):
+        pts = " ".join(f"{x:.3f},{y:.3f}" for x, y in i["pts"])
+        cmds.append(f'part {ISLAND_LAYER} island agent={AGENT} color=1 pts="{pts}"')
+    for gd in plan.get("guards", []):
+        cmds.append(f"part {GUARD_LAYER} guard agent={AGENT} x={gd['x']:.3f} y={gd['y']:.3f} k={gd.get('k', 'B')}")
+    cmds.append("fit")
+    if a.view:
+        cmds.append("view " + a.view)
+    if a.capture:
+        cmds.append(f"capture {Path(a.capture).resolve().as_posix()}")
+    bad = 0
+    for c in cmds:
+        r = cp(c)
+        ok = r.startswith("ok") or r.startswith("scale") or c.startswith("clear")
+        bad += not ok
+        print(("  " if ok else "× ") + c[:90] + ("" if ok else f"\n    → {r}"))
+        if c.startswith("open"):
+            time.sleep(1.5)                 # 図面の読み込みを待つ
+    print("AICAD に送った" + ("" if not bad else f"（失敗 {bad} 件）"))
+
+
+def cmd_pull(a) -> None:
+    import ezdxf
+    tmp = Path(a.out).with_suffix(".aicad.dxf").resolve()
+    r = cp(f"save {tmp.as_posix()}")
+    if not r.startswith("ok"):
+        sys.exit(f"AICAD から保存できない: {r}")
+    msp = ezdxf.readfile(tmp, encoding="cp932").modelspace()   # AICAD は MS932 で書く
+    old = json.loads(Path(a.plan).read_text(encoding="utf-8")) if a.plan else {}
+    names_i = [i["name"] for i in old.get("islands", [])]
+    names_g = [gd["name"] for gd in old.get("guards", [])]
+    islands = [{"name": names_i[n] if n < len(names_i) else f"島{n + 1}",
+                "pts": [[round(x, 3), round(y, 3)] for x, y, *_ in e.get_points()]}
+               for n, e in enumerate(msp.query(f'LWPOLYLINE[layer=="{ISLAND_LAYER}"]'))]
+    letters = [(t.dxf.insert.x, t.dxf.insert.y, t.dxf.text) for t in msp.query(f'TEXT[layer=="{GUARD_LAYER}"]')]
+    guards = []
+    for n, c in enumerate(msp.query(f'CIRCLE[layer=="{GUARD_LAYER}"]')):
+        x, y = c.dxf.center.x, c.dxf.center.y
+        k = min(letters, key=lambda t: math.hypot(t[0] - x, t[1] - y))[2] if letters else "B"
+        guards.append({"name": names_g[n] if n < len(names_g) else f"誘導員{n + 1}", "x": round(x, 3), "y": round(y, 3), "k": k})
+    Path(a.out).write_text(json.dumps({"islands": islands, "guards": guards}, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"→ {a.out}: 島 {len(islands)}、誘導員 {len(guards)}（AICAD の保存: {tmp}）")
+
+
+# ---------------------------------------------------------------- pptx
+def cmd_pptx(a) -> None:
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.util import Emu, Mm, Pt
+    d = Path(a.grid)
+    g, _ = load_grid(d)
+    plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+    res, hw, hh = g["res"], g["half_w"], g["half_h"]
+    # 切り出す範囲（m）。指定が無ければ島と誘導員の外接に余白をつける。
+    pts = [p for i in plan.get("islands", []) for p in i["pts"]] + [[gd["x"], gd["y"]] for gd in plan.get("guards", [])]
+    if a.window:
+        x0, y0, x1, y1 = a.window
+    else:
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        x0, x1, y0, y1 = min(xs) - a.margin, max(xs) + a.margin, min(ys) - a.margin, max(ys) + a.margin
+    # A3 横の地図枠（400×250mm）に縦横比をそろえる
+    fw, fh = 400.0, 250.0
+    if (x1 - x0) / (y1 - y0) > fw / fh:
+        c, hgt = (y0 + y1) / 2, (x1 - x0) * fh / fw; y0, y1 = c - hgt / 2, c + hgt / 2
+    else:
+        c, wid = (x0 + x1) / 2, (y1 - y0) * fw / fh; x0, x1 = c - wid / 2, c + wid / 2
+    x0, x1 = max(x0, -hw), min(x1, hw); y0, y1 = max(y0, -hh), min(y1, hh)
+    bg = Image.open(d / g["background"])
+    crop = bg.crop((int((x0 + hw) / res), int((hh - y1) / res), int((x1 + hw) / res), int((hh - y0) / res)))
+    cpath = d / f"_pptx_bg_{a.name}.png"; crop.save(cpath)
+    scale = min(fw / (x1 - x0), fh / (y1 - y0))           # mm / m
+    mw, mh = (x1 - x0) * scale, (y1 - y0) * scale
+    L, T = 10.0 + (fw - mw) / 2, 30.0
+
+    def P(x, y):                                           # m → スライド上の EMU
+        return Emu(int(Mm(L + (x - x0) * scale))), Emu(int(Mm(T + (y1 - y) * scale)))
+
+    prs = Presentation(); prs.slide_width, prs.slide_height = Mm(420), Mm(297)
+    sl = prs.slides.add_slide(prs.slide_layouts[6])
+    tb = sl.shapes.add_textbox(Mm(10), Mm(6), Mm(400), Mm(18))
+    tb.text_frame.text = a.title or f"{g['name']}　島と誘導員"
+    tb.text_frame.paragraphs[0].runs[0].font.size = Pt(28); tb.text_frame.word_wrap = False
+    pic = sl.shapes.add_picture(str(cpath), Mm(L), Mm(T), Mm(mw), Mm(mh)); pic.name = "背景_航空写真"
+
+    for n, i in enumerate(plan.get("islands", [])):
+        q = [P(x, y) for x, y in i["pts"]]
+        fb = sl.shapes.build_freeform(*q[0], scale=1.0)
+        fb.add_line_segments(q[1:], close=True)
+        shp = fb.convert_to_shape(); shp.name = f"島_{i['name']}"
+        shp.fill.solid(); shp.fill.fore_color.rgb = RGBColor(0xFF, 0xC0, 0x00)
+        from pptx.oxml.ns import qn
+        sf = shp.fill._xPr.find(qn("a:solidFill"))
+        clr = sf[0]; alpha = clr.makeelement(qn("a:alpha"), {"val": "45000"}); clr.append(alpha)
+        shp.line.color.rgb = RGBColor(0xE0, 0x00, 0x00); shp.line.width = Pt(2)
+
+    gimg = Path(a.guard_image) if a.guard_image else None
+    gsize = a.guard_mm
+    for gd in plan.get("guards", []):
+        cx, cy = P(gd["x"], gd["y"])
+        if gimg and gimg.exists():
+            pg = sl.shapes.add_picture(str(gimg), cx - Mm(gsize / 2), cy - Mm(gsize), height=Mm(gsize))   # 足元 = 点
+        else:
+            pg = sl.shapes.add_shape(9, cx - Mm(gsize / 4), cy - Mm(gsize / 4), Mm(gsize / 2), Mm(gsize / 2))
+        pg.name = f"誘導員_{gd['name']}"
+
+    # 縮尺（10m）と方位
+    bar = 10 if (x1 - x0) < 150 else 50
+    bx, by = L + mw - bar * scale - 8, T + mh - 8
+    ln = sl.shapes.add_connector(1, Mm(bx), Mm(by), Mm(bx + bar * scale), Mm(by)); ln.line.width = Pt(4)
+    ln.line.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); ln.name = "縮尺_線"
+    t2 = sl.shapes.add_textbox(Mm(bx), Mm(by - 10), Mm(bar * scale), Mm(9)); t2.name = "縮尺_文字"
+    t2.text_frame.text = f"{bar}m"; r = t2.text_frame.paragraphs[0].runs[0]; r.font.size = Pt(16); r.font.bold = True
+    r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    t3 = sl.shapes.add_textbox(Mm(L + mw - 14), Mm(T + 2), Mm(12), Mm(10)); t3.name = "方位_N"
+    t3.text_frame.text = "N↑"; r = t3.text_frame.paragraphs[0].runs[0]; r.font.size = Pt(24); r.font.bold = True
+    r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+    t4 = sl.shapes.add_textbox(Mm(L), Mm(T + mh + 1), Mm(mw), Mm(6)); t4.name = "出典"
+    t4.text_frame.text = "背景：" + "、".join(g["sources"]) + f"　方眼の原点 {g['lat0']},{g['lon0']}"
+    t4.text_frame.paragraphs[0].runs[0].font.size = Pt(9)
+    prs.save(a.out)
+    print(f"→ {a.out}（範囲 x {x0:.0f}〜{x1:.0f}m・y {y0:.0f}〜{y1:.0f}m、1m = {scale:.2f}mm）")
+
+
+# ---------------------------------------------------------------- preview
+PREVIEW_COLORS = {"道路の端": (255, 255, 255), "歩道の線": (0, 255, 0), "道路の線_その他": (160, 160, 160),
+                  "川の線": (0, 160, 255), "建物": (255, 140, 0), "道路中心線_OSM": (255, 0, 255), "方眼": (255, 255, 0)}
+
+
+def cmd_preview(a) -> None:
+    import ezdxf
+    d = Path(a.grid)
+    g, _ = load_grid(d)
+    res, hw, hh = g["res"], g["half_w"], g["half_h"]
+    im = Image.open(d / g["background"]).convert("RGB")
+    dr = ImageDraw.Draw(im)
+    P = lambda x, y: ((x + hw) / res, (hh - y) / res)
+    layers = set(a.layers.split(",")) if a.layers else set(PREVIEW_COLORS)
+    for e in ezdxf.readfile(d / "grid.dxf").modelspace():
+        lay = e.dxf.layer
+        if lay not in layers:
+            continue
+        c = PREVIEW_COLORS.get(lay, (255, 255, 255))
+        if e.dxftype() == "LWPOLYLINE":
+            dr.line([P(x, y) for x, y, *_ in e.get_points()], fill=c, width=1 if lay == "方眼" else 3)
+        elif e.dxftype() == "LINE":
+            dr.line([P(e.dxf.start.x, e.dxf.start.y), P(e.dxf.end.x, e.dxf.end.y)], fill=c, width=1)
+    if a.plan:
+        plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+        for i in plan.get("islands", []):
+            q = [P(x, y) for x, y in i["pts"]]
+            dr.polygon(q, outline=(255, 0, 0), width=4)
+        for gd in plan.get("guards", []):
+            x, y = P(gd["x"], gd["y"]); dr.ellipse((x - 9, y - 9, x + 9, y + 9), outline=(0, 0, 255), width=4)
+    if a.window:
+        x0, y0, x1, y1 = a.window
+        im = im.crop((int((x0 + hw) / res), int((hh - y1) / res), int((x1 + hw) / res), int((hh - y0) / res)))
+    if a.max:
+        im.thumbnail((a.max, a.max))
+    im.save(a.out)
+    print(f"→ {a.out} {im.size}")
+
+
+# ---------------------------------------------------------------- main
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = ap.add_subparsers(dest="cmd", required=True)
+    b = sp.add_parser("build"); b.add_argument("--name", required=True)
+    b.add_argument("--lat", type=float, required=True); b.add_argument("--lon", type=float, required=True)
+    b.add_argument("--half-w", type=float, default=100); b.add_argument("--half-h", type=float, default=70)
+    b.add_argument("--res", type=float, default=0.1, help="背景の 1px の長さ（m）")
+    b.add_argument("--photo", default="seamlessphoto", help="地理院の写真タイル（seamlessphoto / ort）")
+    b.add_argument("--out", required=True); b.add_argument("--cache")
+    i = sp.add_parser("add-image"); i.add_argument("grid"); i.add_argument("image")
+    i.add_argument("--lat", type=float, required=True); i.add_argument("--lon", type=float, required=True)
+    i.add_argument("--zoom", type=float, required=True, help="Google マップの URL の z")
+    i.add_argument("--dpr", type=float, default=1.0, help="画像 px / 画面 px")
+    i.add_argument("--mask", action="append", help="隠す範囲 x0,y0,x1,y1（画像 px）。google で操作部品をまとめて隠す")
+    i.add_argument("--search", type=float, default=15.0, help="見当からずらしてよい距離（m）")
+    i.add_argument("--min-cc", type=float, default=0.3)
+    i.add_argument("--source", default="Google マップ")
+    p = sp.add_parser("import-px"); p.add_argument("grid"); p.add_argument("src"); p.add_argument("out")
+    p.add_argument("--origin", type=float, nargs=2, required=True, help="写真の左上の z18 世界 px")
+    u = sp.add_parser("push"); u.add_argument("grid"); u.add_argument("plan")
+    u.add_argument("--opacity", type=float, default=1.0); u.add_argument("--view"); u.add_argument("--capture")
+    l = sp.add_parser("pull"); l.add_argument("out"); l.add_argument("--plan", help="名前を引き継ぐ元の配置表")
+    x = sp.add_parser("pptx"); x.add_argument("grid"); x.add_argument("plan"); x.add_argument("out")
+    x.add_argument("--name", default="plan"); x.add_argument("--title")
+    x.add_argument("--window", type=float, nargs=4, help="x0 y0 x1 y1（m）"); x.add_argument("--margin", type=float, default=20)
+    x.add_argument("--guard-image"); x.add_argument("--guard-mm", type=float, default=14)
+    v = sp.add_parser("preview"); v.add_argument("grid"); v.add_argument("out"); v.add_argument("--plan")
+    v.add_argument("--layers", help="描くレイヤ（カンマ区切り）"); v.add_argument("--window", type=float, nargs=4)
+    v.add_argument("--max", type=int, default=1600)
+    a = ap.parse_args()
+    {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
+     "push": cmd_push, "pull": cmd_pull, "pptx": cmd_pptx, "preview": cmd_preview}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8"); sys.stderr.reconfigure(encoding="utf-8")
+    main()

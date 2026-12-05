@@ -641,8 +641,11 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                     if (!AgentLayers.claim(layer, agent)) {
                                         out.write("error: layer is owned by another agent\n".toByteArray(Charsets.UTF_8))
                                     } else {
-                                        val ents = Parts.build(kind, args, layer)
-                                        if (ents == null) {
+                                        val built = runCatching { Parts.build(kind, args, layer) }
+                                        val ents = built.getOrNull()
+                                        if (built.isFailure) {
+                                            out.write(("error: " + built.exceptionOrNull()?.message + "\n").toByteArray(Charsets.UTF_8))
+                                        } else if (ents == null) {
                                             out.write(("error: unknown kind " + kind + " of " + Parts.kinds.joinToString(",") + "\n").toByteArray(Charsets.UTF_8))
                                         } else {
                                             AgentLayers.add(layer, ents)
