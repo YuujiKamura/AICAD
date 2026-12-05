@@ -414,11 +414,13 @@ def test_まっすぐな交差点でずらさなければ十字は中心を通�
     ("北側_中央線", "中央線（中心線をずらした線）"),
     ("北側_停止線", "停止線"),
     ("北側_停止位置のずらし", "停止位置 → 出ていく側へずらす"),
-    ("北側_車道端", "車道端・車線の境"),
-    ("北側_外側の車道端", "車道端・車線の境"),
-    ("北側_右折と直進の境", "車道端・車線の境"),
+    ("北側_車道端", "車道端"),
+    ("北側_外側の車道端", "車道端"),
+    ("北側_右折と直進の境", "右折と直進の境（車線の境）"),
+    ("北側_車線境1", "車道端"),
+    ("東へ抜ける車の通り道_北の端", "一般車の通り道の端"),
     ("ジョイント", "ジョイント"),
-    ("何か", "車道端・車線の境"),
+    ("何か", "車道端"),
 ])
 def test_基準線は名前で見え方が決まる(name, label):
     assert K.line_style(name)[2] == label
@@ -448,3 +450,26 @@ def test_preview_は凡例つきで描ける(tmp_path):
 def test_凡例の名前はどれもAICADの色と線幅を持つ(label):
     aci, w = K.LINE_ACI[label]
     assert 1 <= aci <= 255 and 1 <= w <= 9
+
+
+@pytest.mark.parametrize("ang", [0.0, 30.0, 75.0, 120.0])
+@pytest.mark.parametrize("dA,dB", [(0.0, 0.0), (0.5, 0.0), (0.0, -0.5), (-1.0, 2.0)])
+def test_2本の線の交点で点を決める(ang, dA, dB):
+    r = math.radians(ang)
+    lines = {"A": [[0, 0], [10, 0]], "B": [[3 - 5 * math.cos(r + 0.3), -5 * math.sin(r + 0.3)], [3 + 5 * math.cos(r + 0.3), 5 * math.sin(r + 0.3)]]}
+    p = K.site_point({}, {}, {"cross": ["A", "B"], "d": [dA, dB]}, lines)
+    # A をずらした線（右 + = 南）の上
+    assert p[1] == pytest.approx(-dA, abs=1e-9)
+    # B をずらした線の上: B の向きに対する横の距離が dB
+    (x0, y0), (x1, y1) = lines["B"]; L = math.hypot(x1 - x0, y1 - y0); ux, uy = (x1 - x0) / L, (y1 - y0) / L
+    assert (p[0] - x0) * uy - (p[1] - y0) * ux == pytest.approx(dB, abs=1e-9)
+
+
+def test_平行な線の交点は断る():
+    with pytest.raises(ValueError, match="平行"):
+        K.site_point({}, {}, {"cross": ["A", "B"]}, {"A": [[0, 0], [1, 0]], "B": [[0, 1], [1, 1]]})
+
+
+def test_無い線の交点は断る():
+    with pytest.raises(ValueError, match="C"):
+        K.site_point({}, {}, {"cross": ["A", "C"]}, {"A": [[0, 0], [1, 0]]})
