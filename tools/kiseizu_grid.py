@@ -818,14 +818,57 @@ PREVIEW_COLORS = {"道路の端": (255, 255, 255), "歩道の線": (0, 255, 0), 
                   "川の線": (0, 160, 255), "建物": (255, 140, 0), "道路中心線_OSM": (255, 0, 255), "方眼": (255, 255, 0)}
 
 
+# 基準線の見え方（名前で決める）: (色, 太さ px, 凡例の名前)
+LINE_STYLES = [
+    ("交差点内の中央線", (255, 40, 40), 6, "交差点の中の中央線（4点を結ぶ）"),
+    ("道路中心線", (255, 0, 255), 5, "道路中心線（折れ線）"),
+    ("停止位置のずらし", (255, 255, 255), 4, "停止位置 → 出ていく側へずらす"),
+    ("中央線", (255, 170, 0), 5, "中央線（中心線をずらした線）"),
+    ("停止線", (0, 255, 120), 5, "停止線"),
+    ("ジョイント", (190, 190, 190), 4, "ジョイント"),
+    ("", (0, 220, 255), 4, "車道端・車線の境"),
+]
+POINT_STYLES = [("区分線と停止線の交点", (255, 40, 40), "中央線と停止線の交点"), ("停止位置", (255, 255, 255), "停止位置（中心線の上）")]
+
+
+def line_style(name: str) -> tuple[tuple[int, int, int], int, str]:
+    for key, col, w, label in LINE_STYLES:
+        if key == "中央線" and not name.endswith("中央線"):
+            continue
+        if key in name:
+            return col, w, label
+    return LINE_STYLES[-1][1:]
+
+
 def cmd_preview(a) -> None:
     import ezdxf
     d = Path(a.grid)
     g, _ = load_grid(d)
     res, hw, hh = g["res"], g["half_w"], g["half_h"]
     im = Image.open(d / g["background"]).convert("RGB")
+    x0, y0, x1, y1 = a.window or (-hw, -hh, hw, hh)
+    im = im.crop((int((x0 + hw) / res), int((hh - y1) / res), int((x1 + hw) / res), int((hh - y0) / res)))
+    k = a.scale                                   # 出す絵の 1m の px
+    im = im.resize((int((x1 - x0) * k), int((y1 - y0) * k)), Image.LANCZOS)
+    if a.dim < 1:                                 # 写真を暗くして線を見やすく
+        im = Image.eval(im, lambda v: int(v * a.dim))
     dr = ImageDraw.Draw(im)
-    P = lambda x, y: ((x + hw) / res, (hh - y) / res)
+    P = lambda x, y: ((x - x0) * k, (y1 - y) * k)
+    try:
+        font = ImageFont.truetype("C:/Windows/Fonts/meiryo.ttc", max(14, int(k * 1.1)))
+    except OSError:
+        font = ImageFont.load_default()
+
+    def line(pts, col, w):                        # 黒い縁取りつきの線
+        q = [P(x, y) for x, y in pts]
+        dr.line(q, fill=(0, 0, 0), width=w + 4, joint="curve")
+        dr.line(q, fill=col, width=w, joint="curve")
+
+    def ring(x, y, col, r):                       # 中が透ける太い輪（下の塗装の線が見える）
+        X, Y = P(x, y)
+        dr.ellipse((X - r - 2, Y - r - 2, X + r + 2, Y + r + 2), outline=(0, 0, 0), width=8)
+        dr.ellipse((X - r, Y - r, X + r, Y + r), outline=col, width=4)
+
     layers = set(a.layers.split(",")) if a.layers else set(PREVIEW_COLORS)
     for e in ezdxf.readfile(d / "grid.dxf").modelspace():
         lay = e.dxf.layer
@@ -836,20 +879,35 @@ def cmd_preview(a) -> None:
             dr.line([P(x, y) for x, y, *_ in e.get_points()], fill=c, width=1 if lay == "方眼" else 3)
         elif e.dxftype() == "LINE":
             dr.line([P(e.dxf.start.x, e.dxf.start.y), P(e.dxf.end.x, e.dxf.end.y)], fill=c, width=1)
+    used = {}
     if a.plan:
         plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
-        for i in plan.get("islands", []):
-            q = [P(x, y) for x, y in i["pts"]]
-            dr.polygon(q, outline=(255, 0, 0), width=4)
-        for gd in plan.get("guards", []):
-            x, y = P(gd["x"], gd["y"]); dr.ellipse((x - 9, y - 9, x + 9, y + 9), outline=(0, 0, 255), width=4)
-        for ln in plan.get("lines", []):
-            dr.line([P(x, y) for x, y in ln["pts"]], fill=(0, 255, 255), width=2)
+        for ln in sorted(plan.get("lines", []), key=lambda l: -LINE_STYLES.index(next(
+                (s for s in LINE_STYLES if line_style(l["name"])[2] == s[3]), LINE_STYLES[-1]))):
+            col, w, label = line_style(ln["name"])
+            line(ln["pts"], col, w); used[label] = col
+        if not a.no_islands:
+            for i in plan.get("islands", []):
+                line(i["pts"] + i["pts"][:1], (255, 255, 0), 5); used["島"] = (255, 255, 0)
+            for gd in plan.get("guards", []):
+                ring(gd["x"], gd["y"], (60, 120, 255), 0.9 * k); used["誘導員"] = (60, 120, 255)
         for q in plan.get("points", []):
-            x, y = P(*q["pt"]); dr.ellipse((x - 6, y - 6, x + 6, y + 6), outline=(255, 255, 255), width=3)
-    if a.window:
-        x0, y0, x1, y1 = a.window
-        im = im.crop((int((x0 + hw) / res), int((hh - y1) / res), int((x1 + hw) / res), int((hh - y0) / res)))
+            col, label = next(((c, l) for key, c, l in POINT_STYLES if key in q["name"]), ((255, 255, 255), q["name"]))
+            ring(*q["pt"], col, 0.6 * k); used[label] = col
+        if "center" in plan:
+            X, Y = P(*plan["center"])
+            for dx, dy in ((1, 0), (0, 1)):
+                dr.line((X - 14 * dx, Y - 14 * dy, X + 14 * dx, Y + 14 * dy), fill=(0, 0, 0), width=7)
+                dr.line((X - 14 * dx, Y - 14 * dy, X + 14 * dx, Y + 14 * dy), fill=(255, 255, 255), width=3)
+            used["交差点の中心"] = (255, 255, 255)
+    if used:                                      # 凡例
+        lh = font.size + 8
+        bw = max(dr.textlength(t, font=font) for t in used) + 60
+        dr.rectangle((8, 8, 8 + bw, 16 + lh * len(used)), fill=(0, 0, 0))
+        for n, (t, col) in enumerate(used.items()):
+            y = 14 + n * lh
+            dr.line((16, y + lh / 2 - 2, 52, y + lh / 2 - 2), fill=col, width=5)
+            dr.text((60, y), t, fill=(255, 255, 255), font=font)
     if a.max:
         im.thumbnail((a.max, a.max))
     im.save(a.out)
@@ -887,7 +945,10 @@ def main() -> None:
     s.add_argument("site"); s.add_argument("out")
     v = sp.add_parser("preview"); v.add_argument("grid"); v.add_argument("out"); v.add_argument("--plan")
     v.add_argument("--layers", help="描くレイヤ（カンマ区切り）"); v.add_argument("--window", type=float, nargs=4)
-    v.add_argument("--max", type=int, default=1600)
+    v.add_argument("--max", type=int, default=2000)
+    v.add_argument("--scale", type=float, default=10, help="出す絵の 1m の px")
+    v.add_argument("--dim", type=float, default=0.6, help="写真の明るさ（1 = そのまま）")
+    v.add_argument("--no-islands", action="store_true", help="島と誘導員を描かない（基準線だけ確かめる）")
     a = ap.parse_args()
     {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
      "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "preview": cmd_preview}[a.cmd](a)

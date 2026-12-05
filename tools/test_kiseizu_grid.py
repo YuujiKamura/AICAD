@@ -1,4 +1,5 @@
 import itertools
+import json
 import math
 
 import ezdxf
@@ -404,3 +405,40 @@ def test_まっすぐな交差点でずらさなければ十字は中心を通�
     # 南北の線は北の点が西へ、南の点が東へ shift ずつ寄る → 2×shift だけ斜め（ねじれ）
     assert ns[1][0] - ns[0][0] == pytest.approx(2 * shift, abs=1e-3)
     assert ew[1][1] - ew[0][1] == pytest.approx(2 * shift, abs=1e-3)
+
+
+@pytest.mark.parametrize("name,label", [
+    ("交差点内の中央線_南北", "交差点の中の中央線（4点を結ぶ）"),
+    ("南北_道路中心線", "道路中心線（折れ線）"),
+    ("北側_道路中心線", "道路中心線（折れ線）"),
+    ("北側_中央線", "中央線（中心線をずらした線）"),
+    ("北側_停止線", "停止線"),
+    ("北側_停止位置のずらし", "停止位置 → 出ていく側へずらす"),
+    ("北側_車道端", "車道端・車線の境"),
+    ("北側_外側の車道端", "車道端・車線の境"),
+    ("北側_右折と直進の境", "車道端・車線の境"),
+    ("ジョイント", "ジョイント"),
+    ("何か", "車道端・車線の境"),
+])
+def test_基準線は名前で見え方が決まる(name, label):
+    assert K.line_style(name)[2] == label
+
+
+def test_preview_は凡例つきで描ける(tmp_path):
+    # 小さな方眼（背景 20m×20m）に配置表を描く
+    from PIL import Image
+    g = tmp_path / "g"; g.mkdir()
+    Image.new("RGB", (200, 200), (128, 128, 128)).save(g / "background.png")
+    (g / "grid.json").write_text(json.dumps({"lat0": 33, "lon0": 130.7, "half_w": 10, "half_h": 10, "res": 0.1,
+                                             "background": "background.png"}), encoding="utf-8")
+    ezdxf.new().saveas(g / "grid.dxf")
+    site = _bent_site(); site["crossings"] = {"南北": ["北側", "南側"]}
+    plan = K.site_plan(site)
+    (tmp_path / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    out = tmp_path / "pv.png"
+    import types
+    K.cmd_preview(types.SimpleNamespace(grid=str(g), out=str(out), plan=str(tmp_path / "plan.json"), layers="なし",
+                                        window=[-10, -10, 10, 10], scale=20, dim=0.6, no_islands=True, max=2000))
+    im = Image.open(out)
+    assert im.size == (400, 400)
+    assert im.getpixel((12, 12)) == (0, 0, 0), "左上に凡例の黒い箱"
