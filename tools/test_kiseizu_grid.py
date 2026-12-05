@@ -98,50 +98,50 @@ def test_メートルと緯度経度は往復で戻る(x, y):
 
 
 # ---------------------------------------------------------------- 寸法で決める島
-DIRS = [0.0, 90.0, 180.0, 270.0, 15.7, 193.9, -88.3, 99.4]      # 脚の向き（東西南北と、斜めの脚）
+DIRS = [0.0, 90.0, 180.0, 270.0, 15.7, 193.9, -88.3, 99.4]      # 道路の向き（東西南北と、斜めの道路）
 OFFSETS = [0.0, 0.2, -2.96]
 LANES_IN = [[5.4], [3.3, 3.3], [2.8, 3.7, 3.0]]
 CENTER = (3.0, -29.0)
 
 
-def leg(d, off=0.0, lanes=(3.3, 3.3), stop=21.0):
-    return K.Leg("脚", CENTER, {"dir": d, "offset": off, "stop": stop, "in": list(lanes), "out": [3.6]})
+def side(d, off=0.0, lanes=(3.3, 3.3), stop=21.0):
+    return K.Side("北側", CENTER, {"dir": d, "offset": off, "stop": stop, "in": list(lanes), "out": [3.6]})
 
 
-def local(lg, p):
+def local(sd, p):
     dx, dy = p[0] - CENTER[0], p[1] - CENTER[1]
-    return dx * lg.u[0] + dy * lg.u[1], dx * lg.n[0] + dy * lg.n[1] - lg.offset
+    return dx * sd.u[0] + dy * sd.u[1], dx * sd.n[0] + dy * sd.n[1] - sd.offset
 
 
 @pytest.mark.parametrize("d,off,lanes", list(itertools.product(DIRS, OFFSETS, LANES_IN)))
-def test_点は脚の向きと横の位置で決まる(d, off, lanes):
-    lg = leg(d, off, lanes)
+def test_点は道路の向きと横の位置で決まる(d, off, lanes):
+    sd = side(d, off, lanes)
     for s, S in [(["中心", 0], 0.0), (["停止線", 0], 21.0), (["停止線", 12.5], 33.5), (["停止線", -4], 17.0)]:
         for t, T in [("中央線", 0.0), ("車道端", sum(lanes)), ("外側の車道端", -3.6), (["車道端", -1.0], sum(lanes) - 1)]:
-            assert local(lg, lg.at(s, t)) == pytest.approx((S, T))
+            assert local(sd, sd.at(s, t)) == pytest.approx((S, T))
 
 
 @pytest.mark.parametrize("d", DIRS)
 def test_流入側は外へ向かう向きの右手(d):
-    lg = leg(d)
-    x, y = lg.at(["停止線", 0], "車道端")
-    cx, cy = lg.at(["停止線", 0], "中央線")
-    ux, uy = lg.u
+    sd = side(d)
+    x, y = sd.at(["停止線", 0], "車道端")
+    cx, cy = sd.at(["停止線", 0], "中央線")
+    ux, uy = sd.u
     assert ux * (y - cy) - uy * (x - cx) < 0, "左側通行: 入ってくる車は外向きの右側"
 
 
-def test_北の脚の流入側は東():
-    lg = leg(90.0)
-    assert lg.at(["停止線", 0], "車道端")[0] > lg.at(["停止線", 0], "中央線")[0]
+def test_交差点北側の流入側は東():
+    sd = side(90.0)
+    assert sd.at(["停止線", 0], "車道端")[0] > sd.at(["停止線", 0], "中央線")[0]
 
 
 @pytest.mark.parametrize("lanes", LANES_IN)
 def test_車線境の位置(lanes):
-    lg = leg(0.0, 0.0, lanes)
+    sd = side(0.0, 0.0, lanes)
     for k in range(1, len(lanes)):
-        assert lg.t_of(f"車線境{k}") == pytest.approx(sum(lanes[:k]))
+        assert sd.t_of(f"車線境{k}") == pytest.approx(sum(lanes[:k]))
     with pytest.raises(ValueError):
-        lg.t_of(f"車線境{len(lanes)}")
+        sd.t_of(f"車線境{len(lanes)}")
 
 
 def _lane_cases():
@@ -154,17 +154,17 @@ def _lane_cases():
 
 
 @pytest.mark.parametrize("d,off,lanes,pick,d0,d1", list(_lane_cases()))
-def test_小さい島は停止線から脚に沿って伸びる台形(d, off, lanes, pick, d0, d1):
+def test_小さい島は停止線から道路に沿って伸びる台形(d, off, lanes, pick, d0, d1):
     site = {"center": list(CENTER),
-            "legs": {"X": {"dir": d, "offset": off, "stop": 21.0, "in": lanes, "out": [3.6]}},
-            "islands": [{"name": "島", "leg": "X", "lanes": pick, "from": ["停止線", d0], "to": ["停止線", d1],
+            "sides": {"X": {"dir": d, "offset": off, "stop": 21.0, "in": lanes, "out": [3.6]}},
+            "islands": [{"name": "島", "side": "X", "lanes": pick, "from": ["停止線", d0], "to": ["停止線", d1],
                          "far": [["中央線", 1.0], ["車道端", -1.0]]}]}
-    lg = K.Leg("X", CENTER, site["legs"]["X"])
+    sd = K.Side("X", CENTER, site["sides"]["X"])
     p = K.site_plan(site)["islands"][0]["pts"]
-    (s0a, t0a), (s0b, t0b), (s1b, t1b), (s1a, t1a) = (local(lg, q) for q in p)
-    # 停止線の側の辺は脚と直角（どの向きの脚でも）
+    (s0a, t0a), (s0b, t0b), (s1b, t1b), (s1a, t1a) = (local(sd, q) for q in p)
+    # 停止線の側の辺は道路と直角（どの向きの道路でも）
     assert s0a == pytest.approx(21.0 + d0, abs=1e-3) and s0b == pytest.approx(21.0 + d0, abs=1e-3)
-    # 車が来る側の辺は、脚に沿って外へ
+    # 車が来る側の辺は、道路に沿って外へ
     assert s1a == pytest.approx(21.0 + d1, abs=1e-3) and s1b == pytest.approx(21.0 + d1, abs=1e-3)
     # 停止線の側は、選んだ車線の幅いっぱい
     assert (t0a, t0b) == pytest.approx((sum(lanes[:pick[0] - 1]), sum(lanes[:pick[-1]])), abs=1e-3)
@@ -180,24 +180,24 @@ def test_小さい島は停止線から脚に沿って伸びる台形(d, off, la
     {"near": ["車線境5", "車道端"], "from": ["停止線", 0], "to": ["停止線", 10]},
 ])
 def test_決め方の誤りは理由つきで断る(bad):
-    site = {"center": list(CENTER), "legs": {"X": {"dir": 0, "stop": 20, "in": [3.0, 3.0], "out": [3.0]}},
-            "islands": [dict(name="島", leg="X", **bad)]}
+    site = {"center": list(CENTER), "sides": {"X": {"dir": 0, "stop": 20, "in": [3.0, 3.0], "out": [3.0]}},
+            "islands": [dict(name="島", side="X", **bad)]}
     with pytest.raises(ValueError):
         K.site_plan(site)
 
 
 @pytest.mark.parametrize("f,d,expect", [(0, 0, (0.0, 0.0)), (1, 0, (0.0, -10.0)), (0.5, 0, (0.0, -5.0)), (0.5, 2, (-2.0, -5.0))])
 def test_基準線の上の点(f, d, expect):
-    site = {"center": [0, 0], "legs": {}, "lines": {"J": [[0, 0], [0, -10]]}}
+    site = {"center": [0, 0], "sides": {}, "lines": {"J": [[0, 0], [0, -10]]}}
     assert K.site_point(site, {}, {"on": "J", "f": f, "d": d}) == pytest.approx(expect)
 
 
 def test_配置表に基準線が出る():
-    site = {"center": list(CENTER), "legs": {"西": {"dir": 193.9, "offset": -2.96, "stop": 20.9, "in": [3.3, 3.3], "out": [3.6]}},
-            "guards": [{"name": "西", "leg": "西", "s": ["停止線", 5], "t": ["車線境1", 1.6]}]}
+    site = {"center": list(CENTER), "sides": {"西側": {"dir": 193.9, "offset": -2.96, "stop": 20.9, "in": [3.3, 3.3], "out": [3.6]}},
+            "guards": [{"name": "西側", "side": "西側", "s": ["停止線", 5], "t": ["車線境1", 1.6]}]}
     plan = K.site_plan(site)
     names = {ln["name"] for ln in plan["lines"]}
-    assert {"西_中央線", "西_車道端", "西_外側の車道端", "西_停止線", "西_車線境1"} <= names
-    lg = K.Leg("西", CENTER, site["legs"]["西"])
+    assert {"西側_中央線", "西側_車道端", "西側_外側の車道端", "西側_停止線", "西側_車線境1"} <= names
+    sd = K.Side("西側", CENTER, site["sides"]["西側"])
     g = plan["guards"][0]
-    assert local(lg, (g["x"], g["y"])) == pytest.approx((25.9, 4.9), abs=1e-3)
+    assert local(sd, (g["x"], g["y"])) == pytest.approx((25.9, 4.9), abs=1e-3)
