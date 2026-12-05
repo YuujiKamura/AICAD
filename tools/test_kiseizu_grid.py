@@ -367,3 +367,40 @@ def test_道路中心線が無い側は断る():
     site["sides"]["北側"]["road"] = "国道"
     with pytest.raises(ValueError, match="国道"):
         K.site_plan(site)
+
+
+def test_交差点の中はねじれた十字になる():
+    site = _bent_site(shift=1.5)
+    site["crossings"] = {"南北": ["北側", "南側"], "東西": ["西側", "東側"]}
+    plan = K.site_plan(site)
+    L = {ln["name"]: ln["pts"] for ln in plan["lines"]}
+    P = {q["name"]: q["pt"] for q in plan["points"]}
+    # 4点 = 各側の停止位置を出ていく側へ 1.5m ずらした点
+    for k in ("北側", "南側", "東側", "西側"):
+        assert math.dist(P[f"{k}_停止位置"], P[f"{k}_区分線と停止線の交点"]) == pytest.approx(1.5, abs=1e-3)
+        assert math.hypot(*P[f"{k}_停止位置"]) == pytest.approx(site["sides"][k]["stop"], abs=1e-3)
+    ns, ew = L["交差点内の中央線_南北"], L["交差点内の中央線_東西"]
+    assert ns == [P["北側_区分線と停止線の交点"], P["南側_区分線と停止線の交点"]]
+    assert ew == [P["西側_区分線と停止線の交点"], P["東側_区分線と停止線の交点"]]
+    # 南北の線は北で西・南で東に寄るので、中心線（南北）に対して斜め（ねじれ）。2本は交差点の中で交わる
+    assert ns[0][0] < 0 < ns[1][0] or ns[0][0] < ns[1][0]
+    assert ew[0][1] < ew[1][1]
+    x = K.Polyline(ns).crossing(K.Polyline(ew))   # 交わらなければここで断られる
+    xs = [P[f"{k}_区分線と停止線の交点"] for k in ("北側", "南側", "東側", "西側")]
+    assert min(q[0] for q in xs) < x[0] < max(q[0] for q in xs) and min(q[1] for q in xs) < x[1] < max(q[1] for q in xs)
+
+
+@pytest.mark.parametrize("shift", [0.0, 1.0, 1.5, 2.0])
+def test_まっすぐな交差点でずらさなければ十字は中心を通る(shift):
+    site = _bent_site(shift=shift)
+    site["roads"]["南北"]["pts"] = [[0, -40], [0, 0], [0, 40]]
+    site["crossings"] = {"南北": ["北側", "南側"], "東西": ["西側", "東側"]}
+    plan = K.site_plan(site)
+    L = {ln["name"]: ln["pts"] for ln in plan["lines"]}
+    ns, ew = L["交差点内の中央線_南北"], L["交差点内の中央線_東西"]
+    x = K.Polyline(ns).crossing(K.Polyline(ew))
+    if shift == 0.0:
+        assert x == pytest.approx((0.0, 0.0), abs=1e-3)
+    # 南北の線は北の点が西へ、南の点が東へ shift ずつ寄る → 2×shift だけ斜め（ねじれ）
+    assert ns[1][0] - ns[0][0] == pytest.approx(2 * shift, abs=1e-3)
+    assert ew[1][1] - ew[0][1] == pytest.approx(2 * shift, abs=1e-3)

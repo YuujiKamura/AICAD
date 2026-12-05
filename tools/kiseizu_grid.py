@@ -414,6 +414,8 @@ def cmd_push(a) -> None:
     for ln in plan.get("lines", []):
         for (x1, y1), (x2, y2) in zip(ln["pts"], ln["pts"][1:]):
             cmds.append(f"part {LINE_LAYER} line agent={AGENT} color=4 x1={x1:.3f} y1={y1:.3f} x2={x2:.3f} y2={y2:.3f}")
+    for q in plan.get("points", []):
+        cmds.append(f"part {LINE_LAYER} circle agent={AGENT} color=4 r=0.4 x={q['pt'][0]:.3f} y={q['pt'][1]:.3f}")
     cmds.append("fit")
     if a.view:
         cmds.append("view " + a.view)
@@ -545,6 +547,8 @@ def cmd_pptx(a) -> None:
 #     out    流出側の車線幅（中央線側から順に、m）
 #     in_names 流入側の車線の名前（"右折" "直進" など、in と同じ並び）。島の lanes に名前で書ける
 #   roads:  交差点をまたいで1本につながる道路中心線 {"南北": ["北側", "南側"]}
+#   crossings: 交差点の中の中央線 {"南北": ["北側", "南側"]}。各側の「区分線と停止線の交点」
+#           （停止位置を中心線から出ていく側へ shift ずらした点）を結ぶ。ねじれた✕の十字になる
 #   links:  交差点をまたいでつながる線 {"名前": [["北側", "中央線"], ["南側", "車線境1"]]}
 #           （右折レーンのある交差点では、中央線は互い違いにつながる）
 #   lines:  ほかの基準線（ジョイントなど） {"名前": [[x, y], [x, y]]}
@@ -746,6 +750,15 @@ def site_plan(site: dict) -> dict:
     ref_lines = {k: [tuple(q) for q in v] for k, v in site.get("lines", {}).items()}
     for k, rd in roads.items():
         ref_lines[f"{k}_道路中心線"] = rd.p
+    # 交差点の中の中央線: 中心から各中心線に沿って停止位置まで出し（停止位置）、直角に出ていく側へ
+    # shift ずらした点（上下線の区分線と停止線の交わる点）を、向かい合う側どうしで結ぶ。
+    # 中央線は北側で西、南側で東…と寄るので、交差点の中はねじれた✕のような十字になる。
+    points = []
+    for k, sd in sides.items():
+        points.append({"name": f"{k}_停止位置", "pt": sd.at("停止線", "道路中心線")})
+        points.append({"name": f"{k}_区分線と停止線の交点", "pt": sd.at("停止線", "中央線")})
+    for k, (a, b) in site.get("crossings", {}).items():
+        ref_lines[f"交差点内の中央線_{k}"] = [sides[a].at("停止線", "中央線"), sides[b].at("停止線", "中央線")]
     for k, (a, b) in site.get("links", {}).items():
         ref_lines[k] = [sides[a[0]].at("停止線", a[1]), sides[b[0]].at("停止線", b[1])]
     islands = []
@@ -785,7 +798,12 @@ def site_plan(site: dict) -> dict:
         lines.append({"name": k, "pts": pts})
     for ln in lines:
         ln["pts"] = [[round(x, 3), round(y, 3)] for x, y in ln["pts"]]
-    return {"islands": islands, "guards": guards, "lines": lines, "center": [round(center[0], 3), round(center[1], 3)]}
+    for k, sd in sides.items():   # 停止位置（中心線の上）から区分線と停止線の交点へずらす線
+        lines.append({"name": f"{k}_停止位置のずらし", "pts": [[round(v, 3) for v in sd.at("停止線", "道路中心線")],
+                                                              [round(v, 3) for v in sd.at("停止線", "中央線")]]})
+    return {"islands": islands, "guards": guards, "lines": lines,
+            "points": [{"name": q["name"], "pt": [round(q["pt"][0], 3), round(q["pt"][1], 3)]} for q in points],
+            "center": [round(center[0], 3), round(center[1], 3)]}
 
 
 def cmd_islands(a) -> None:
@@ -827,6 +845,8 @@ def cmd_preview(a) -> None:
             x, y = P(gd["x"], gd["y"]); dr.ellipse((x - 9, y - 9, x + 9, y + 9), outline=(0, 0, 255), width=4)
         for ln in plan.get("lines", []):
             dr.line([P(x, y) for x, y in ln["pts"]], fill=(0, 255, 255), width=2)
+        for q in plan.get("points", []):
+            x, y = P(*q["pt"]); dr.ellipse((x - 6, y - 6, x + 6, y + 6), outline=(255, 255, 255), width=3)
     if a.window:
         x0, y0, x1, y1 = a.window
         im = im.crop((int((x0 + hw) / res), int((hh - y1) / res), int((x1 + hw) / res), int((hh - y0) / res)))
