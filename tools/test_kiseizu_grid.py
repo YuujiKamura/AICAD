@@ -473,3 +473,19 @@ def test_平行な線の交点は断る():
 def test_無い線の交点は断る():
     with pytest.raises(ValueError, match="C"):
         K.site_point({}, {}, {"cross": ["A", "C"]}, {"A": [[0, 0], [1, 0]]})
+
+
+@pytest.mark.parametrize("name", ["北側", "南側", "東側", "西側"])
+@pytest.mark.parametrize("shift", [1.0, 1.5, 1.8])
+@pytest.mark.parametrize("w_turn", [2.0, 2.7, 3.3])
+def test_右折レーンは道路中心線を真ん中に挟む(name, shift, w_turn):
+    site = _bent_site(shift=shift)
+    site["sides"][name]["in"] = [w_turn, 3.4]
+    roads = {k: K.Polyline(v["pts"]) for k, v in site["roads"].items()}
+    sd = K.Side(name, (0, 0), {"shift": shift} | site["sides"][name], roads[site["sides"][name]["road"]])
+    c = sd.at("停止線", "道路中心線")
+    mid, b1 = sd.at("停止線", "中央線"), sd.at("停止線", "車線境1")
+    assert math.dist(c, mid) == pytest.approx(shift) and math.dist(c, b1) == pytest.approx(shift)
+    assert (mid[0] - c[0]) * (b1[0] - c[0]) + (mid[1] - c[1]) * (b1[1] - c[1]) < 0, "中央線と右折直進の境は中心線の反対側"
+    # 直進レーンの幅はそのまま
+    assert math.dist(b1, sd.at("停止線", "車道端")) == pytest.approx(3.4)

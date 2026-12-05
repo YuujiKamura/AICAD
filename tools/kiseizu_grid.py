@@ -651,6 +651,10 @@ class Side:
             self.half_turn = spec.get("shift", self.half_turn)
             self.road_offset = 0.0
             self.offset = -self.half_turn
+            if self.in_names[:1] == ["右折"]:
+                # 右折レーンは道路中心線を真ん中に挟む: 中央線が出ていく側へ shift ずれるなら、
+                # 右折と直進の境は流入側へ shift ずれる（右折レーンの幅 = 2×shift）
+                self.w_in = [2 * self.half_turn] + list(self.w_in[1:])
         elif "road_offset" in spec:
             self.road_offset = spec["road_offset"]
             self.offset = self.road_offset - self.half_turn
