@@ -9,6 +9,8 @@
   add-image もっと細かい画像（Google マップの航空写真の画面など）を、地図の倍率から位置の
             見当をつけ、地理院の写真と画素で突き合わせて背景に重ねる
   import-px 既存の図の写真ピクセル座標（z18 の世界ピクセル基準）をメートルの配置表に直す
+  islands   現場の基準（交差点の中心・脚の向き・停止線・車線幅、site.json）から、
+            「どの脚の停止線から何 m、中央線から何 m」で決めた島と誘導員の配置表を作る
   push      配置表（plan.json）を AICAD（CP 127.0.0.1:9876）に送って画面に出す
   pull      AICAD で直した結果を配置表に読み戻す
   pptx      配置表を背景の上に描いた A3 横の pptx を出す（島は点を動かせる多角形）
@@ -392,7 +394,7 @@ def cp(cmd: str, port: int = 9876, timeout: float = 30) -> str:
     return buf.decode("utf-8", "replace").strip()
 
 
-ISLAND_LAYER, GUARD_LAYER, AGENT = "島", "誘導員", "kiseizu-grid"
+ISLAND_LAYER, GUARD_LAYER, LINE_LAYER, AGENT = "島", "誘導員", "基準線", "kiseizu-grid"
 
 
 def cmd_push(a) -> None:
@@ -408,6 +410,10 @@ def cmd_push(a) -> None:
         cmds.append(f'part {ISLAND_LAYER} island agent={AGENT} color=1 pts="{pts}"')
     for gd in plan.get("guards", []):
         cmds.append(f"part {GUARD_LAYER} guard agent={AGENT} x={gd['x']:.3f} y={gd['y']:.3f} k={gd.get('k', 'B')}")
+    cmds.append(f"clear {LINE_LAYER}")
+    for ln in plan.get("lines", []):
+        for (x1, y1), (x2, y2) in zip(ln["pts"], ln["pts"][1:]):
+            cmds.append(f"part {LINE_LAYER} line agent={AGENT} color=4 x1={x1:.3f} y1={y1:.3f} x2={x2:.3f} y2={y2:.3f}")
     cmds.append("fit")
     if a.view:
         cmds.append("view " + a.view)
@@ -526,6 +532,137 @@ def cmd_pptx(a) -> None:
     print(f"→ {a.out}（範囲 x {x0:.0f}〜{x1:.0f}m・y {y0:.0f}〜{y1:.0f}m、1m = {scale:.2f}mm）")
 
 
+# ---------------------------------------------------------------- 寸法で決める島
+# 島や誘導員の位置は、点の座標ではなく「どの脚の、停止線から何 m、中央線から何 m」で決まる。
+# 現場の基準（site.json）:
+#   center: 交差点の中心 [x, y]（方眼の m）
+#   legs:   脚ごとに
+#     dir    外へ向かう向き（度、東 = 0、反時計回り）
+#     offset 中央線が中心から流入側へずれている量（m）
+#     stop   中心から停止線までの距離（m、脚の向きに沿って）
+#     in     流入側の車線幅（中央線側から順に、m）。流入側 = 交差点へ入ってくる車の側
+#     out    流出側の車線幅（中央線側から順に、m）
+#   lines:  ほかの基準線（ジョイントなど） {"名前": [[x, y], [x, y]]}
+# 脚の中の位置:
+#   s（脚の向きに沿った距離）: ["中心", d] か ["停止線", d]。d は外へ向かって +
+#   t（横の位置）: 中央線から流入側へ +、流出側へ − の m。または名前 / [名前, d]:
+#     "中央線" 0、"車道端" 流入側の車道の端、"外側の車道端" 流出側の車道の端、
+#     "車線境1" 流入側の1本目と2本目の車線の境（"外側の車線境1" は流出側）
+# 左側通行なので、外へ向かう向き u に対し、流入側は右手 n = (u_y, −u_x)。
+
+
+class Leg:
+    def __init__(self, name: str, center, spec: dict):
+        self.name, self.spec = name, spec
+        r = math.radians(spec["dir"])
+        self.u = (math.cos(r), math.sin(r))
+        self.n = (self.u[1], -self.u[0])
+        self.c = tuple(center)
+        self.offset = spec.get("offset", 0.0)
+        self.stop = spec["stop"]
+        self.w_in = list(spec.get("in", []))
+        self.w_out = list(spec.get("out", []))
+
+    def s_of(self, ref) -> float:
+        if isinstance(ref, (int, float)):
+            return float(ref)
+        name, d = (ref, 0.0) if isinstance(ref, str) else (ref[0], ref[1])
+        base = {"中心": 0.0, "停止線": self.stop}
+        if name not in base:
+            raise ValueError(f"{self.name}の脚に s の基準「{name}」は無い（中心 / 停止線）")
+        return base[name] + d
+
+    def t_of(self, ref) -> float:
+        if isinstance(ref, (int, float)):
+            return float(ref)
+        name, d = (ref, 0.0) if isinstance(ref, str) else (ref[0], ref[1])
+        if name == "中央線":
+            base = 0.0
+        elif name == "車道端":
+            base = sum(self.w_in)
+        elif name == "外側の車道端":
+            base = -sum(self.w_out)
+        elif name.startswith("外側の車線境"):
+            k = int(name.removeprefix("外側の車線境"))
+            if not 1 <= k < len(self.w_out):
+                raise ValueError(f"{self.name}の脚の流出側は {len(self.w_out)} 車線: {name} は無い")
+            base = -sum(self.w_out[:k])
+        elif name.startswith("車線境"):
+            k = int(name.removeprefix("車線境"))
+            if not 1 <= k < len(self.w_in):
+                raise ValueError(f"{self.name}の脚の流入側は {len(self.w_in)} 車線: {name} は無い")
+            base = sum(self.w_in[:k])
+        else:
+            raise ValueError(f"t の基準「{name}」は無い")
+        return base + d
+
+    def at(self, s, t) -> tuple[float, float]:
+        S, T = self.s_of(s), self.t_of(t) + self.offset
+        return (self.c[0] + S * self.u[0] + T * self.n[0], self.c[1] + S * self.u[1] + T * self.n[1])
+
+    def lane_range(self, lanes) -> tuple[float, float]:
+        """流入側の車線番号（1 = 中央線側）の並びから、横の範囲 (t0, t1)。"""
+        lanes = sorted(lanes)
+        if lanes[0] < 1 or lanes[-1] > len(self.w_in):
+            raise ValueError(f"{self.name}の脚の流入側は {len(self.w_in)} 車線: {lanes} は無い")
+        return sum(self.w_in[:lanes[0] - 1]), sum(self.w_in[:lanes[-1]])
+
+
+def site_point(site: dict, legs: dict, p: dict) -> tuple[float, float]:
+    """点の決め方 → 方眼の座標。{"leg", "s", "t"} か {"on": 基準線, "f": 0〜1, "d": 横 m（進む向きの右 +）}。"""
+    if "on" in p:
+        (x0, y0), (x1, y1) = site["lines"][p["on"]]
+        L = math.hypot(x1 - x0, y1 - y0)
+        f, d = p.get("f", 0.0), p.get("d", 0.0)
+        ux, uy = (x1 - x0) / L, (y1 - y0) / L
+        return (x0 + f * (x1 - x0) + d * uy, y0 + f * (y1 - y0) - d * ux)
+    return legs[p["leg"]].at(p["s"], p["t"])
+
+
+def site_plan(site: dict) -> dict:
+    """site.json から配置表（plan.json と同じ形＋基準線）を作る。"""
+    legs = {k: Leg(k, site["center"], v) for k, v in site["legs"].items()}
+    islands = []
+    for isl in site.get("islands", []):
+        if isl.get("kind", "lane") == "lane":
+            # 停止線の側（near）を車線の幅いっぱいにし、車が来る側（far）へ伸ばす台形
+            lg = legs[isl["leg"]]
+            n0, n1 = isl["near"] if "near" in isl else lg.lane_range(isl["lanes"])
+            f0, f1 = isl.get("far", [n0, n1])
+            s0, s1 = isl["from"], isl["to"]
+            if lg.s_of(s1) <= lg.s_of(s0):
+                raise ValueError(f"{isl['name']}: to は from より外（車が来る側）に")
+            pts = [lg.at(s0, n0), lg.at(s0, n1), lg.at(s1, f1), lg.at(s1, f0)]
+        else:
+            pts = [site_point(site, legs, p) for p in isl["pts"]]
+        islands.append({"name": isl["name"], "pts": [[round(x, 3), round(y, 3)] for x, y in pts]})
+    guards = []
+    for gd in site.get("guards", []):
+        x, y = site_point(site, legs, gd)
+        guards.append({"name": gd["name"], "x": round(x, 3), "y": round(y, 3), "k": gd.get("k", "B")})
+    lines = []
+    for k, lg in legs.items():
+        far = lg.stop + 15
+        lines.append({"name": f"{k}_中央線", "pts": [lg.at(0, 0), lg.at(far, 0)]})
+        lines.append({"name": f"{k}_車道端", "pts": [lg.at(lg.stop, "車道端"), lg.at(far, "車道端")]})
+        lines.append({"name": f"{k}_外側の車道端", "pts": [lg.at(lg.stop, "外側の車道端"), lg.at(far, "外側の車道端")]})
+        lines.append({"name": f"{k}_停止線", "pts": [lg.at(lg.stop, 0), lg.at(lg.stop, "車道端")]})
+        for i in range(1, len(lg.w_in)):
+            lines.append({"name": f"{k}_車線境{i}", "pts": [lg.at(lg.stop, f"車線境{i}"), lg.at(far, f"車線境{i}")]})
+    for k, pts in site.get("lines", {}).items():
+        lines.append({"name": k, "pts": pts})
+    for ln in lines:
+        ln["pts"] = [[round(x, 3), round(y, 3)] for x, y in ln["pts"]]
+    return {"islands": islands, "guards": guards, "lines": lines}
+
+
+def cmd_islands(a) -> None:
+    site = json.loads(Path(a.site).read_text(encoding="utf-8"))
+    plan = site_plan(site)
+    Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"→ {a.out}: 島 {len(plan['islands'])}、誘導員 {len(plan['guards'])}、基準線 {len(plan['lines'])}")
+
+
 # ---------------------------------------------------------------- preview
 PREVIEW_COLORS = {"道路の端": (255, 255, 255), "歩道の線": (0, 255, 0), "道路の線_その他": (160, 160, 160),
                   "川の線": (0, 160, 255), "建物": (255, 140, 0), "道路中心線_OSM": (255, 0, 255), "方眼": (255, 255, 0)}
@@ -556,6 +693,8 @@ def cmd_preview(a) -> None:
             dr.polygon(q, outline=(255, 0, 0), width=4)
         for gd in plan.get("guards", []):
             x, y = P(gd["x"], gd["y"]); dr.ellipse((x - 9, y - 9, x + 9, y + 9), outline=(0, 0, 255), width=4)
+        for ln in plan.get("lines", []):
+            dr.line([P(x, y) for x, y in ln["pts"]], fill=(0, 255, 255), width=2)
     if a.window:
         x0, y0, x1, y1 = a.window
         im = im.crop((int((x0 + hw) / res), int((hh - y1) / res), int((x1 + hw) / res), int((hh - y0) / res)))
@@ -592,12 +731,14 @@ def main() -> None:
     x.add_argument("--name", default="plan"); x.add_argument("--title")
     x.add_argument("--window", type=float, nargs=4, help="x0 y0 x1 y1（m）"); x.add_argument("--margin", type=float, default=20)
     x.add_argument("--guard-image"); x.add_argument("--guard-mm", type=float, default=14)
+    s = sp.add_parser("islands", help="現場の基準（site.json）から島・誘導員・基準線の配置表を作る")
+    s.add_argument("site"); s.add_argument("out")
     v = sp.add_parser("preview"); v.add_argument("grid"); v.add_argument("out"); v.add_argument("--plan")
     v.add_argument("--layers", help="描くレイヤ（カンマ区切り）"); v.add_argument("--window", type=float, nargs=4)
     v.add_argument("--max", type=int, default=1600)
     a = ap.parse_args()
     {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
-     "push": cmd_push, "pull": cmd_pull, "pptx": cmd_pptx, "preview": cmd_preview}[a.cmd](a)
+     "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "preview": cmd_preview}[a.cmd](a)
 
 
 if __name__ == "__main__":
