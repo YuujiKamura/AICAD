@@ -1012,6 +1012,67 @@ def follow_line(lines: list, a, b, d: float) -> list:
     return out
 
 
+def _meet(A, a_from: float, B, b_to: float, s_lo: float = -60.0, s_hi: float = 200.0, step: float = 0.5):
+    """2本の線 A(s)・B(s) の交わる点 → (点, A の s, B の s)。いくつか交われば a_from・b_to に近い方"""
+    def samples(C):
+        n = int((s_hi - s_lo) / step)
+        return [(s_lo + i * step, C(s_lo + i * step)) for i in range(n + 1)]
+    SA, SB = samples(A), samples(B)
+    meet = None
+    for (sa0, p0), (sa1, p1) in zip(SA, SA[1:]):
+        for (sb0, q0), (sb1, q1) in zip(SB, SB[1:]):
+            ux, uy, vx, vy = p1[0] - p0[0], p1[1] - p0[1], q1[0] - q0[0], q1[1] - q0[1]
+            den = ux * vy - uy * vx
+            if abs(den) < 1e-12:
+                continue
+            t = ((q0[0] - p0[0]) * vy - (q0[1] - p0[1]) * vx) / den
+            u = ((q0[0] - p0[0]) * uy - (q0[1] - p0[1]) * ux) / den
+            if 0 <= t <= 1 and 0 <= u <= 1:
+                cand = (abs(sa0 - a_from) + abs(sb0 - b_to), (p0[0] + t * ux, p0[1] + t * uy), sa0 + t * step, sb0 + u * step)
+                meet = cand if meet is None or cand[0] < meet[0] else meet
+    if meet is None:
+        raise ValueError("2本の車道の線が交わらない（角が無い）")
+    return meet[1], meet[2], meet[3]
+
+
+def arc_fillet_path(A, a_from: float, B, b_to: float, r: float, seg_deg: float = 5.0) -> list:
+    """2本の車道の線 A(s)・B(s)（道路中心線からのシフト）を、半径 r の円弧でつなぐ。
+    A を a_from から接点へ → 円弧 → B を接点から b_to へ、の点の並び。角の近くの A・B は直線とみなす"""
+    if r <= 0:
+        raise ValueError("R は正の m で")
+    M, sAm, sBm = _meet(A, a_from, B, b_to)
+    def away(C, sm, s_end):
+        k = 1.0 if s_end >= sm else -1.0
+        (x0, y0), (x1, y1) = C(sm), C(sm + k)
+        L = math.hypot(x1 - x0, y1 - y0)
+        return k, ((x1 - x0) / L, (y1 - y0) / L)
+    kA, uA = away(A, sAm, a_from)
+    kB, uB = away(B, sBm, b_to)
+    cos_t = max(-1.0, min(1.0, uA[0] * uB[0] + uA[1] * uB[1]))
+    th = math.acos(cos_t)
+    if th < math.radians(1) or th > math.radians(179):
+        raise ValueError("2本の線がほぼ平行で円弧を入れられない")
+    T = r / math.tan(th / 2)
+    if T > abs(a_from - sAm) or T > abs(b_to - sBm):
+        raise ValueError(f"R {r}m が大きすぎて直線に収まらない（接点まで {T:.1f}m）")
+    sA1, sB1 = sAm + kA * T, sBm + kB * T
+    PA, PB = A(sA1), B(sB1)
+    bx, by = uA[0] + uB[0], uA[1] + uB[1]
+    bl = math.hypot(bx, by)
+    h = r / math.sin(th / 2)
+    O = (M[0] + bx / bl * h, M[1] + by / bl * h)
+    a0, a1 = math.atan2(PA[1] - O[1], PA[0] - O[0]), math.atan2(PB[1] - O[1], PB[0] - O[0])
+    da = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi          # 短い方の向き（角は 180 度未満）
+    n_arc = max(2, int(abs(math.degrees(da)) / seg_deg))
+    arc = [(O[0] + r * math.cos(a0 + da * i / n_arc), O[1] + r * math.sin(a0 + da * i / n_arc)) for i in range(1, n_arc)]
+    n = max(1, int(abs(sA1 - a_from) / 2.0))
+    out = [A(a_from + (sA1 - a_from) * i / n) for i in range(n + 1)]
+    out += arc
+    n = max(1, int(abs(b_to - sB1) / 2.0))
+    out += [B(sB1 + (b_to - sB1) * i / n) for i in range(n + 1)]
+    return out
+
+
 def fillet_path(A, a_from: float, B, b_to: float, curb_lines: list, angle: float = 10.0,
                 s_lo: float = -60.0, s_hi: float = 200.0, step: float = 0.5) -> list:
     """2本の車道の線 A(s)・B(s)（道路中心線からのシフトなど）を、角の R だけ縁石の線（OSM）でつなぐ。
@@ -1163,6 +1224,13 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
         else:
             pts = []
             for p in isl["pts"]:
+                if "corner" in p:
+                    # 直線は {"side","t"} の車道の線（道路中心線からのシフト）、角は半径 r の円弧（OSM は使わない）
+                    sa, sb = sides[p["a"]["side"]], sides[p["b"]["side"]]
+                    ta, tb = p["a"]["t"], p["b"]["t"]
+                    pts += arc_fillet_path(lambda q, sd=sa, t=ta: sd.at(q, t), sa.s_of(p["a"]["from"]),
+                                           lambda q, sd=sb, t=tb: sd.at(q, t), sb.s_of(p["b"]["to"]), p["corner"])
+                    continue
                 if "fillet" in p:
                     # 直線は {"side","t"} の車道の線（道路中心線からのシフト）、角の R だけ縁石の線（OSM）から
                     if p["fillet"] not in layers:

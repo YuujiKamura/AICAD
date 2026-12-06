@@ -914,3 +914,47 @@ def test_角が無い_縁石が無いと断る():
         K.fillet_path(lambda s: (4.5, s), 30, lambda s: (-4.5, s), 30, _corner_curb(1, 1, 4.5, 5, False, False))
     with pytest.raises(ValueError, match="縁石の線が無い"):
         K.fillet_path(lambda s: (4.5, s), 30, lambda s: (s, 4.5), 30, [])
+
+
+@pytest.mark.parametrize("rot", [0.0, 90.0, 180.0, 270.0, 33.0])
+@pytest.mark.parametrize("between", [60.0, 90.0, 120.0])
+@pytest.mark.parametrize("r", [3.0, 8.0, 15.0])
+@pytest.mark.parametrize("swap", [False, True])
+def test_島の角は半径rの円弧(rot, between, r, swap):
+    # 交わる点 M=(5,-3) から A・B が between 度開いて伸びる。円弧は両方に接する半径 r
+    M = (5.0, -3.0)
+    ra, rb = math.radians(rot), math.radians(rot + between)
+    A = lambda s: (M[0] + s * math.cos(ra), M[1] + s * math.sin(ra))
+    B = lambda s: (M[0] + s * math.cos(rb), M[1] + s * math.sin(rb))
+    if swap:
+        A, B = B, A
+    out = K.arc_fillet_path(A, 60.0, B, 60.0, r)
+    assert out[0] == pytest.approx(A(60.0)) and out[-1] == pytest.approx(B(60.0))
+    T = r / math.tan(math.radians(between) / 2)
+    PA, PB = A(T), B(T)
+    bis = (math.cos(ra) + math.cos(rb), math.sin(ra) + math.sin(rb)); bl = math.hypot(*bis)
+    h = r / math.sin(math.radians(between) / 2)
+    O = (M[0] + bis[0] / bl * h, M[1] + bis[1] / bl * h)
+    assert math.dist(PA, O) == pytest.approx(r, abs=1e-6) and math.dist(PB, O) == pytest.approx(r, abs=1e-6)
+    onA = lambda q: abs((q[0] - M[0]) * math.sin(ra if not swap else rb) - (q[1] - M[1]) * math.cos(ra if not swap else rb)) < 1e-4
+    onB = lambda q: abs((q[0] - M[0]) * math.sin(rb if not swap else ra) - (q[1] - M[1]) * math.cos(rb if not swap else ra)) < 1e-4
+    kinds = ["A" if onA(q) else "B" if onB(q) else "R" for q in out]
+    for q, k in zip(out, kinds):
+        if k == "R":
+            assert math.dist(q, O) == pytest.approx(r, abs=1e-6), "角の点は円弧の上"
+    seq = [k for i, k in enumerate(kinds) if i == 0 or k != kinds[i - 1]]
+    assert seq == ["A", "R", "B"]
+    assert all(math.dist(q, M) >= min(math.dist(PA, M), h - r) - 1e-6 for q in out), "角の頂点には寄らない"
+    from shapely.geometry import LineString
+    assert LineString(out).is_simple
+
+
+@pytest.mark.parametrize("bad,msg", [(-1.0, "正の"), (0.0, "正の"), (200.0, "大きすぎ")])
+def test_円弧のRがおかしいと断る(bad, msg):
+    with pytest.raises(ValueError, match=msg):
+        K.arc_fillet_path(lambda s: (s, 0.0), 30.0, lambda s: (0.0, s), 30.0, bad)
+
+
+def test_円弧は平行な線では断る():
+    with pytest.raises(ValueError):
+        K.arc_fillet_path(lambda s: (s, 0.0), 30.0, lambda s: (s, 4.0), 30.0, 5.0)
