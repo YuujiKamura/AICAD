@@ -985,3 +985,28 @@ def test_誘導員の絵は足元が誘導員の点(tmp_path, gx, gy, guard_mm, 
     px = L + (gx - info["x0"]) * sc + (mw - (info["x1"] - info["x0"]) * sc) / 2
     py = T + (info["y1"] - gy) * sc + (mh - (info["y1"] - info["y0"]) * sc) / 2
     assert (foot_x, foot_y) == pytest.approx((px, py), abs=0.3)
+
+
+# ---- Google の画面の部品を隠す範囲（parse_masks）
+# 軸: 画像の大きさ（画面の撮り方で変わる）× 指定（google / 数字 / 両方）
+_MASK_SIZES = [(1568, 744), (1568, 778), (784, 372), (1920, 1080)]
+_MASK_SPECS = {"google": ["google"], "数字": ["10,20,30,40"], "両方": ["google", "10,20,30,40"]}
+
+
+@pytest.mark.parametrize("wh,spec", list(itertools.product(_MASK_SIZES, _MASK_SPECS)))
+def test_隠す範囲は画像の中に収まる(wh, spec):
+    w, h = wh
+    ms = K.parse_masks(_MASK_SPECS[spec], w, h)
+    n_google = len(K.GOOGLE_UI) if "google" in _MASK_SPECS[spec] else 0
+    assert len(ms) == n_google + (1 if spec != "google" else 0)
+    for x0, y0, x1, y1 in ms:
+        assert 0 <= x0 < x1 <= w and 0 <= y0 < y1 <= h
+
+
+@pytest.mark.parametrize("wh,yfrac", list(itertools.product(_MASK_SIZES, [0.0, 0.3, 0.5, 0.8, 0.99])))
+def test_googleは左端の縦の帯を上から下まで隠す(wh, yfrac):
+    # 2026-12 の Google マップは左端に「マップに相談・保存済み・最近」の帯があり、写真に写り込んだ
+    w, h = wh
+    ms = K.parse_masks(["google"], w, h)
+    x, y = int(0.02 * w), int(yfrac * h)
+    assert any(x0 <= x < x1 and y0 <= y < y1 for x0, y0, x1, y1 in ms)
