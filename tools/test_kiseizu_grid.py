@@ -711,7 +711,7 @@ def test_sheet_は島と誘導員と看板とトレイを1ページずつ描く(
     assert len(marks) == 6, "広い図には6枚とも〇番号で載る"
     assert {first[n].text_frame.text for n in marks} == {"1", "2", "3", "4", "5", "6"}
     cnt = {n[len("凡例枚数_"):]: first[n].text_frame.text for n in first if n.startswith("凡例枚数_")}
-    assert cnt["停止位置"] == "1枚" and cnt["100m先工事中"] == "1枚" and cnt["工事予告"] == "－"
+    assert cnt["停止位置"] == "1枚" and cnt["100m先工事中"] == "1枚" and "工事予告" not in cnt
 
 
 @pytest.mark.parametrize("side", ["北側", "南側", "東側", "西側"])
@@ -749,3 +749,30 @@ def test_看板の番号の円は路線に重ならない(tmp_path, side, anchor
             assert off - rad >= kerb - 1e-3, "円の内側の縁が車道端より外"
         else:
             assert math.dist((X, Y), (sg["x"], sg["y"])) < 0.05
+
+
+_LEGEND_CASES = ([[]] + [[k] for k, _ in K.TRAY_SIGNS] + [[k for k, _ in K.TRAY_SIGNS]]
+                 + [["工事予告", "法令掲示板", "件名板", "停止位置", "御協力お願い", "片側交互通行", "50m先工事中"]])
+
+
+@pytest.mark.parametrize("used", _LEGEND_CASES, ids=lambda u: "・".join(u) or "なし")
+def test_凡例は置いた看板だけ_無ければ全種類(tmp_path, used):
+    from PIL import Image
+    from pptx import Presentation
+    import types
+    g = tmp_path / "g"; g.mkdir()
+    Image.new("RGB", (400, 400), (128, 128, 128)).save(g / "background.png")
+    (g / "grid.json").write_text(json.dumps({"name": "t", "lat0": 33, "lon0": 130.7, "half_w": 40, "half_h": 40, "res": 0.2,
+                                             "background": "background.png", "sources": ["テスト"]}), encoding="utf-8")
+    parts = tmp_path / "parts"; parts.mkdir()
+    for f in set(K.SIGN_FILES.values()) | {f for f, _ in K.TRAY_SAFETY}:
+        Image.new("RGB", (40, 160), (255, 255, 255)).save(parts / f)
+    signs = [{"kind": k, "side": "北", "x": i * 3.0 - 15, "y": 0.0, "from_guard": 0, "out": [0, 1], "anchor": "外"}
+             for i, k in enumerate(used)]
+    (tmp_path / "plan.json").write_text(json.dumps({"islands": [], "guards": [], "lines": [], "signs": signs}, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "spec.json").write_text(json.dumps({"out": "out.pptx", "parts": "parts", "tray": True,
+                                                    "pages": [{"title": "t", "grid": "g", "plan": "plan.json", "window": [-20, -20, 20, 20]}]}, ensure_ascii=False), encoding="utf-8")
+    K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json")))
+    names = [s.name for s in Presentation(tmp_path / "out.pptx").slides[0].shapes]
+    legend = [n[len("凡例番号_"):] for n in names if n.startswith("凡例番号_")]
+    assert legend == ([k for k, _ in K.TRAY_SIGNS if k in used] if used else [k for k, _ in K.TRAY_SIGNS])

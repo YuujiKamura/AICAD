@@ -620,7 +620,9 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
         counts = {}
         for sg in plan.get("signs", []):
             counts[sg["kind"]] = counts.get(sg["kind"], 0) + 1
-        for k, (kind, lb) in enumerate(TRAY_SIGNS):
+        # 凡例は図に置いた看板だけ（DB の番号のまま）。一枚も置いていなければ全種類を見本で
+        shown = [(kind, lb) for kind, lb in TRAY_SIGNS if counts.get(kind)] or TRAY_SIGNS
+        for k, (kind, lb) in enumerate(shown):
             cx = 141 + k * 25.4
             text(cx - 12.7, 235, 25.4, 7, SIGN_NO[kind][0], 14, True, align=PP_ALIGN.CENTER, name=f"凡例番号_{kind}")
             f = parts / SIGN_FILES[kind]
