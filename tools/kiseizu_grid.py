@@ -1140,6 +1140,20 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
     gpos = {gd["name"]: (gd["x"], gd["y"]) for gd in guards}
     side_roads = layers.get("脇道_OSM") or layers.get("道路中心線_OSM") or []
     for st in site.get("sign_sets", []):
+        if "at" in st:
+            # 1枚だけ点で置く（脇道の上など、方向の路肩以外）。{"on": 基準線, "m", "d"} なら out は線から点へ向く向き
+            if len(st["kinds"]) != 1 or st["kinds"][0] not in SIGN_FILES:
+                raise ValueError(f"点で置く看板は種類1つ（{st['kinds']}）")
+            x, y = site_point(site, sides, st["at"], ref_lines)
+            out = [0.0, 0.0]
+            if "on" in st["at"]:
+                cx_, cy_ = site_point(site, sides, {k: v for k, v in st["at"].items() if k != "d"}, ref_lines)
+                ln_ = math.hypot(x - cx_, y - cy_)
+                if ln_ > 0:
+                    out = [round((x - cx_) / ln_, 4), round((y - cy_) / ln_, 4)]
+            signs.append({"kind": st["kinds"][0], "side": st.get("side", ""), "x": round(x, 3), "y": round(y, 3),
+                          "from_guard": st.get("from_guard", 0.0), "out": out, "anchor": st.get("anchor", "外")})
+            continue
         sd = sides[st["side"]]
         if "guard" in st:
             if st["guard"] not in gpos:

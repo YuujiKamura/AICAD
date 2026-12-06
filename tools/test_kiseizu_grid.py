@@ -838,3 +838,34 @@ def test_脇道の交わりは横から交わる道だけ数える(angle, n):
     assert len(hits) == n
     if n:
         assert hits[0] == pytest.approx(10.0, abs=0.01)
+
+
+@pytest.mark.parametrize("ang", [0.0, 90.0, 200.0, 290.0])
+@pytest.mark.parametrize("m", [0.0, 7.5, 15.0])
+@pytest.mark.parametrize("d", [-3.5, 0.0, 3.5])
+@pytest.mark.parametrize("anchor", ["外", "中心"])
+@pytest.mark.parametrize("kind", ["片側交互通行", "工事予告"])
+def test_看板を1枚だけ点で置く_脇道の上(ang, m, d, anchor, kind):
+    site = _long_site()
+    a = math.radians(ang)
+    site["lines"] = {"脇道": [[30.0, 30.0], [30.0 + 30 * math.cos(a), 30.0 + 30 * math.sin(a)]]}
+    site["sign_sets"] = [{"at": {"on": "脇道", "m": m, "d": d}, "kinds": [kind], "anchor": anchor, "from_guard": 30}]
+    sg = K.site_plan(site)["signs"]
+    assert len(sg) == 1 and sg[0]["kind"] == kind and sg[0]["anchor"] == anchor and sg[0]["from_guard"] == 30
+    ux, uy = math.cos(a), math.sin(a)
+    want = (30 + m * ux + d * uy, 30 + m * uy - d * ux)       # 進む向きの右が +
+    assert (sg[0]["x"], sg[0]["y"]) == pytest.approx(want, abs=1e-3)
+    ox, oy = sg[0]["out"]
+    if d == 0:
+        assert (ox, oy) == (0.0, 0.0)
+    else:
+        assert (ox, oy) == pytest.approx((math.copysign(1, d) * uy, -math.copysign(1, d) * ux), abs=1e-3), "線から点へ向く"
+
+
+@pytest.mark.parametrize("kinds", [[], ["停止位置", "片側交互通行"], ["無い看板"]])
+def test_点で置く看板は種類1つ(kinds):
+    site = _long_site()
+    site["lines"] = {"脇道": [[30.0, 30.0], [30.0, 60.0]]}
+    site["sign_sets"] = [{"at": {"on": "脇道", "m": 5}, "kinds": kinds}]
+    with pytest.raises(ValueError, match="種類1つ"):
+        K.site_plan(site)
