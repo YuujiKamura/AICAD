@@ -575,12 +575,15 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
     gimg = parts / "誘導員.png" if parts else None
     for gd in plan.get("guards", []):
         cx, cy = P(gd["x"], gd["y"])
-        if not inside(cx, cy, guard_mm, guard_mm):
-            continue
+        # 足元（画像の下の真ん中）を誘導員の点に置く。点は島の中なので、立っている所が規制の中に入る
         if gimg and gimg.exists():
             w, h = _fit(gimg, guard_mm, guard_mm)
-            pg = sl.shapes.add_picture(str(gimg), cx - Mm(w / 2), cy - Mm(h / 2), Mm(w), Mm(h))
+            if not inside(cx, cy, w, h, foot=True):
+                continue
+            pg = sl.shapes.add_picture(str(gimg), cx - Mm(w / 2), cy - Mm(h), Mm(w), Mm(h))
         else:
+            if not inside(cx, cy, guard_mm / 2, guard_mm / 2):
+                continue
             pg = sl.shapes.add_shape(9, cx - Mm(guard_mm / 4), cy - Mm(guard_mm / 4), Mm(guard_mm / 2), Mm(guard_mm / 2))
         pg.name = f"誘導員_{gd['name']}"
     nums = sign_numbers(plan.get("signs", []))

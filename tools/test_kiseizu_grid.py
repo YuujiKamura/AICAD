@@ -958,3 +958,30 @@ def test_円弧のRがおかしいと断る(bad, msg):
 def test_円弧は平行な線では断る():
     with pytest.raises(ValueError):
         K.arc_fillet_path(lambda s: (s, 0.0), 30.0, lambda s: (s, 4.0), 30.0, 5.0)
+
+
+@pytest.mark.parametrize("gx,gy", [(0.0, 0.0), (-12.5, 7.0), (14.0, -9.0)])
+@pytest.mark.parametrize("guard_mm", [6.0, 9.0, 12.0])
+@pytest.mark.parametrize("shape", [(40, 160), (160, 160), (160, 40)])
+def test_誘導員の絵は足元が誘導員の点(tmp_path, gx, gy, guard_mm, shape):
+    # 足元（画像の下の真ん中）が点に来る＝島の中の点に立つ。絵の真ん中を点にすると足が島の外へ出る
+    from PIL import Image
+    from pptx import Presentation
+    from pptx.util import Emu
+    g = tmp_path / "g"; g.mkdir()
+    Image.new("RGB", (400, 400), (128, 128, 128)).save(g / "background.png")
+    (g / "grid.json").write_text(json.dumps({"name": "t", "lat0": 33, "lon0": 130.7, "half_w": 40, "half_h": 40, "res": 0.2,
+                                             "background": "background.png", "sources": ["テスト"]}), encoding="utf-8")
+    parts = tmp_path / "parts"; parts.mkdir()
+    Image.new("RGB", shape, (255, 255, 255)).save(parts / "誘導員.png")
+    from pptx import Presentation as _P
+    prs = _P(); prs.slide_width, prs.slide_height = Emu(int(420 / 25.4 * 914400)), Emu(int(297 / 25.4 * 914400))
+    plan = {"islands": [], "guards": [{"name": "G", "x": gx, "y": gy}], "lines": [], "signs": []}
+    info = K.add_map_page(prs, g, plan, "t", window=[-20, -20, 20, 20], parts=parts, guard_mm=guard_mm)
+    pic = next(s for s in prs.slides[0].shapes if s.name == "誘導員_G")
+    foot_x, foot_y = Emu(pic.left + pic.width // 2).mm, Emu(pic.top + pic.height).mm
+    L, T, mw, mh = 10.0, 14.0, 400.0, 205.0
+    sc = info["scale"]
+    px = L + (gx - info["x0"]) * sc + (mw - (info["x1"] - info["x0"]) * sc) / 2
+    py = T + (info["y1"] - gy) * sc + (mh - (info["y1"] - info["y0"]) * sc) / 2
+    assert (foot_x, foot_y) == pytest.approx((px, py), abs=0.3)
