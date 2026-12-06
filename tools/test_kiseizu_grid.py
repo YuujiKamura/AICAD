@@ -869,3 +869,48 @@ def test_点で置く看板は種類1つ(kinds):
     site["sign_sets"] = [{"at": {"on": "脇道", "m": 5}, "kinds": kinds}]
     with pytest.raises(ValueError, match="種類1つ"):
         K.site_plan(site)
+
+
+def _corner_curb(qx, qy, w, r, rev, split):
+    arc = [(qx * (w + r - r * math.cos(math.radians(f))), qy * (w + r - r * math.sin(math.radians(f)))) for f in range(0, 91, 10)]
+    pl = [(qx * w, qy * 60.0)] + arc + [(qx * 60.0, qy * w)]
+    if rev:
+        pl = pl[::-1]
+    return [pl[:6], pl[5:]] if split else [pl]
+
+
+@pytest.mark.parametrize("qx,qy", [(1, 1), (1, -1), (-1, 1), (-1, -1)])
+@pytest.mark.parametrize("r", [5.0, 10.0])
+@pytest.mark.parametrize("err", [-1.0, 0.0, 1.5])
+@pytest.mark.parametrize("angle", [10.0, 20.0])
+@pytest.mark.parametrize("rev", [False, True])
+@pytest.mark.parametrize("split", [False, True])
+def test_島の角は直線を車道の線_Rだけ縁石から(qx, qy, r, err, angle, rev, split):
+    # 車道の線は 4.5m、縁石（OSM）は 4.5+err m の所に R 付きで引かれている
+    w0 = 4.5
+    A = lambda s: (qx * w0, qy * s)
+    B = lambda s: (qx * s, qy * w0)
+    out = K.fillet_path(A, 30.0, B, 30.0, _corner_curb(qx, qy, w0 + err, r, rev, split), angle)
+    assert out[0] == pytest.approx(A(30.0)) and out[-1] == pytest.approx(B(30.0))
+    c = (qx * (w0 + err + r), qy * (w0 + err + r))
+    kinds = []
+    for x, y in out:
+        if abs(x - qx * w0) < 1e-6:
+            kinds.append("A")
+        elif abs(y - qy * w0) < 1e-6:
+            kinds.append("B")
+        else:
+            assert math.dist((x, y), c) == pytest.approx(r, abs=1e-6), "直線でない所は縁石の R の上"
+            kinds.append("R")
+    assert "R" in kinds, "R が入る"
+    seq = [k for i, k in enumerate(kinds) if i == 0 or k != kinds[i - 1]]
+    assert seq == ["A", "R", "B"], "A の直線 → R → B の直線の順"
+    from shapely.geometry import LineString
+    assert LineString(out).is_simple
+
+
+def test_角が無い_縁石が無いと断る():
+    with pytest.raises(ValueError, match="交わらない"):
+        K.fillet_path(lambda s: (4.5, s), 30, lambda s: (-4.5, s), 30, _corner_curb(1, 1, 4.5, 5, False, False))
+    with pytest.raises(ValueError, match="縁石の線が無い"):
+        K.fillet_path(lambda s: (4.5, s), 30, lambda s: (s, 4.5), 30, [])

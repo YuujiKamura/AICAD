@@ -1012,6 +1012,80 @@ def follow_line(lines: list, a, b, d: float) -> list:
     return out
 
 
+def fillet_path(A, a_from: float, B, b_to: float, curb_lines: list, angle: float = 10.0,
+                s_lo: float = -60.0, s_hi: float = 200.0, step: float = 0.5) -> list:
+    """2本の車道の線 A(s)・B(s)（道路中心線からのシフトなど）を、角の R だけ縁石の線（OSM）でつなぐ。
+    A を a_from から角へ → 縁石の R（向きが A・B に揃うまで）→ B を角から b_to へ、の点の並び。
+    直線部は A・B の線（OSM の縁石は歩道へずれることがあるので使わない）、R の形だけ縁石から取る。"""
+    def samples(C):
+        n = int((s_hi - s_lo) / step)
+        return [(s_lo + i * step, C(s_lo + i * step)) for i in range(n + 1)]
+    SA, SB = samples(A), samples(B)
+    meet = None
+    for (sa0, p0), (sa1, p1) in zip(SA, SA[1:]):
+        for (sb0, q0), (sb1, q1) in zip(SB, SB[1:]):
+            ux, uy, vx, vy = p1[0] - p0[0], p1[1] - p0[1], q1[0] - q0[0], q1[1] - q0[1]
+            den = ux * vy - uy * vx
+            if abs(den) < 1e-12:
+                continue
+            t = ((q0[0] - p0[0]) * vy - (q0[1] - p0[1]) * vx) / den
+            u = ((q0[0] - p0[0]) * uy - (q0[1] - p0[1]) * ux) / den
+            if 0 <= t <= 1 and 0 <= u <= 1:
+                cand = (abs(sa0 - a_from) + abs(sb0 - b_to), (p0[0] + t * ux, p0[1] + t * uy), sa0 + t * step, sb0 + u * step)
+                meet = cand if meet is None or cand[0] < meet[0] else meet
+    if meet is None:
+        raise ValueError("2本の車道の線が交わらない（角が無い）")
+    _, M, sAm, sBm = meet
+    def unit(C, s0):
+        (x0, y0), (x1, y1) = C(s0), C(s0 + 1.0)
+        L = math.hypot(x1 - x0, y1 - y0)
+        return ((x1 - x0) / L, (y1 - y0) / L)
+    dA, dB = unit(A, sAm), unit(B, sBm)
+    best = None
+    for pl in chain_lines(curb_lines):
+        if len(pl) < 2:
+            continue
+        P = Polyline(pl); c = P.project(M)
+        dd = math.dist(M, P.point(c))
+        if best is None or dd < best[0]:
+            best = (dd, P, c)
+    if best is None:
+        raise ValueError("R を取る縁石の線が無い")
+    _, P, c = best
+    sn = math.sin(math.radians(angle))
+    def walk(direction):
+        # c から direction へ頂点ごとに進み、線の向きが A か B に揃った所で止まる
+        vs = [x for x in P.acc if (x > c if direction > 0 else x < c)]
+        vs = vs if direction > 0 else vs[::-1]
+        for v in vs:
+            if (direction > 0 and v >= P.acc[-1]) or (direction < 0 and v <= 0):
+                return v, None
+            tx, ty = P.tangent(v, direction)
+            for nm, (ax, ay) in (("A", dA), ("B", dB)):
+                if abs(tx * ay - ty * ax) < sn:
+                    return v, nm
+        return (P.acc[-1] if direction > 0 else 0.0), None
+    (e1, n1), (e2, n2) = walk(+1), walk(-1)
+    if {n1, n2} != {"A", "B"}:
+        raise ValueError("縁石の R の両端が車道の線の向きに揃わない")
+    eA, eB = (e1, e2) if n1 == "A" else (e2, e1)
+    def nearest_s(C, q, s_end):
+        lo, hi = sorted((s_end, (sAm if C is A else sBm)))
+        n = max(1, int((hi - lo) / 0.1))
+        return min((lo + (hi - lo) * i / n for i in range(n + 1)), key=lambda s: math.dist(C(s), q))
+    s1 = nearest_s(A, P.point(eA), a_from)
+    s2 = nearest_s(B, P.point(eB), b_to)
+    out = []
+    n = max(1, int(abs(s1 - a_from) / 2.0))
+    out += [A(a_from + (s1 - a_from) * i / n) for i in range(n + 1)]
+    lo, hi = sorted((eA, eB))
+    arc = [P.point(x) for x in P.acc if lo < x < hi]
+    out += arc if eA < eB else arc[::-1]
+    n = max(1, int(abs(b_to - s2) / 2.0))
+    out += [B(s2 + (b_to - s2) * i / n) for i in range(n + 1)]
+    return out
+
+
 def side_road_hits(line_at, s_from: float, s_to: float, roads: list, min_angle: float = 30.0, step: float = 0.5) -> list:
     """看板を並べる線（s → 点）を s_from〜s_to で歩き、横から交わる道（OSM の道路中心線）の s を返す。
     並ぶ道（自分の道路の中心線など、交わる角が min_angle 度未満）は数えない"""
@@ -1089,6 +1163,16 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
         else:
             pts = []
             for p in isl["pts"]:
+                if "fillet" in p:
+                    # 直線は {"side","t"} の車道の線（道路中心線からのシフト）、角の R だけ縁石の線（OSM）から
+                    if p["fillet"] not in layers:
+                        raise ValueError(f"{isl['name']}: R を取る線のレイヤ「{p['fillet']}」が無い")
+                    sa, sb = sides[p["a"]["side"]], sides[p["b"]["side"]]
+                    ta, tb = p["a"]["t"], p["b"]["t"]
+                    pts += fillet_path(lambda q, sd=sa, t=ta: sd.at(q, t), sa.s_of(p["a"]["from"]),
+                                       lambda q, sd=sb, t=tb: sd.at(q, t), sb.s_of(p["b"]["to"]),
+                                       layers[p["fillet"]], p.get("angle", 10.0))
+                    continue
                 if "follow" in p:
                     # 歩車道境界などの線を from から to までなぞる（d m 車道側＝from のある側へ）
                     if p["follow"] not in layers:
