@@ -1010,3 +1010,55 @@ def test_googleは左端の縦の帯を上から下まで隠す(wh, yfrac):
     ms = K.parse_masks(["google"], w, h)
     x, y = int(0.02 * w), int(yfrac * h)
     assert any(x0 <= x < x1 and y0 <= y < y1 for x0, y0, x1, y1 in ms)
+
+
+# ---- 写真の突き合わせ（align_ecc）
+# 軸: 動きの種類 × 写真のずれ（dx, dy px）× 写真に入っている回転（0 / 1.5°）
+def _ecc_pair(dx, dy, rot):
+    import cv2
+    import numpy as np
+    rng = np.random.default_rng(0)
+    base = cv2.GaussianBlur(rng.random((160, 200)).astype(np.float32), (0, 0), 3)
+    M = cv2.getRotationMatrix2D((100, 80), rot, 1.0)
+    M[0, 2] += dx; M[1, 2] += dy
+    img = cv2.warpAffine(base, M, (200, 160), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    ref = cv2.normalize(base, None, 0, 1, cv2.NORM_MINMAX)
+    img = cv2.normalize(img, None, 0, 1, cv2.NORM_MINMAX)
+    return ref, img, np.full((160, 200), 255, np.uint8)
+
+
+@pytest.mark.parametrize("motion,dx,dy,rot", list(itertools.product(
+    K.ECC_MOTIONS, [-3.0, 0.0, 2.5], [-2.0, 0.0, 3.0], [0.0, 1.5])))
+def test_突き合わせ_translationは回さずずれを戻す(motion, dx, dy, rot):
+    ref, img, mask = _ecc_pair(dx, dy, rot)
+    cc, W = K.align_ecc(ref, img, mask, motion)
+    ang = math.degrees(math.atan2(W[1, 0], W[0, 0]))
+    if motion == "translation":
+        assert W[0, 0] == 1 and W[1, 1] == 1 and W[0, 1] == 0 and W[1, 0] == 0   # 回転しない
+        if rot == 0.0:
+            assert abs(W[0, 2] - dx) < 0.3 and abs(W[1, 2] - dy) < 0.3 and cc > 0.95
+    else:
+        if rot == 0.0:
+            assert abs(ang) < 0.2 and abs(W[0, 2] - dx) < 0.3 and abs(W[1, 2] - dy) < 0.3
+
+
+@pytest.mark.parametrize("motion", ["affine", "", "TRANSLATION"])
+def test_突き合わせ_知らない動きはエラー(motion):
+    ref, img, mask = _ecc_pair(0, 0, 0)
+    with pytest.raises(ValueError, match="motion"):
+        K.align_ecc(ref, img, mask, motion)
+
+
+# ---- 写真を手でずらす（shift_world）
+# 軸: 東西のずれ × 南北のずれ × 画像の倍率（z20 / z21 相当）
+@pytest.mark.parametrize("dx,dy,s", list(itertools.product([-2.7, 0.0, 1.5], [-1.0, 0.0, 2.25], [4.0, 8.0])))
+def test_手で与えたずれは方眼でそのまま動く(dx, dy, s):
+    import numpy as np
+    fr = K.Frame(33.0, 130.7)
+    cwx, cwy = K.world_px(33.0, 130.7)
+    M = np.array([[1 / s, 0, cwx - 100 / s], [0, 1 / s, cwy - 50 / s]])
+    M2 = K.shift_world(M, dx, dy, fr.mpp)
+    for px, py in [(0, 0), (200, 0), (200, 100), (0, 100)]:
+        a = fr.w2m(*(M @ [px, py, 1])); b = fr.w2m(*(M2 @ [px, py, 1]))
+        assert abs(b[0] - a[0] - dx) < 1e-9 and abs(b[1] - a[1] - dy) < 1e-9
+    assert np.allclose(M2[:, :2], M[:, :2])          # 向きと大きさは変えない

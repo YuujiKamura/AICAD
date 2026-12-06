@@ -295,6 +295,35 @@ def parse_masks(spec: list[str], w: int, h: int) -> list[tuple[int, int, int, in
     return out
 
 
+ECC_MOTIONS = ("translation", "euclidean")
+
+
+class _SkipEcc(Exception):
+    pass
+
+
+def align_ecc(ref, img, mask, motion: str = "translation"):
+    """img(W·x) ≈ ref(x) となる 2×3 の W と一致度を返す（cv2.findTransformECC）。
+    translation: 平行移動だけ。Google マップも地理院の写真も北が真上の Web メルカトルなので、既定はこれ
+    （回転を許すと一致度の弱い所で 1〜2° 回り、橋の向きが狂った。2026-12-06 間島橋）。
+    euclidean: 回転＋平行移動（向きの分からない写真用）。"""
+    import cv2
+    if motion not in ECC_MOTIONS:
+        raise ValueError(f"motion は {ECC_MOTIONS} のどれか: {motion}")
+    mode = cv2.MOTION_TRANSLATION if motion == "translation" else cv2.MOTION_EUCLIDEAN
+    return cv2.findTransformECC(ref, img, np.eye(2, 3, dtype=np.float32), mode,
+                                (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 500, 1e-7), mask, 5)
+
+
+def shift_world(M, dx_m: float, dy_m: float, mpp: float):
+    """画像 px → 世界 px の 2×3 変換 M を、方眼で東へ dx_m・北へ dy_m（m）ずらした変換を返す。
+    世界 px は y が下向きなので、北へずらすと ty は減る。"""
+    M = np.array(M, dtype=float).copy()
+    M[0, 2] += dx_m / mpp
+    M[1, 2] -= dy_m / mpp
+    return M
+
+
 def cmd_add_image(a) -> None:
     import cv2
     d = Path(a.grid)
@@ -326,9 +355,10 @@ def cmd_add_image(a) -> None:
         im = cv2.GaussianBlur(im.astype(np.float32), (0, 0), 1.0)
         return cv2.normalize(im, None, 0, 1, cv2.NORM_MINMAX)
     try:
+        if a.motion == "none":
+            raise _SkipEcc
         # small(W·x) ≈ ref(x) となる W。ref の x は世界 Ms(x)、small の y=W·x は世界 Ms(W⁻¹·y)。
-        cc, W = cv2.findTransformECC(prep(ref), prep(small), np.eye(2, 3, dtype=np.float32), cv2.MOTION_EUCLIDEAN,
-                                     (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 500, 1e-7), smask, 5)
+        cc, W = align_ecc(prep(ref), prep(small), smask, a.motion)
         Winv = np.vstack([cv2.invertAffineTransform(W), [0, 0, 1]])
         newM = Ms @ Winv @ np.diag([1 / s, 1 / s, 1.0])
         c_old = M @ [W0 / 2, H0 / 2, 1]; c_new = newM @ [W0 / 2, H0 / 2, 1]
@@ -341,6 +371,11 @@ def cmd_add_image(a) -> None:
             M = newM
     except cv2.error as e:
         print(f"  突き合わせ失敗（見当のまま使う）: {e}", file=sys.stderr)
+    except _SkipEcc:
+        print("突き合わせしない（--motion none、見当のまま）")
+    if a.shift:
+        M = shift_world(M, a.shift[0], a.shift[1], fr.mpp)
+        print(f"手で与えたずれ: 東へ {a.shift[0]:+.2f}m・北へ {a.shift[1]:+.2f}m")
 
     # 背景（res m/px、左上 = (-hw, hh)）の上に貼る。背景 px → 世界 px → 画像 px の逆写像。
     bg = Image.open(d / g["background"]).convert("RGB")
@@ -362,7 +397,7 @@ def cmd_add_image(a) -> None:
     corners = [fr.w2m(px[0, i], px[1, i]) for i in range(4)]
     g["images"].append({"file": str(Path(a.image)), "source": a.source, "lat": a.lat, "lon": a.lon, "zoom": a.zoom,
                         "img_px_per_m": 1 / (math.sqrt(abs(np.linalg.det(M[:, :2]))) * fr.mpp),
-                        "ecc_shift_m": shift_m, "corners_m": [[round(x, 2), round(y, 2)] for x, y in corners]})
+                        "ecc_shift_m": shift_m, "motion": a.motion, "shift_m": list(a.shift) if a.shift else None, "corners_m": [[round(x, 2), round(y, 2)] for x, y in corners]})
     if a.source and a.source not in g["sources"]:
         g["sources"].append(a.source)
     (d / "grid.json").write_text(json.dumps(g, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -1492,6 +1527,10 @@ def main() -> None:
     i.add_argument("--mask", action="append", help="隠す範囲 x0,y0,x1,y1（画像 px）。google で操作部品をまとめて隠す")
     i.add_argument("--search", type=float, default=15.0, help="見当からずらしてよい距離（m）")
     i.add_argument("--min-cc", type=float, default=0.3)
+    i.add_argument("--shift", type=float, nargs=2, metavar=("DX", "DY"),
+                   help="突き合わせの後に、方眼で東へ DX・北へ DY（m）ずらす。地理院の写真の目印（橋の両端・交差点の角）に合わせる時に使う")
+    i.add_argument("--motion", choices=ECC_MOTIONS + ("none",), default="translation",
+                   help="突き合わせで許す動き。北が真上の地図写真は translation（既定）")
     i.add_argument("--source", default="Google マップ")
     p = sp.add_parser("import-px"); p.add_argument("grid"); p.add_argument("src"); p.add_argument("out")
     p.add_argument("--origin", type=float, nargs=2, required=True, help="写真の左上の z18 世界 px")
