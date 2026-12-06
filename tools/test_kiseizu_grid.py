@@ -775,4 +775,25 @@ def test_凡例は置いた看板だけ_無ければ全種類(tmp_path, used):
     K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json")))
     names = [s.name for s in Presentation(tmp_path / "out.pptx").slides[0].shapes]
     legend = [n[len("凡例番号_"):] for n in names if n.startswith("凡例番号_")]
-    assert legend == ([k for k, _ in K.TRAY_SIGNS if k in used] if used else [k for k, _ in K.TRAY_SIGNS])
+    letters = [k for k, _ in K.TRAY_SIGNS if K.SIGN_NO[k][1].isalpha()]
+    want = ([k for k in letters if k in used] + [k for k in used if k not in letters]) if used else [k for k, _ in K.TRAY_SIGNS]
+    assert legend == want
+
+
+_FOUR = ["停止位置", "御協力お願い", "片側交互通行", "50m先工事中"]
+
+
+@pytest.mark.parametrize("order", list(__import__("itertools").permutations(_FOUR)), ids="・".join)
+@pytest.mark.parametrize("with_letters", [False, True])
+def test_番号は置いた順に振り直す(order, with_letters):
+    signs = [{"kind": k} for k in order] * 2
+    if with_letters:
+        signs = [{"kind": "工事予告"}] + signs + [{"kind": "法令掲示板"}, {"kind": "件名板"}]
+    nums = K.sign_numbers(signs)
+    assert [nums[k][1] for k in order] == ["1", "2", "3", "4"]
+    assert [nums[k][0] for k in order] == ["①", "②", "③", "④"]
+    assert (nums["工事予告"], nums["法令掲示板"], nums["件名板"]) == (("Y", "Y"), ("H", "H"), ("K", "K"))
+
+
+def test_番号は看板が無ければDBのまま():
+    assert K.sign_numbers([]) == K.SIGN_NO

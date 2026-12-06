@@ -482,6 +482,25 @@ TRAY_SIGNS = [("工事予告", "工事予告"), ("法令掲示板", "法令\n掲
               ("右折工事中", "右折\n工事中")]
 
 
+CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+
+
+def sign_numbers(signs: list) -> dict:
+    """看板の種類 → (凡例の記号, 円の中の字)。Y・H・K は英字のまま。番号の看板は図に置いた順（誘導員から外へ）に ①② と振り直す。
+    一枚も無ければ規制図DBの番号（SIGN_NO）"""
+    order = []
+    for sg in signs:
+        k = sg["kind"]
+        if k not in order and not SIGN_NO[k][1].isalpha():
+            order.append(k)
+    if not order:
+        return dict(SIGN_NO)
+    out = {k: v for k, v in SIGN_NO.items() if v[1].isalpha()}
+    for i, k in enumerate(order):
+        out[k] = (CIRCLED[i], str(i + 1))
+    return out
+
+
 def _fit(path: Path, w_mm: float, h_mm: float):
     """画像を w×h mm の枠に縦横比を保って収める大きさ（mm）"""
     im = Image.open(path); r = im.width / im.height
@@ -564,6 +583,7 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
         else:
             pg = sl.shapes.add_shape(9, cx - Mm(guard_mm / 4), cy - Mm(guard_mm / 4), Mm(guard_mm / 2), Mm(guard_mm / 2))
         pg.name = f"誘導員_{gd['name']}"
+    nums = sign_numbers(plan.get("signs", []))
     for sg in plan.get("signs", []):
         if sg.get("from_guard", 0) < sign_min:
             continue                                       # 広い図には予告（誘導員から遠い看板）だけ
@@ -582,7 +602,7 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
             o.line.color.rgb = RGBColor(0x00, 0x00, 0x00); o.line.width = Pt(1)
             tf = o.text_frame; tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
             para = tf.paragraphs[0]; para.alignment = PP_ALIGN.CENTER
-            r = para.add_run(); r.text = SIGN_NO[sg["kind"]][1]; r.font.size = Pt(d * 1.9); r.font.bold = True
+            r = para.add_run(); r.text = nums[sg["kind"]][1]; r.font.size = Pt(d * 1.9); r.font.bold = True
             r.font.color.rgb = RGBColor(0, 0, 0)
             from pptx.enum.text import MSO_ANCHOR
             tf.vertical_anchor = MSO_ANCHOR.MIDDLE
@@ -622,9 +642,10 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
             counts[sg["kind"]] = counts.get(sg["kind"], 0) + 1
         # 凡例は図に置いた看板だけ（DB の番号のまま）。一枚も置いていなければ全種類を見本で
         shown = [(kind, lb) for kind, lb in TRAY_SIGNS if counts.get(kind)] or TRAY_SIGNS
+        shown.sort(key=lambda kl: (not nums[kl[0]][1].isalpha(), int(nums[kl[0]][1]) if nums[kl[0]][1].isdigit() else 0))
         for k, (kind, lb) in enumerate(shown):
             cx = 141 + k * 25.4
-            text(cx - 12.7, 235, 25.4, 7, SIGN_NO[kind][0], 14, True, align=PP_ALIGN.CENTER, name=f"凡例番号_{kind}")
+            text(cx - 12.7, 235, 25.4, 7, nums[kind][0], 14, True, align=PP_ALIGN.CENTER, name=f"凡例番号_{kind}")
             f = parts / SIGN_FILES[kind]
             if f.exists():
                 w, h = _fit(f, 16, 18); sl.shapes.add_picture(str(f), Mm(cx - w / 2), Mm(253 - h / 2), Mm(w), Mm(h)).name = f"看板_{kind}"
