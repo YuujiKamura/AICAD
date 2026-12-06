@@ -1105,3 +1105,40 @@ def test_島の間は先っちょ同士のいちばん近い所(gap, flip, want)
     tip = [[0, 15 + gap], [3, 20 + gap], [3, 30 + gap], [0, 30 + gap]] if not flip else           [[3, 15 + gap], [0, 20 + gap], [0, 30 + gap], [3, 30 + gap]]
     (na, nb, d), = K.island_gaps([a, {"name": "B", "pts": tip}])
     assert (na, nb) == ("A", "B") and abs(d - want) < 0.051
+
+
+# ---- 保安施設の置き場所（along_ring / place_devices）
+# 軸: コーンの間隔 × 島の大きさ
+@pytest.mark.parametrize("gap,side", list(itertools.product([1.0, 2.5, 3.0], [6.0, 9.0, 10.0])))
+def test_コーンは島の周りに間隔どおり(gap, side):
+    sq = [[0, 0], [side, 0], [side, side], [0, side]]
+    pts = K.along_ring(sq, gap)
+    n = 4 * side / gap
+    assert len(pts) in (math.floor(n - 1e-9), math.ceil(n - 1e-9), math.floor(n - 1e-9) + 1)
+    ring = pts + [pts[0]]
+    for a, b in zip(ring, ring[1:-1]):
+        # 角をまたがない区間の点どうしは gap ちょうど
+        if a[0] == b[0] or a[1] == b[1]:
+            assert abs(math.dist(a, b) - gap) < 1e-6
+    assert all(min(abs(x), abs(x - side), abs(y), abs(y - side)) < 1e-9 for x, y in pts)   # 周の上
+
+
+@pytest.mark.parametrize("kind,end,flip", list(itertools.product(["LED矢印板", "回転灯"], [0, 2], [False, True])))
+def test_矢印板と回転灯は頭から島の中へ(kind, end, flip):
+    isl = {"A": [[0, 0], [4, 0], [4, 20], [0, 20]]}
+    (d,) = K.place_devices([{"kind": kind, "island": "A", "end": end, "in": 2.0, "flip": flip}], isl, {})
+    vx, vy = isl["A"][end]
+    assert abs(math.dist((d["x"], d["y"]), (vx, vy)) - 2.0) < 1e-3 and d["flip"] == flip
+    from shapely.geometry import Point, Polygon
+    assert Polygon(isl["A"]).contains(Point(d["x"], d["y"]))
+
+
+def test_保安施設の名前と相手が無ければエラー():
+    with pytest.raises(ValueError):
+        K.place_devices([{"kind": "看板", "island": "A"}], {"A": [[0, 0], [1, 0], [1, 1]]}, {})
+    with pytest.raises(ValueError):
+        K.place_devices([{"kind": "コーン", "island": "無い"}], {}, {})
+    with pytest.raises(ValueError):
+        K.place_devices([{"kind": "バルーンライト", "guard": "無い"}], {}, {})
+    (b,) = K.place_devices([{"kind": "バルーンライト", "guard": "G", "dx": 1.5}], {}, {"G": (2.0, 3.0)})
+    assert (b["x"], b["y"]) == (3.5, 3.0)

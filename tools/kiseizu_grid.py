@@ -512,6 +512,9 @@ SIGN_NO = {"工事予告": ("Y", "Y"), "法令掲示板": ("H", "H"), "件名板
            "100m先工事中": ("⑥", "6"), "左折工事中": ("⑦", "7"), "右折工事中": ("⑧", "8"), "車線減少": ("⑨", "9")}
 TRAY_SAFETY = [("koneLED.png", "コーン\n(LED付)"), ("yajibanLeft.png", "LED\n矢印板"), ("バルーンライト.png", "バルーン\nライト"),
                ("回転灯.png", "回転灯"), ("誘導員.png", "誘導員")]
+DEVICE_FILES = {"コーン": "koneLED.png", "LED矢印板": "yajibanLeft.png", "回転灯": "回転灯.png", "バルーンライト": "バルーンライト.png"}
+DEVICE_MM = {"コーン": (3.2, 4.2), "LED矢印板": (8, 7), "回転灯": (4, 6), "バルーンライト": (5, 8)}   # 地図に置く大きさ（幅, 高さ mm）
+SAFETY_KIND = {v: k for k, v in DEVICE_FILES.items()}
 TRAY_SIGNS = [("工事予告", "工事予告"), ("法令掲示板", "法令\n掲示板"), ("件名板", "件名板"), ("停止位置", "停止位置"),
               ("御協力お願い", "御協力\nお願い"), ("徐行", "徐行"), ("50m先工事中", "50m先\n工事中"),
               ("片側交互通行", "片側\n交互通行"), ("100m先工事中", "100m先\n工事中"), ("左折工事中", "左折\n工事中"),
@@ -546,7 +549,9 @@ def _fit(path: Path, w_mm: float, h_mm: float):
 def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margin: float = 20,
                  parts: Path | None = None, sign_mm: float = 14, guard_mm: float = 10,
                  frame=(10.0, 14.0, 400.0, 205.0), tray: bool = False, sign_min: float = 0.0,
-                 sign_style: str = "number", marker_mm: float = 5.0) -> dict:
+                 sign_style: str = "number", marker_mm: float = 5.0, devices: bool = False,
+                 labels: list | None = None, link: str | None = None, notes: list | None = None,
+                 sign_skip: list | None = None) -> dict:
     """1ページ：背景の写真（方眼の m で切り出し）＋島・誘導員・看板。看板は足元（画像の下の真ん中）が点。"""
     from pptx.dml.color import RGBColor
     from pptx.enum.text import PP_ALIGN
@@ -578,7 +583,10 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
         return Emu(int(Mm(L + (x - x0) * scale))), Emu(int(Mm(T + (y1 - y) * scale)))
 
     def text(x, y, w, h, t, pt, bold=False, color=None, align=None, name=None):
+        # 左右の余白0、高さは行数 × 行送り 1.2 ＋ 上下の余白（PowerPoint の既定 1.27mm×2）まで広げる（はみ出し検査と同じ式）
+        h = max(h, len(t.split(chr(10))) * pt * 0.3528 * 1.2 + 2.54 + 0.1)
         tb = sl.shapes.add_textbox(Mm(x), Mm(y), Mm(w), Mm(h)); tf = tb.text_frame; tf.word_wrap = False
+        tf.margin_left = tf.margin_right = 0
         for k, line in enumerate(t.split("\n")):
             para = tf.paragraphs[0] if k == 0 else tf.add_paragraph()
             r = para.add_run(); r.text = line; r.font.size = Pt(pt); r.font.bold = bold
@@ -589,6 +597,9 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
 
     sl = prs.slides.add_slide(prs.slide_layouts[6])
     text(10, 0.5, 400, 13, title, 26, True, name="タイトル")
+    if link:
+        lk = text(330, 2, 78, 10, "Googleマップ ↗", 16, True, RGBColor(0x1A, 0x55, 0xC8), name="リンク_Googleマップ")
+        lk.text_frame.paragraphs[0].runs[0].hyperlink.address = link
     pic = sl.shapes.add_picture(buf, Mm(L), Mm(T), Mm(mw), Mm(mh)); pic.name = "背景_航空写真"
     from shapely.geometry import Polygon, box as sbox
     win = sbox(x0, y0, x1, y1)
@@ -622,9 +633,37 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
                 continue
             pg = sl.shapes.add_shape(9, cx - Mm(guard_mm / 4), cy - Mm(guard_mm / 4), Mm(guard_mm / 2), Mm(guard_mm / 2))
         pg.name = f"誘導員_{gd['name']}"
+    if devices and parts:
+        # 保安施設：足元（画像の下の真ん中）が点。コーンは小さく、矢印板・回転灯は頭に
+        for dv in plan.get("devices", []):
+            f = parts / DEVICE_FILES[dv["kind"]]
+            if not f.exists():
+                continue
+            cx, cy = P(dv["x"], dv["y"])
+            w, h = _fit(f, *DEVICE_MM[dv["kind"]])
+            if not inside(cx, cy, w, h, foot=True):
+                continue
+            pd = sl.shapes.add_picture(str(f), cx - Mm(w / 2), cy - Mm(h), Mm(w), Mm(h))
+            pd.name = f"保安_{dv['kind']}"
+            if dv.get("flip"):
+                pd._element.spPr.find(qn("a:xfrm")).set("flipH", "1")
+    for lb in labels or []:
+        # 目印のラベル（白地）。点 (x, y) を箱の真ん中に。地図の外の点は枠の内側へ寄せる
+        cx, cy = P(lb["x"], lb["y"])
+        lines_ = lb["text"].split("\n"); size = lb.get("pt", 16)
+        w = max(len(t_) for t_ in lines_) * size * 0.3528 * 1.05 + 3; h = len(lines_) * size * 0.3528 * 1.25 + 2
+        bx_ = min(max(Emu(cx).mm - w / 2, L + 1), L + mw - w - 1); by_ = min(max(Emu(cy).mm - h / 2, T + 1), T + mh - h - 1)
+        t_ = text(bx_, by_, w, h, lb["text"], size, True, name=f"目印_{lines_[0]}")
+        t_.fill.solid(); t_.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        tf_ = t_.text_frame; tf_.margin_left = tf_.margin_right = Mm(1.5); tf_.margin_top = tf_.margin_bottom = Mm(0.5)
+    for nt in notes or []:
+        # 説明の箱（mm で置く）。白地
+        t_ = text(nt["x"], nt["y"], nt["w"], nt["h"], nt["text"], nt.get("pt", 13), name=nt.get("name", "説明"))
+        t_.fill.solid(); t_.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+        tf_ = t_.text_frame; tf_.margin_left = tf_.margin_right = Mm(2); tf_.margin_top = tf_.margin_bottom = Mm(1)
     nums = sign_numbers(plan.get("signs", []))
     for sg in plan.get("signs", []):
-        if sg.get("from_guard", 0) < sign_min:
+        if sg.get("from_guard", 0) < sign_min or sg["kind"] in (sign_skip or []):
             continue                                       # 広い図には予告（誘導員から遠い看板）だけ
         cx, cy = P(sg["x"], sg["y"])
         if sign_style == "number":
@@ -641,7 +680,7 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
             o.line.color.rgb = RGBColor(0x00, 0x00, 0x00); o.line.width = Pt(1)
             tf = o.text_frame; tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
             para = tf.paragraphs[0]; para.alignment = PP_ALIGN.CENTER
-            r = para.add_run(); r.text = nums[sg["kind"]][1]; r.font.size = Pt(d * 1.9); r.font.bold = True
+            r = para.add_run(); r.text = nums[sg["kind"]][1]; r.font.size = Pt(max(12.0, d * 1.9)); r.font.bold = True
             r.font.color.rgb = RGBColor(0, 0, 0)
             from pptx.enum.text import MSO_ANCHOR
             tf.vertical_anchor = MSO_ANCHOR.MIDDLE
@@ -662,20 +701,25 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
     ln = sl.shapes.add_connector(1, Mm(bx), Mm(by), Mm(bx + bar * scale), Mm(by)); ln.line.width = Pt(4)
     ln.line.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); ln.name = "縮尺_線"
     text(bx, by - 10, bar * scale, 9, f"{bar}m", 16, True, RGBColor(0xFF, 0xFF, 0xFF), name="縮尺_文字")
-    text(L + mw - 14, T + 2, 12, 10, "N↑", 24, True, RGBColor(0xFF, 0xFF, 0xFF), name="方位_N")
+    text(L + mw - 22, T + 2, 20, 10, "N↑", 24, True, RGBColor(0xFF, 0xFF, 0xFF), name="方位_N")
     text(L + 1, T + mh - 6, mw - 2, 5, "背景：" + "、".join(g["sources"]), 9, color=RGBColor(0xFF, 0xFF, 0xFF), name="背景_出典")
     if tray and parts:
         from pptx.enum.shapes import MSO_SHAPE
         def box(x, y, w, h, name):
             b = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Mm(x), Mm(y), Mm(w), Mm(h)); b.name = name
             b.fill.solid(); b.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF); b.line.color.rgb = RGBColor(0x33, 0x33, 0x33)
-        box(10, 228, 116, 62, "枠_保安施設"); text(12, 228, 110, 9, "保安施設・誘導員", 18, True)
+        box(10, 228, 116, 62, "枠_保安施設"); text(12, 228, 110, 9, "保安施設・誘導員", 18, True, name="見出し_保安施設")
         for k, (f, lb) in enumerate(TRAY_SAFETY):
             cx = 21 + k * 22
             if (parts / f).exists():
                 w, h = _fit(parts / f, 16, 22); sl.shapes.add_picture(str(parts / f), Mm(cx - w / 2), Mm(250 - h / 2), Mm(w), Mm(h)).name = f"部品_{lb.replace(chr(10), '')}"
-            text(cx - 11, 263, 22, 24, lb, 13, align=PP_ALIGN.CENTER)
-        box(128, 228, 284, 62, "枠_看板"); text(130, 228, 200, 9, "看板", 18, True)
+            text(cx - 11, 263, 22, 16, lb, 13, align=PP_ALIGN.CENTER)
+            kind = SAFETY_KIND.get(f)
+            n = (sum(1 for dv in plan.get("devices", []) if dv["kind"] == kind) if kind
+                 else len(plan.get("guards", [])) if f == "誘導員.png" else 0)
+            unit = {"コーン": "個", "誘導員": "名"}.get(kind or ("誘導員" if f == "誘導員.png" else ""), "台")
+            text(cx - 11, 281, 22, 7, f"{n}{unit}" if n else "－", 12, True, align=PP_ALIGN.CENTER, name=f"保安枚数_{lb.replace(chr(10), '')}")
+        box(128, 228, 284, 62, "枠_看板"); text(130, 228, 20, 9, "看板", 18, True, name="見出し_看板")
         counts = {}
         for sg in plan.get("signs", []):
             counts[sg["kind"]] = counts.get(sg["kind"], 0) + 1
@@ -684,13 +728,13 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
         shown.sort(key=lambda kl: (not nums[kl[0]][1].isalpha(), int(nums[kl[0]][1]) if nums[kl[0]][1].isdigit() else 0))
         for k, (kind, lb) in enumerate(shown):
             cx = 141 + k * 25.4
-            text(cx - 12.7, 235, 25.4, 7, nums[kind][0], 14, True, align=PP_ALIGN.CENTER, name=f"凡例番号_{kind}")
+            text(cx - 12.7, 238.5, 25.4, 7, nums[kind][0], 14, True, align=PP_ALIGN.CENTER, name=f"凡例番号_{kind}")
             f = parts / SIGN_FILES[kind]
             if f.exists():
-                w, h = _fit(f, 16, 18); sl.shapes.add_picture(str(f), Mm(cx - w / 2), Mm(253 - h / 2), Mm(w), Mm(h)).name = f"看板_{kind}"
-            text(cx - 12.7, 262, 25.4, 18, lb, 12, align=PP_ALIGN.CENTER)
+                w, h = _fit(f, 16, 16); sl.shapes.add_picture(str(f), Mm(cx - w / 2), Mm(255 - h / 2), Mm(w), Mm(h)).name = f"看板_{kind}"
+            text(cx - 12.7, 263.5, 25.4, 16, lb, 12, align=PP_ALIGN.CENTER)
             n = counts.get(kind)
-            text(cx - 12.7, 281, 25.4, 7, f"{n}枚" if n else "－", 12, True, align=PP_ALIGN.CENTER, name=f"凡例枚数_{kind}")
+            text(cx - 12.7, 281.5, 25.4, 7, f"{n}枚" if n else "－", 12, True, align=PP_ALIGN.CENTER, name=f"凡例枚数_{kind}")
     return {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "scale": scale}
 
 
@@ -707,7 +751,9 @@ def cmd_sheet(a) -> None:
         r = add_map_page(prs, base / pg["grid"], plan, pg["title"], pg.get("window"), pg.get("margin", 20), parts,
                          pg.get("sign_mm", 14), pg.get("guard_mm", 10), tray=spec.get("tray", True),
                          sign_min=pg.get("sign_min", 0.0), sign_style=pg.get("sign_style", "number"),
-                         marker_mm=pg.get("marker_mm", 5.0))
+                         marker_mm=pg.get("marker_mm", 5.0), devices=pg.get("devices", False),
+                         labels=pg.get("labels"), link=pg.get("link", spec.get("link")), notes=pg.get("notes"),
+                         sign_skip=pg.get("sign_skip"))
         print(f"  {pg['title']}: x {r['x0']:.0f}〜{r['x1']:.0f}m・y {r['y0']:.0f}〜{r['y1']:.0f}m、1m = {r['scale']:.2f}mm")
     out = base / spec["out"]
     prs.save(out); print(f"→ {out}")
@@ -1442,9 +1488,63 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
             signs.append({"kind": kind, "side": st["side"], "x": round(x, 3), "y": round(y, 3), "from_guard": round(S - S0, 1),
                           "out": [round((x - cx_) / ln_, 4), round((y - cy_) / ln_, 4)],   # 路線から外へ向く向き
                           "anchor": st.get("anchor", {}).get(kind, "外") if isinstance(st.get("anchor"), dict) else st.get("anchor", "外")})
-    return {"islands": islands, "guards": guards, "lines": lines, "signs": signs,
+    devices = place_devices(site.get("devices", []), {i["name"]: i["pts"] for i in islands},
+                            {gd["name"]: (gd["x"], gd["y"]) for gd in guards})
+    return {"islands": islands, "guards": guards, "lines": lines, "signs": signs, "devices": devices,
             "points": [{"name": q["name"], "pt": [round(q["pt"][0], 3), round(q["pt"][1], 3)]} for q in points],
             "center": [round(center[0], 3), round(center[1], 3)]}
+
+
+DEVICE_KINDS = ("コーン", "LED矢印板", "回転灯", "バルーンライト")
+
+
+def along_ring(pts, gap: float) -> list[tuple[float, float]]:
+    """多角形の周りを頂点0から gap m ごとに歩いた点（閉じた周。最後の点が頂点0に近すぎれば落とす）。"""
+    ring = [tuple(map(float, q)) for q in pts] + [tuple(map(float, pts[0]))]
+    out, carry = [], 0.0
+    for a, b in zip(ring, ring[1:]):
+        L = math.dist(a, b)
+        d = carry
+        while d < L - 1e-9:
+            f = d / L
+            out.append((a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1])))
+            d += gap
+        carry = d - L
+    if len(out) > 1 and math.dist(out[-1], ring[0]) < gap * 0.5:
+        out.pop()
+    return out
+
+
+def place_devices(specs: list, islands: dict, guards: dict) -> list[dict]:
+    """保安施設の置き場所。specs の1つずつ:
+      {"kind": "コーン", "island": 島, "gap": m}                   島の周りに gap m ごと
+      {"kind": "LED矢印板" | "回転灯", "island": 島, "end": 頂点, "in": m, "flip": bool}
+                                                                   島の頂点（車が来る頭）から島の重心へ in m 入った所
+      {"kind": "バルーンライト" など, "guard": 誘導員, "dx": m, "dy": m}  誘導員の横"""
+    out = []
+    for sp in specs:
+        k = sp["kind"]
+        if k not in DEVICE_KINDS:
+            raise ValueError(f"保安施設「{k}」は無い（{'・'.join(DEVICE_KINDS)}）")
+        if "guard" in sp:
+            if sp["guard"] not in guards:
+                raise ValueError(f"{k}: 誘導員「{sp['guard']}」は無い")
+            gx, gy = guards[sp["guard"]]
+            out.append({"kind": k, "x": round(gx + sp.get("dx", 0.0), 3), "y": round(gy + sp.get("dy", 0.0), 3)})
+            continue
+        if sp.get("island") not in islands:
+            raise ValueError(f"{k}: 島「{sp.get('island')}」は無い")
+        pts = islands[sp["island"]]
+        if k == "コーン":
+            out += [{"kind": k, "x": round(x, 3), "y": round(y, 3)} for x, y in along_ring(pts, sp.get("gap", 3.0))]
+            continue
+        vx, vy = pts[sp.get("end", 0)]
+        cx, cy = sum(q[0] for q in pts) / len(pts), sum(q[1] for q in pts) / len(pts)
+        L = math.hypot(cx - vx, cy - vy) or 1.0
+        d = min(sp.get("in", 1.5), L)
+        out.append({"kind": k, "x": round(vx + (cx - vx) * d / L, 3), "y": round(vy + (cy - vy) * d / L, 3),
+                    "flip": bool(sp.get("flip", False))})
+    return out
 
 
 def island_gaps(islands: list) -> list[tuple[str, str, float]]:
