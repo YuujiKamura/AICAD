@@ -1012,6 +1012,29 @@ def follow_line(lines: list, a, b, d: float) -> list:
     return out
 
 
+def side_road_hits(line_at, s_from: float, s_to: float, roads: list, min_angle: float = 30.0, step: float = 0.5) -> list:
+    """看板を並べる線（s → 点）を s_from〜s_to で歩き、横から交わる道（OSM の道路中心線）の s を返す。
+    並ぶ道（自分の道路の中心線など、交わる角が min_angle 度未満）は数えない"""
+    hits = []
+    n = max(1, int((s_to - s_from) / step))
+    pts = [line_at(s_from + (s_to - s_from) * i / n) for i in range(n + 1)]
+    for i in range(n):
+        (ax, ay), (bx, by) = pts[i], pts[i + 1]
+        ux, uy = bx - ax, by - ay
+        for rd in roads:
+            for (cx, cy), (dx, dy) in zip(rd, rd[1:]):
+                vx, vy = dx - cx, dy - cy
+                den = ux * vy - uy * vx
+                lu, lv = math.hypot(ux, uy), math.hypot(vx, vy)
+                if lu == 0 or lv == 0 or abs(den) / (lu * lv) < math.sin(math.radians(min_angle)):
+                    continue
+                t = ((cx - ax) * vy - (cy - ay) * vx) / den
+                u = ((cx - ax) * uy - (cy - ay) * ux) / den
+                if 0 <= t < 1 and 0 <= u <= 1:
+                    hits.append(s_from + (s_to - s_from) * (i + t) / n)
+    return sorted(hits)
+
+
 def site_plan(site: dict, layers: dict | None = None) -> dict:
     """layers: grid.dxf のレイヤ名 → 折れ線の並び（島の {"follow": レイヤ} で使う）"""
     layers = layers or {}
@@ -1115,6 +1138,7 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
     #   at に書いた種類は「誘導員から何 m」（50m先・100m先）。前の看板から gap m より近ければ gap だけ離す
     signs = []
     gpos = {gd["name"]: (gd["x"], gd["y"]) for gd in guards}
+    side_roads = layers.get("脇道_OSM") or layers.get("道路中心線_OSM") or []
     for st in site.get("sign_sets", []):
         sd = sides[st["side"]]
         if "guard" in st:
@@ -1126,12 +1150,23 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
         else:
             S0 = sd.s_of(st["start"])
         gap, at, t = st.get("gap", 8.0), st.get("at", {"50m先工事中": 50, "100m先工事中": 100}), st.get("t", ["車道端", 1.0])
+        # 脇道の口には置かない：横から交わる道の ± clear m に入ったら、その外（遠い側）へずらす
+        blocked = []
+        if st.get("avoid_side_roads", True) and side_roads:
+            clear = st.get("side_road_clear", 9.0)
+            blocked = [(h - clear, h + clear) for h in side_road_hits(lambda q: sd.at(q, t), S0 - clear, S0 + 300, side_roads)]
         S = None
         for kind in st["kinds"]:
             if kind not in SIGN_FILES:
                 raise ValueError(f"看板の種類「{kind}」は無い（{'・'.join(SIGN_FILES)}）")
             want = S0 + at[kind] if kind in at else (S0 if S is None else S + gap)
             S = want if S is None else max(want, S + gap)
+            moved = True
+            while moved:
+                moved = False
+                for a_, b_ in blocked:
+                    if a_ < S < b_:
+                        S, moved = b_, True
             x, y = sd.at(S, t)
             cx_, cy_ = sd.at(S, "中央線"); ln_ = math.hypot(x - cx_, y - cy_) or 1.0
             signs.append({"kind": kind, "side": st["side"], "x": round(x, 3), "y": round(y, 3), "from_guard": round(S - S0, 1),
@@ -1150,6 +1185,12 @@ def cmd_islands(a) -> None:
         import ezdxf
         for e in ezdxf.readfile(dxf).modelspace().query("LWPOLYLINE"):
             layers.setdefault(e.dxf.layer, []).append([(x, y) for x, y, *_ in e.get_points()])
+    if site.get("side_road_dxf"):
+        # 看板が詳細の方眼の外まで並ぶ時は、広い方眼の OSM 道路中心線で脇道を探す（同じ原点の方眼）
+        import ezdxf
+        for e in ezdxf.readfile(Path(a.site).parent / site["side_road_dxf"]).modelspace().query("LWPOLYLINE"):
+            if e.dxf.layer == "道路中心線_OSM":
+                layers.setdefault("脇道_OSM", []).append([(x, y) for x, y, *_ in e.get_points()])
     plan = site_plan(site, layers)
     Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"→ {a.out}: 島 {len(plan['islands'])}、誘導員 {len(plan['guards'])}、基準線 {len(plan['lines'])}")

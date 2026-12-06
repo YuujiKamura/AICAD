@@ -797,3 +797,44 @@ def test_番号は置いた順に振り直す(order, with_letters):
 
 def test_番号は看板が無ければDBのまま():
     assert K.sign_numbers([]) == K.SIGN_NO
+
+
+@pytest.mark.parametrize("side", ["北側", "南側", "東側", "西側"])
+@pytest.mark.parametrize("off", [-8.0, -3.0, 0.0, 4.0, 8.0, 15.0])
+@pytest.mark.parametrize("angle", [90.0, 45.0, 10.0])
+@pytest.mark.parametrize("clear", [None, 6.0])
+@pytest.mark.parametrize("avoid", [True, False])
+def test_看板は脇道の口を避けて外へずれる(side, off, angle, clear, avoid):
+    # 2枚目（停止位置から 20m）の近く off m に、角度 angle で脇道が交わる。±clear に入れば脇道の向こうへずれる
+    site = _long_site()
+    st = {"side": side, "start": ["停止線", 13], "kinds": ["停止位置", "片側交互通行"], "gap": 20.0, "avoid_side_roads": avoid}
+    if clear is not None:
+        st["side_road_clear"] = clear
+    site["sign_sets"] = [st]
+    sd = K.Side(side, (0, 0), {"shift": 1.5} | site["sides"][side], K.Polyline(site["roads"][site["sides"][side]["road"]]["pts"]))
+    S0 = sd.stop + 13
+    hit = S0 + 20 + off
+    (px, py), (qx, qy) = sd.at(hit, ["車道端", 1.0]), sd.at(hit + 1, ["車道端", 1.0])
+    ux, uy = qx - px, qy - py
+    a = math.radians(angle)
+    vx, vy = ux * math.cos(a) - uy * math.sin(a), ux * math.sin(a) + uy * math.cos(a)
+    road = [(px - 20 * vx, py - 20 * vy), (px + 20 * vx, py + 20 * vy)]
+    sg = K.site_plan(site, {"道路中心線_OSM": [road]})["signs"]
+    c = 9.0 if clear is None else clear
+    want = 20.0
+    if avoid and angle >= 30 and hit - c < S0 + 20 < hit + c:
+        want = 20 + off + c
+    assert sg[0]["from_guard"] == 0
+    assert sg[1]["from_guard"] == pytest.approx(want, abs=0.05)
+    if avoid and angle >= 30:
+        assert abs(S0 + sg[1]["from_guard"] - hit) >= c - 0.05, "脇道の口 ±clear に看板が無い"
+
+
+@pytest.mark.parametrize("angle,n", [(90.0, 1), (45.0, 1), (29.0, 0), (0.0, 0)])
+def test_脇道の交わりは横から交わる道だけ数える(angle, n):
+    a = math.radians(angle)
+    road = [(10 - 30 * math.cos(a), -30 * math.sin(a)), (10 + 30 * math.cos(a), 30 * math.sin(a) + 1e-9 * (angle == 0) + (0.5 if angle == 0 else 0))]
+    hits = K.side_road_hits(lambda s: (s, 0.0), 0.0, 40.0, [road])
+    assert len(hits) == n
+    if n:
+        assert hits[0] == pytest.approx(10.0, abs=0.01)
