@@ -470,12 +470,15 @@ SIGN_FILES = {"工事予告": "koujiyokoku.png", "法令掲示板": "houreikeiji
               "停止位置": "teishi.png", "御協力お願い": "御協力お願い致します.png", "徐行": "徐行して下さい.png",
               "50m先工事中": "工事中 50m.png", "100m先工事中": "工事中 100m.png", "片側交互通行": "katakou.png",
               "車線減少": "車線減少.png", "左折工事中": "左折工事中.png", "右折工事中": "右折工事中.png"}
-SIGN_SHORT = {"御協力お願い": "お願い", "片側交互通行": "片交", "50m先工事中": "50m先", "100m先工事中": "100m先"}
+# 規制図DB（沈目舞原 2024・上古閑大和 2025 など）の看板記号。図には番号、凡例に番号・絵・枚数
+SIGN_NO = {"工事予告": ("Y", "Y"), "法令掲示板": ("H", "H"), "件名板": ("K", "K"), "停止位置": ("①", "1"),
+           "御協力お願い": ("②", "2"), "徐行": ("③", "3"), "50m先工事中": ("④", "4"), "片側交互通行": ("⑤", "5"),
+           "100m先工事中": ("⑥", "6"), "左折工事中": ("⑦", "7"), "右折工事中": ("⑧", "8"), "車線減少": ("⑨", "9")}
 TRAY_SAFETY = [("koneLED.png", "コーン\n(LED付)"), ("yajibanLeft.png", "LED\n矢印板"), ("バルーンライト.png", "バルーン\nライト"),
                ("回転灯.png", "回転灯"), ("誘導員.png", "誘導員")]
 TRAY_SIGNS = [("工事予告", "工事予告"), ("法令掲示板", "法令\n掲示板"), ("件名板", "件名板"), ("停止位置", "停止位置"),
               ("御協力お願い", "御協力\nお願い"), ("徐行", "徐行"), ("50m先工事中", "50m先\n工事中"),
-              ("100m先工事中", "100m先\n工事中"), ("片側交互通行", "片側\n交互通行"), ("左折工事中", "左折\n工事中"),
+              ("片側交互通行", "片側\n交互通行"), ("100m先工事中", "100m先\n工事中"), ("左折工事中", "左折\n工事中"),
               ("右折工事中", "右折\n工事中")]
 
 
@@ -487,7 +490,8 @@ def _fit(path: Path, w_mm: float, h_mm: float):
 
 def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margin: float = 20,
                  parts: Path | None = None, sign_mm: float = 14, guard_mm: float = 10,
-                 frame=(10.0, 14.0, 400.0, 205.0), tray: bool = False, sign_min: float = 0.0) -> dict:
+                 frame=(10.0, 14.0, 400.0, 205.0), tray: bool = False, sign_min: float = 0.0,
+                 sign_style: str = "number", marker_mm: float = 5.0) -> dict:
     """1ページ：背景の写真（方眼の m で切り出し）＋島・誘導員・看板。看板は足元（画像の下の真ん中）が点。"""
     from pptx.dml.color import RGBColor
     from pptx.enum.text import PP_ALIGN
@@ -563,8 +567,28 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
     for sg in plan.get("signs", []):
         if sg.get("from_guard", 0) < sign_min:
             continue                                       # 広い図には予告（誘導員から遠い看板）だけ
-        f = parts / SIGN_FILES[sg["kind"]] if parts else None
         cx, cy = P(sg["x"], sg["y"])
+        if sign_style == "number":
+            # 規制図DBの書き方：路肩に〇囲み番号、絵と枚数は下の凡例。円は路線に重ならないよう外へ寄せる
+            d = marker_mm
+            ox, oy = sg.get("out", [0.0, 0.0])
+            k = d / 2 + 0.3 if sg.get("anchor", "外") == "外" else 0.0
+            mx_, my_ = Emu(cx).mm + ox * k, Emu(cy).mm - oy * k      # 図の y は下向き
+            if not (L <= mx_ - d / 2 and mx_ + d / 2 <= L + mw and T <= my_ - d / 2 and my_ + d / 2 <= T + mh):
+                continue
+            from pptx.enum.shapes import MSO_SHAPE
+            o = sl.shapes.add_shape(MSO_SHAPE.OVAL, Mm(mx_ - d / 2), Mm(my_ - d / 2), Mm(d), Mm(d))
+            o.fill.solid(); o.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            o.line.color.rgb = RGBColor(0x00, 0x00, 0x00); o.line.width = Pt(1)
+            tf = o.text_frame; tf.margin_left = tf.margin_right = tf.margin_top = tf.margin_bottom = 0
+            para = tf.paragraphs[0]; para.alignment = PP_ALIGN.CENTER
+            r = para.add_run(); r.text = SIGN_NO[sg["kind"]][1]; r.font.size = Pt(d * 1.9); r.font.bold = True
+            r.font.color.rgb = RGBColor(0, 0, 0)
+            from pptx.enum.text import MSO_ANCHOR
+            tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+            o.name = f"看板番号_{sg['side']}_{sg['kind']}"
+            continue
+        f = parts / SIGN_FILES[sg["kind"]] if parts else None
         w, h = _fit(f, sign_mm, sign_mm) if f and f.exists() else (3, 3)
         if not inside(cx, cy, w, h, foot=True):
             continue                                       # このページの地図の外
@@ -573,15 +597,6 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
         else:
             ps = sl.shapes.add_shape(1, cx - Mm(1.5), cy - Mm(3), Mm(3), Mm(3))
         ps.name = f"看板_{sg['side']}_{sg['kind']}"
-        # 写真の上で白い看板は読めないので、短い名前を白地で横に添える（地図の枠に収まる側へ）
-        lb = SIGN_SHORT.get(sg["kind"], sg["kind"]); pt = max(7.0, sign_mm * 0.7)
-        lw, lh = len(lb) * pt * 0.36 + 1.5, pt * 0.42 + 1.2
-        fx, fy = Emu(cx).mm, Emu(cy).mm - h / 2 - lh / 2
-        lx = fx + w / 2 + 0.3 if fx + w / 2 + 0.3 + lw <= L + mw else fx - w / 2 - 0.3 - lw
-        if L <= lx and T <= fy and fy + lh <= T + mh:
-            t = text(lx, fy, lw, lh, lb, pt, True, name=f"看板名_{sg['side']}_{sg['kind']}")
-            t.fill.solid(); t.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
-            tf = t.text_frame; tf.margin_left = tf.margin_right = Mm(0.5); tf.margin_top = tf.margin_bottom = Mm(0.2)
     # 縮尺と方位
     bar = 10 if (x1 - x0) < 150 else 50
     bx, by = L + mw - bar * scale - 8, T + mh - 8
@@ -602,12 +617,18 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
                 w, h = _fit(parts / f, 16, 22); sl.shapes.add_picture(str(parts / f), Mm(cx - w / 2), Mm(250 - h / 2), Mm(w), Mm(h)).name = f"部品_{lb.replace(chr(10), '')}"
             text(cx - 11, 263, 22, 24, lb, 13, align=PP_ALIGN.CENTER)
         box(128, 228, 284, 62, "枠_看板"); text(130, 228, 200, 9, "看板", 18, True)
+        counts = {}
+        for sg in plan.get("signs", []):
+            counts[sg["kind"]] = counts.get(sg["kind"], 0) + 1
         for k, (kind, lb) in enumerate(TRAY_SIGNS):
             cx = 141 + k * 25.4
+            text(cx - 12.7, 235, 25.4, 7, SIGN_NO[kind][0], 14, True, align=PP_ALIGN.CENTER, name=f"凡例番号_{kind}")
             f = parts / SIGN_FILES[kind]
             if f.exists():
-                w, h = _fit(f, 18, 24); sl.shapes.add_picture(str(f), Mm(cx - w / 2), Mm(250 - h / 2), Mm(w), Mm(h)).name = f"看板_{kind}"
-            text(cx - 12.7, 263, 25.4, 24, lb, 13, align=PP_ALIGN.CENTER)
+                w, h = _fit(f, 16, 18); sl.shapes.add_picture(str(f), Mm(cx - w / 2), Mm(253 - h / 2), Mm(w), Mm(h)).name = f"看板_{kind}"
+            text(cx - 12.7, 262, 25.4, 18, lb, 12, align=PP_ALIGN.CENTER)
+            n = counts.get(kind)
+            text(cx - 12.7, 281, 25.4, 7, f"{n}枚" if n else "－", 12, True, align=PP_ALIGN.CENTER, name=f"凡例枚数_{kind}")
     return {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "scale": scale}
 
 
@@ -623,7 +644,8 @@ def cmd_sheet(a) -> None:
         plan = json.loads((base / pg["plan"]).read_text(encoding="utf-8"))
         r = add_map_page(prs, base / pg["grid"], plan, pg["title"], pg.get("window"), pg.get("margin", 20), parts,
                          pg.get("sign_mm", 14), pg.get("guard_mm", 10), tray=spec.get("tray", True),
-                         sign_min=pg.get("sign_min", 0.0))
+                         sign_min=pg.get("sign_min", 0.0), sign_style=pg.get("sign_style", "number"),
+                         marker_mm=pg.get("marker_mm", 5.0))
         print(f"  {pg['title']}: x {r['x0']:.0f}〜{r['x1']:.0f}m・y {r['y0']:.0f}〜{r['y1']:.0f}m、1m = {r['scale']:.2f}mm")
     out = base / spec["out"]
     prs.save(out); print(f"→ {out}")
@@ -1088,7 +1110,10 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
             want = S0 + at[kind] if kind in at else (S0 if S is None else S + gap)
             S = want if S is None else max(want, S + gap)
             x, y = sd.at(S, t)
-            signs.append({"kind": kind, "side": st["side"], "x": round(x, 3), "y": round(y, 3), "from_guard": round(S - S0, 1)})
+            cx_, cy_ = sd.at(S, "中央線"); ln_ = math.hypot(x - cx_, y - cy_) or 1.0
+            signs.append({"kind": kind, "side": st["side"], "x": round(x, 3), "y": round(y, 3), "from_guard": round(S - S0, 1),
+                          "out": [round((x - cx_) / ln_, 4), round((y - cy_) / ln_, 4)],   # 路線から外へ向く向き
+                          "anchor": st.get("anchor", {}).get(kind, "外") if isinstance(st.get("anchor"), dict) else st.get("anchor", "外")})
     return {"islands": islands, "guards": guards, "lines": lines, "signs": signs,
             "points": [{"name": q["name"], "pt": [round(q["pt"][0], 3), round(q["pt"][1], 3)]} for q in points],
             "center": [round(center[0], 3), round(center[1], 3)]}

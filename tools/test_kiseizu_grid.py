@@ -704,9 +704,48 @@ def test_sheet_は島と誘導員と看板とトレイを1ページずつ描く(
     for sl in prs.slides:
         names = [s.name for s in sl.shapes]
         assert "島_島" in names and "誘導員_G" in names and "枠_看板" in names and "枠_保安施設" in names
-        assert sum(n.startswith("看板_北側_") for n in names) == (6 if sl.shapes[0].text_frame.text == "広く" else
-                                                                 sum(1 for n in names if n.startswith("看板_北側_")))
         for s in sl.shapes:
             assert s.left >= 0 and s.top >= 0 and s.left + s.width <= W and s.top + s.height <= H, s.name
-    first = [s.name for s in prs.slides[0].shapes]
-    assert sum(n.startswith("看板_北側_") for n in first) == 6, "広い図には6枚とも載る"
+    first = {s.name: s for s in prs.slides[0].shapes}
+    marks = [n for n in first if n.startswith("看板番号_北側_")]
+    assert len(marks) == 6, "広い図には6枚とも〇番号で載る"
+    assert {first[n].text_frame.text for n in marks} == {"1", "2", "3", "4", "5", "6"}
+    cnt = {n[len("凡例枚数_"):]: first[n].text_frame.text for n in first if n.startswith("凡例枚数_")}
+    assert cnt["停止位置"] == "1枚" and cnt["100m先工事中"] == "1枚" and cnt["工事予告"] == "－"
+
+
+@pytest.mark.parametrize("side", ["北側", "南側", "東側", "西側"])
+@pytest.mark.parametrize("anchor", ["外", "中心"])
+@pytest.mark.parametrize("marker_mm", [4.0, 6.0])
+def test_看板の番号の円は路線に重ならない(tmp_path, side, anchor, marker_mm):
+    # 「外」なら円の全体が車道端より外、「中心」なら円の中心が看板の点
+    from PIL import Image
+    from pptx import Presentation
+    from pptx.util import Mm
+    g = tmp_path / "g"; g.mkdir()
+    Image.new("RGB", (2000, 2000), (128, 128, 128)).save(g / "background.png")
+    (g / "grid.json").write_text(json.dumps({"name": "t", "lat0": 33, "lon0": 130.7, "half_w": 200, "half_h": 200, "res": 0.2,
+                                             "background": "background.png", "sources": ["テスト"]}), encoding="utf-8")
+    site = _long_site()
+    site["guards"] = [{"name": "G", "side": side, "s": ["停止線", 5], "t": "車線境1"}]
+    site["sign_sets"] = [{"side": side, "guard": "G", "kinds": SIGN_SET, "anchor": anchor, "t": ["車道端", 0.0]}]
+    plan = K.site_plan(site)
+    prs = Presentation(); prs.slide_width, prs.slide_height = Mm(420), Mm(297)
+    r = K.add_map_page(prs, g, plan, "t", [-150, -150, 150, 150], marker_mm=marker_mm)
+    sd = K.Side(side, (0, 0), {"shift": 1.5} | site["sides"][side], K.Polyline(site["roads"][site["sides"][side]["road"]]["pts"]))
+    shapes = {s.name: s for s in prs.slides[0].shapes}
+    for sg in plan["signs"]:
+        o = shapes.get(f"看板番号_{side}_{sg['kind']}")
+        assert o is not None, sg["kind"]
+        cmx, cmy = (o.left + o.width / 2) / Mm(1), (o.top + o.height / 2) / Mm(1)
+        # 図の mm → 方眼の m
+        X = r["x0"] + (cmx - (10 + (400 - (r["x1"] - r["x0"]) * r["scale"]) / 2)) / r["scale"]
+        Y = r["y1"] - (cmy - 14) / r["scale"]
+        S = X * sd.u[0] + Y * sd.u[1]
+        off = (X - sd.at(S, "中央線")[0]) * sg["out"][0] + (Y - sd.at(S, "中央線")[1]) * sg["out"][1]
+        kerb = math.dist(sd.at(S, "車道端"), sd.at(S, "中央線"))
+        rad = marker_mm / 2 / r["scale"]
+        if anchor == "外":
+            assert off - rad >= kerb - 1e-3, "円の内側の縁が車道端より外"
+        else:
+            assert math.dist((X, Y), (sg["x"], sg["y"])) < 0.05
