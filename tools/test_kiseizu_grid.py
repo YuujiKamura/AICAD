@@ -1092,3 +1092,16 @@ def test_縁の線が無ければ固定幅():
     sd.set_edges([])
     assert sd.edge_d(5, 1) is None
     assert abs(sd.at(5, "車道端")[0] - 1.7) < 1e-9 and abs(sd.at(5, "外側の車道端")[0] + 2.2) < 1e-9
+
+
+# ---- 島どうしの間（斜めの先っちょ同士）
+# 軸: 2つ目の島の離れ方 × 2つ目の島の南の先っちょが西の縁か東の縁か。期待値は手計算
+# A の北の先っちょは西の縁 (0,15)。B の南の先っちょが同じ西 (0,15+gap) なら gap、
+# 東 (3,15+gap) なら (0,15) との斜めの距離（gap 0 は B の斜めの辺と A の先っちょの距離 15/√34）
+@pytest.mark.parametrize("gap,flip,want", [(0.0, False, 0.0), (12.0, False, 12.0), (25.0, False, 25.0),
+                                           (0.0, True, 2.6), (12.0, True, 12.4), (25.0, True, 25.2)])
+def test_島の間は先っちょ同士のいちばん近い所(gap, flip, want):
+    a = {"name": "A", "pts": [[0, 0], [3, 0], [3, 10], [0, 15]]}
+    tip = [[0, 15 + gap], [3, 20 + gap], [3, 30 + gap], [0, 30 + gap]] if not flip else           [[3, 15 + gap], [0, 20 + gap], [0, 30 + gap], [3, 30 + gap]]
+    (na, nb, d), = K.island_gaps([a, {"name": "B", "pts": tip}])
+    assert (na, nb) == ("A", "B") and abs(d - want) < 0.051

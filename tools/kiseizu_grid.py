@@ -1447,6 +1447,14 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
             "center": [round(center[0], 3), round(center[1], 3)]}
 
 
+def island_gaps(islands: list) -> list[tuple[str, str, float]]:
+    """島どうしのいちばん近い所の距離（m）。斜めの先っちょ同士の間は一般車（トレーラーを含む）が
+    自分の車線へ戻ってから次の島に掛かる距離なので、作るたびに出して確かめる。"""
+    from shapely.geometry import Polygon
+    polys = [(i["name"], Polygon(i["pts"]).buffer(0)) for i in islands if len(i["pts"]) >= 3]
+    return [(na, nb, round(pa.distance(pb), 1)) for k, (na, pa) in enumerate(polys) for nb, pb in polys[k + 1:]]
+
+
 def cmd_islands(a) -> None:
     site = json.loads(Path(a.site).read_text(encoding="utf-8"))
     layers = {}
@@ -1464,6 +1472,8 @@ def cmd_islands(a) -> None:
     plan = site_plan(site, layers)
     Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"→ {a.out}: 島 {len(plan['islands'])}、誘導員 {len(plan['guards'])}、基準線 {len(plan['lines'])}")
+    for na, nb, d in island_gaps(plan["islands"]):
+        print(f"  島の間 {na} ↔ {nb}: {d}m" + ("（20m 未満: トレーラーが車線へ戻りきれない）" if d < 20 else ""))
 
 
 # ---------------------------------------------------------------- preview
