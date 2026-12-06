@@ -826,6 +826,7 @@ class Side:
         self.stop = spec["stop"]
         self.w_in = list(spec.get("in", []))
         self.w_out = list(spec.get("out", []))
+        self.edges = None          # set_edges で縁の線を渡すと、車道端は固定幅でなく縁の線までの距離になる
         self.in_names = list(spec.get("in_names", []))   # 流入側の車線の名前（中央線側から。"右折" "直進" など）
         # 道路中心線は右折レーンの真ん中を通る。向きの境目の線（中央線）は、右折レーンの半幅だけ
         # 出ていく側へ寄る（北側なら西、南側なら東）。右折レーンが無ければ両者は同じ線。
@@ -855,18 +856,75 @@ class Side:
             raise ValueError(f"交差点{self.name}に s の基準「{name}」は無い（中心 / 停止線）")
         return base[name] + d
 
-    def t_of(self, ref) -> float:
+    def set_edges(self, lines, min_d: float = 0.8, max_d: float = 8.0) -> None:
+        """車道端を、道路中心線から直角に伸ばした線が縁の線（歩道の線・道路の端）に最初に当たる所にする。
+        min_d より近い線（中心線の上の線）と max_d より遠い所（脇道の口などで縁が無い）は見ない。
+        当たらない所は in / out の固定幅を使う。"""
+        self.edges = [(a, b) for ln in lines for a, b in zip(ln, ln[1:])]
+        self.edge_min, self.edge_max = min_d, max_d
+        self.__dict__.pop("_edge_prof", None)
+
+    EDGE_JUMP = 1.5   # 縁までの距離の中央値からこれ以上外れる所は、脇道の口・駐車場で奥の線に当たったとみなす
+
+    def edge_d(self, S: float, side: int) -> float | None:
+        """位置 S で、道路中心線から side（+1 流入側・−1 流出側）の縁の線までの距離。
+        1m 刻みで測った距離のうち、中央値から EDGE_JUMP より外れる所（縁が切れて奥の線に当たった）と
+        当たらない所は、前後の測れた所から直線でつなぐ。1か所も測れなければ None。"""
+        if not self.edges or self.road is None:
+            return None
+        cache = self.__dict__.setdefault("_edge_prof", {})
+        if side not in cache:
+            ss = [float(i) for i in range(-5, 121)]
+            raw = [(q, self._edge_ray(q, side)) for q in ss]
+            got = sorted(d for _, d in raw if d is not None)
+            if not got:
+                cache[side] = []
+            else:
+                med = got[len(got) // 2]
+                cache[side] = [(q, d) for q, d in raw if d is not None and abs(d - med) <= self.EDGE_JUMP]
+        prof = cache[side]
+        if not prof:
+            return None
+        if S <= prof[0][0]:
+            return prof[0][1]
+        if S >= prof[-1][0]:
+            return prof[-1][1]
+        for (q0, d0), (q1, d1) in zip(prof, prof[1:]):
+            if q0 <= S <= q1:
+                return d0 + (d1 - d0) * (S - q0) / (q1 - q0)
+        return prof[-1][1]
+
+    def _edge_ray(self, S: float, side: int) -> float | None:
+        px, py = self.road.point(self.c_arc + self.sign * S, self.sign)
+        ux, uy = self._u(S)
+        nx, ny = side * uy, -side * ux
+        best = None
+        for (ax, ay), (bx, by) in self.edges:
+            ex, ey = bx - ax, by - ay
+            den = nx * ey - ny * ex
+            if abs(den) < 1e-12:
+                continue
+            t = ((ax - px) * ey - (ay - py) * ex) / den      # 光線の長さ
+            u = ((ax - px) * ny - (ay - py) * nx) / den      # 縁の線の上の位置 0〜1
+            if -1e-9 <= u <= 1 + 1e-9 and self.edge_min <= t <= self.edge_max and (best is None or t < best):
+                best = t
+        return best
+
+    def t_of(self, ref, S: float | None = None) -> float:
         if isinstance(ref, (int, float)):
             return float(ref)
         name, d = (ref, 0.0) if isinstance(ref, str) else (ref[0], ref[1])
+        e = None
+        if name in ("車道端", "外側の車道端") and S is not None:
+            e = self.edge_d(S, 1 if name == "車道端" else -1)
         if name == "中央線":
             base = 0.0
         elif name == "道路中心線":
             base = self.half_turn
         elif name == "車道端":
-            base = sum(self.w_in)
+            base = e - self.offset if e is not None else sum(self.w_in)
         elif name == "外側の車道端":
-            base = -sum(self.w_out)
+            base = -e - self.offset if e is not None else -sum(self.w_out)
         elif name.startswith("外側の車線境"):
             k = int(name.removeprefix("外側の車線境"))
             if not 1 <= k < len(self.w_out):
@@ -886,7 +944,8 @@ class Side:
         return (self.sign * tx, self.sign * ty)
 
     def at(self, s, t) -> tuple[float, float]:
-        S, T = self.s_of(s), self.t_of(t) + self.offset
+        S = self.s_of(s)
+        T = self.t_of(t, S) + self.offset
         if self.road is not None:
             px, py = self.road.point(self.c_arc + self.sign * S, self.sign)
             ux, uy = self._u(S)
@@ -1227,6 +1286,10 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
             if v["road"] not in roads:
                 raise ValueError(f"交差点{k}の道路中心線「{v['road']}」が roads に無い")
             sides[k] = Side(k, center, ({"shift": shift} if shift is not None else {}) | v, roads[v["road"]])
+            el = v.get("edge_layers", site.get("edge_layers"))
+            if el:
+                # 車道端は固定幅でなく、方眼の縁の線（歩道の線・道路の端）まで
+                sides[k].set_edges([ln for nm in el for ln in layers.get(nm, [])], *site.get("edge_range", [0.8, 8.0]))
         else:
             sides[k] = Side(k, center, v)
     # 交差点をまたいでつながる線: 例えば北側の中央線は、右折レーンの分だけずれて南側の「右折と直進の境」へ
@@ -1307,6 +1370,8 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
         far = sd.stop + 15
         ss = [sd.stop] + ([sorted(sd.sign * (a - sd.c_arc) for a in sd.road.acc
                                   if sd.stop < sd.sign * (a - sd.c_arc) < far)] if sd.road else [[]])[0] + [far]
+        if sd.edges:
+            ss = sorted(set(ss) | {sd.stop + i for i in range(1, int(far - sd.stop))})   # 縁に沿わせる（1m 刻み）
         along = lambda t: [sd.at(S, t) for S in ss]   # 折れ点でも中心線に沿って折れる
         lines.append({"name": f"{k}_中央線", "pts": along(0)})
         lines.append({"name": f"{k}_車道端", "pts": along("車道端")})

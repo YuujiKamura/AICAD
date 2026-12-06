@@ -1062,3 +1062,33 @@ def test_手で与えたずれは方眼でそのまま動く(dx, dy, s):
         a = fr.w2m(*(M @ [px, py, 1])); b = fr.w2m(*(M2 @ [px, py, 1]))
         assert abs(b[0] - a[0] - dx) < 1e-9 and abs(b[1] - a[1] - dy) < 1e-9
     assert np.allclose(M2[:, :2], M[:, :2])          # 向きと大きさは変えない
+
+
+# ---- 車道端を縁の線まで取る（Side.set_edges / edge_d）
+# 軸: 流入側か流出側 × 縁までの距離 × 脇道の口（縁が切れる）の有無 × 道路の向き（始点へ / 終点へ）
+@pytest.mark.parametrize("side,w,gap,toward", list(itertools.product([1, -1], [2.5, 4.2], [False, True], ["終点", "始点"])))
+def test_車道端は縁の線までで脇道の口は前後でつなぐ(side, w, gap, toward):
+    road = K.Polyline([[0, -100], [0, 100]])
+    sd = K.Side("X", (0, 0), {"toward": toward, "stop": 2.0, "in": [1.0], "out": [1.0]}, road)
+    sgn = 1 if toward == "終点" else -1
+    # 流入側 n は外向き u の右手。u=(0,sgn) なら n=(sgn,0)
+    x = side * sgn * w
+    far = side * sgn * (w + 5.0)                     # 口の奥の線（駐車場の縁など）
+    if gap:
+        lines = [[(x, sgn * -5), (x, sgn * 10)], [(x, sgn * 20), (x, sgn * 120)], [(far, sgn * 10), (far, sgn * 20)]]
+    else:
+        lines = [[(x, -150), (x, 150)]]
+    sd.set_edges(lines)
+    for S in (3.0, 15.0, 40.0):
+        assert abs(sd.edge_d(S, side) - w) < 1e-6
+    name = "車道端" if side == 1 else "外側の車道端"
+    px, py = sd.at(15.0, name)
+    assert abs(px - x) < 1e-6
+
+
+def test_縁の線が無ければ固定幅():
+    road = K.Polyline([[0, -50], [0, 50]])
+    sd = K.Side("X", (0, 0), {"toward": "終点", "stop": 2.0, "in": [1.7], "out": [2.2]}, road)
+    sd.set_edges([])
+    assert sd.edge_d(5, 1) is None
+    assert abs(sd.at(5, "車道端")[0] - 1.7) < 1e-9 and abs(sd.at(5, "外側の車道端")[0] + 2.2) < 1e-9
