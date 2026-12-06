@@ -628,3 +628,85 @@ def test_切れた線をつないでからなぞる(flip, order):
 
 def test_重なった点は1つにする():
     assert K.drop_close([(0, 0), (0.1, 0), (5, 0), (5, 5), (0.05, 0.1)]) == [(0, 0), (5, 0), (5, 5)]
+
+
+SIGN_SET = ["停止位置", "御協力お願い", "徐行", "片側交互通行", "50m先工事中", "100m先工事中"]
+
+
+def _long_site():
+    s = _bent_site()
+    s["roads"] = {"南北": {"pts": [[0, -250], [0, 0], [0, 250]]}, "東西": {"pts": [[-250, 0], [250, 0]]}}
+    return s
+
+
+@pytest.mark.parametrize("side", ["北側", "南側", "東側", "西側"])
+@pytest.mark.parametrize("start", ["guard", ["停止線", 13]])
+@pytest.mark.parametrize("gap", [5.0, 8.0, 12.0])
+def test_看板は誘導員から外へ順に車道の外に並ぶ(side, start, gap):
+    site = _long_site()
+    st = {"side": side, "kinds": SIGN_SET, "gap": gap}
+    if start == "guard":
+        site["guards"] = [{"name": "G", "side": side, "s": ["停止線", 11], "t": "車線境1"}]
+        st["guard"] = "G"
+    else:
+        st["start"] = start
+    site["sign_sets"] = [st]
+    plan = K.site_plan(site)
+    sg = plan["signs"]
+    assert [x["kind"] for x in sg] == SIGN_SET
+    d = [x["from_guard"] for x in sg]
+    assert d[0] == 0 and all(b - a >= gap - 0.05 for a, b in zip(d, d[1:])), "外へ順に gap 以上離れる"
+    assert d[4] == pytest.approx(max(50, d[3] + gap), abs=0.05) and d[5] == pytest.approx(max(100, d[4] + gap), abs=0.05)
+    sd = K.Side(side, (0, 0), {"shift": 1.5} | site["sides"][side], K.Polyline(site["roads"][site["sides"][side]["road"]]["pts"]))
+    stop = sd.stop + 13 if start != "guard" else sd.stop + 11 + 2.0
+    for x in sg:
+        # 停止線より外（交差点から遠い側）で、流入側の車道端より 1m 外
+        along = x["x"] * sd.u[0] + x["y"] * sd.u[1]
+        assert along == pytest.approx(stop + x["from_guard"], abs=0.05)
+        kerb = sd.at(stop + x["from_guard"], "車道端")
+        assert math.dist((x["x"], x["y"]), kerb) == pytest.approx(1.0, abs=1e-6)
+        assert math.dist((x["x"], x["y"]), sd.at(stop + x["from_guard"], "中央線")) > math.dist(kerb, sd.at(stop + x["from_guard"], "中央線"))
+
+
+@pytest.mark.parametrize("bad,msg", [({"guard": "無い人"}, "無い人"), ({"start": ["停止線", 0], "kinds": ["存在しない看板"]}, "存在しない看板")])
+def test_看板の起点や種類が無いと断る(bad, msg):
+    site = _long_site()
+    site["sign_sets"] = [{"side": "北側", "kinds": ["停止位置"]} | bad]
+    with pytest.raises(ValueError, match=msg):
+        K.site_plan(site)
+
+
+def test_sheet_は島と誘導員と看板とトレイを1ページずつ描く(tmp_path):
+    from PIL import Image
+    from pptx import Presentation
+    g = tmp_path / "g"; g.mkdir()
+    Image.new("RGB", (2000, 2000), (128, 128, 128)).save(g / "background.png")
+    (g / "grid.json").write_text(json.dumps({"name": "t", "lat0": 33, "lon0": 130.7, "half_w": 200, "half_h": 200, "res": 0.2,
+                                             "background": "background.png", "sources": ["テスト"]}), encoding="utf-8")
+    parts = tmp_path / "parts"; parts.mkdir()
+    for f in set(K.SIGN_FILES.values()) | {f for f, _ in K.TRAY_SAFETY}:
+        Image.new("RGB", (40, 160), (255, 255, 255)).save(parts / f)
+    site = _long_site()
+    site["islands"] = [{"name": "島", "kind": "points", "pts": [{"side": "北側", "s": ["停止線", 0], "t": "車道端"},
+                       {"side": "北側", "s": ["停止線", 0], "t": "中央線"}, {"side": "北側", "s": ["停止線", 10], "t": "中央線"}]}]
+    site["guards"] = [{"name": "G", "side": "北側", "s": ["停止線", 5], "t": "車線境1"}]
+    site["sign_sets"] = [{"side": "北側", "guard": "G", "kinds": SIGN_SET}]
+    (tmp_path / "plan.json").write_text(json.dumps(K.site_plan(site), ensure_ascii=False), encoding="utf-8")
+    spec = {"out": "out.pptx", "parts": "parts", "tray": True,
+            "pages": [{"title": "広く", "grid": "g", "plan": "plan.json"},
+                      {"title": "拡大", "grid": "g", "plan": "plan.json", "window": [-20, -5, 20, 40]}]}
+    (tmp_path / "spec.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+    import types
+    K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json")))
+    prs = Presentation(tmp_path / "out.pptx")
+    assert len(prs.slides) == 2
+    W, H = prs.slide_width, prs.slide_height
+    for sl in prs.slides:
+        names = [s.name for s in sl.shapes]
+        assert "島_島" in names and "誘導員_G" in names and "枠_看板" in names and "枠_保安施設" in names
+        assert sum(n.startswith("看板_北側_") for n in names) == (6 if sl.shapes[0].text_frame.text == "広く" else
+                                                                 sum(1 for n in names if n.startswith("看板_北側_")))
+        for s in sl.shapes:
+            assert s.left >= 0 and s.top >= 0 and s.left + s.width <= W and s.top + s.height <= H, s.name
+    first = [s.name for s in prs.slides[0].shapes]
+    assert sum(n.startswith("看板_北側_") for n in first) == 6, "広い図には6枚とも載る"

@@ -465,82 +465,180 @@ def cmd_pull(a) -> None:
 
 
 # ---------------------------------------------------------------- pptx
-def cmd_pptx(a) -> None:
-    from pptx import Presentation
+# 看板の種類 → 部品の画像（規制位置図の看板トレイと同じ素材）
+SIGN_FILES = {"工事予告": "koujiyokoku.png", "法令掲示板": "houreikeijiban.png", "件名板": "kenmeiban.png",
+              "停止位置": "teishi.png", "御協力お願い": "御協力お願い致します.png", "徐行": "徐行して下さい.png",
+              "50m先工事中": "工事中 50m.png", "100m先工事中": "工事中 100m.png", "片側交互通行": "katakou.png",
+              "車線減少": "車線減少.png", "左折工事中": "左折工事中.png", "右折工事中": "右折工事中.png"}
+SIGN_SHORT = {"御協力お願い": "お願い", "片側交互通行": "片交", "50m先工事中": "50m先", "100m先工事中": "100m先"}
+TRAY_SAFETY = [("koneLED.png", "コーン\n(LED付)"), ("yajibanLeft.png", "LED\n矢印板"), ("バルーンライト.png", "バルーン\nライト"),
+               ("回転灯.png", "回転灯"), ("誘導員.png", "誘導員")]
+TRAY_SIGNS = [("工事予告", "工事予告"), ("法令掲示板", "法令\n掲示板"), ("件名板", "件名板"), ("停止位置", "停止位置"),
+              ("御協力お願い", "御協力\nお願い"), ("徐行", "徐行"), ("50m先工事中", "50m先\n工事中"),
+              ("100m先工事中", "100m先\n工事中"), ("片側交互通行", "片側\n交互通行"), ("左折工事中", "左折\n工事中"),
+              ("右折工事中", "右折\n工事中")]
+
+
+def _fit(path: Path, w_mm: float, h_mm: float):
+    """画像を w×h mm の枠に縦横比を保って収める大きさ（mm）"""
+    im = Image.open(path); r = im.width / im.height
+    return (w_mm, w_mm / r) if w_mm / r <= h_mm else (h_mm * r, h_mm)
+
+
+def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margin: float = 20,
+                 parts: Path | None = None, sign_mm: float = 14, guard_mm: float = 10,
+                 frame=(10.0, 14.0, 400.0, 205.0), tray: bool = False, sign_min: float = 0.0) -> dict:
+    """1ページ：背景の写真（方眼の m で切り出し）＋島・誘導員・看板。看板は足元（画像の下の真ん中）が点。"""
     from pptx.dml.color import RGBColor
+    from pptx.enum.text import PP_ALIGN
+    from pptx.oxml.ns import qn
     from pptx.util import Emu, Mm, Pt
-    d = Path(a.grid)
-    g, _ = load_grid(d)
-    plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+    g, _ = load_grid(grid_dir)
     res, hw, hh = g["res"], g["half_w"], g["half_h"]
-    # 切り出す範囲（m）。指定が無ければ島と誘導員の外接に余白をつける。
-    pts = [p for i in plan.get("islands", []) for p in i["pts"]] + [[gd["x"], gd["y"]] for gd in plan.get("guards", [])]
-    if a.window:
-        x0, y0, x1, y1 = a.window
+    pts = ([p for i in plan.get("islands", []) for p in i["pts"]] + [[gd["x"], gd["y"]] for gd in plan.get("guards", [])]
+           + [[sg["x"], sg["y"]] for sg in plan.get("signs", [])])
+    if window:
+        x0, y0, x1, y1 = window
     else:
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-        x0, x1, y0, y1 = min(xs) - a.margin, max(xs) + a.margin, min(ys) - a.margin, max(ys) + a.margin
-    # A3 横の地図枠（400×250mm）に縦横比をそろえる
-    fw, fh = 400.0, 250.0
+        x0, x1, y0, y1 = min(xs) - margin, max(xs) + margin, min(ys) - margin, max(ys) + margin
+    FL, FT, fw, fh = frame
     if (x1 - x0) / (y1 - y0) > fw / fh:
         c, hgt = (y0 + y1) / 2, (x1 - x0) * fh / fw; y0, y1 = c - hgt / 2, c + hgt / 2
     else:
         c, wid = (x0 + x1) / 2, (y1 - y0) * fw / fh; x0, x1 = c - wid / 2, c + wid / 2
     x0, x1 = max(x0, -hw), min(x1, hw); y0, y1 = max(y0, -hh), min(y1, hh)
-    bg = Image.open(d / g["background"])
+    bg = Image.open(grid_dir / g["background"])
     crop = bg.crop((int((x0 + hw) / res), int((hh - y1) / res), int((x1 + hw) / res), int((hh - y0) / res)))
-    cpath = d / f"_pptx_bg_{a.name}.png"; crop.save(cpath)
+    buf = io.BytesIO(); crop.convert("RGB").save(buf, "JPEG", quality=90); buf.seek(0)
     scale = min(fw / (x1 - x0), fh / (y1 - y0))           # mm / m
     mw, mh = (x1 - x0) * scale, (y1 - y0) * scale
-    L, T = 10.0 + (fw - mw) / 2, 30.0
+    L, T = FL + (fw - mw) / 2, FT
 
     def P(x, y):                                           # m → スライド上の EMU
         return Emu(int(Mm(L + (x - x0) * scale))), Emu(int(Mm(T + (y1 - y) * scale)))
 
-    prs = Presentation(); prs.slide_width, prs.slide_height = Mm(420), Mm(297)
-    sl = prs.slides.add_slide(prs.slide_layouts[6])
-    tb = sl.shapes.add_textbox(Mm(10), Mm(6), Mm(400), Mm(18))
-    tb.text_frame.text = a.title or f"{g['name']}　島と誘導員"
-    tb.text_frame.paragraphs[0].runs[0].font.size = Pt(28); tb.text_frame.word_wrap = False
-    pic = sl.shapes.add_picture(str(cpath), Mm(L), Mm(T), Mm(mw), Mm(mh)); pic.name = "背景_航空写真"
+    def text(x, y, w, h, t, pt, bold=False, color=None, align=None, name=None):
+        tb = sl.shapes.add_textbox(Mm(x), Mm(y), Mm(w), Mm(h)); tf = tb.text_frame; tf.word_wrap = False
+        for k, line in enumerate(t.split("\n")):
+            para = tf.paragraphs[0] if k == 0 else tf.add_paragraph()
+            r = para.add_run(); r.text = line; r.font.size = Pt(pt); r.font.bold = bold
+            if color: r.font.color.rgb = color
+            if align: para.alignment = align
+        if name: tb.name = name
+        return tb
 
-    for n, i in enumerate(plan.get("islands", [])):
-        q = [P(x, y) for x, y in i["pts"]]
+    sl = prs.slides.add_slide(prs.slide_layouts[6])
+    text(10, 0.5, 400, 13, title, 26, True, name="タイトル")
+    pic = sl.shapes.add_picture(buf, Mm(L), Mm(T), Mm(mw), Mm(mh)); pic.name = "背景_航空写真"
+    from shapely.geometry import Polygon, box as sbox
+    win = sbox(x0, y0, x1, y1)
+
+    def inside(cx, cy, w=0.0, h=0.0, foot=False):   # 地図の枠に収まるか（mm）。foot: 画像の下の真ん中が点
+        lx, ty = Emu(cx).mm - w / 2, Emu(cy).mm - (h if foot else h / 2)
+        return L <= lx and lx + w <= L + mw and T <= ty and ty + h <= T + mh
+
+    for i in plan.get("islands", []):
+        poly = Polygon(i["pts"]).buffer(0).intersection(win)    # 枠の外へ出る所は切る
+        if poly.is_empty or poly.geom_type != "Polygon":
+            continue
+        q = [P(x, y) for x, y in list(poly.exterior.coords)[:-1]]
         fb = sl.shapes.build_freeform(*q[0], scale=1.0)
         fb.add_line_segments(q[1:], close=True)
         shp = fb.convert_to_shape(); shp.name = f"島_{i['name']}"
         shp.fill.solid(); shp.fill.fore_color.rgb = RGBColor(0xFF, 0xC0, 0x00)
-        from pptx.oxml.ns import qn
-        sf = shp.fill._xPr.find(qn("a:solidFill"))
-        clr = sf[0]; alpha = clr.makeelement(qn("a:alpha"), {"val": "45000"}); clr.append(alpha)
+        clr = shp.fill._xPr.find(qn("a:solidFill"))[0]; clr.append(clr.makeelement(qn("a:alpha"), {"val": "45000"}))
         shp.line.color.rgb = RGBColor(0xE0, 0x00, 0x00); shp.line.width = Pt(2)
-
-    gimg = Path(a.guard_image) if a.guard_image else None
-    gsize = a.guard_mm
+    gimg = parts / "誘導員.png" if parts else None
     for gd in plan.get("guards", []):
         cx, cy = P(gd["x"], gd["y"])
+        if not inside(cx, cy, guard_mm, guard_mm):
+            continue
         if gimg and gimg.exists():
-            pg = sl.shapes.add_picture(str(gimg), cx - Mm(gsize / 2), cy - Mm(gsize), height=Mm(gsize))   # 足元 = 点
+            w, h = _fit(gimg, guard_mm, guard_mm)
+            pg = sl.shapes.add_picture(str(gimg), cx - Mm(w / 2), cy - Mm(h / 2), Mm(w), Mm(h))
         else:
-            pg = sl.shapes.add_shape(9, cx - Mm(gsize / 4), cy - Mm(gsize / 4), Mm(gsize / 2), Mm(gsize / 2))
+            pg = sl.shapes.add_shape(9, cx - Mm(guard_mm / 4), cy - Mm(guard_mm / 4), Mm(guard_mm / 2), Mm(guard_mm / 2))
         pg.name = f"誘導員_{gd['name']}"
-
-    # 縮尺（10m）と方位
+    for sg in plan.get("signs", []):
+        if sg.get("from_guard", 0) < sign_min:
+            continue                                       # 広い図には予告（誘導員から遠い看板）だけ
+        f = parts / SIGN_FILES[sg["kind"]] if parts else None
+        cx, cy = P(sg["x"], sg["y"])
+        w, h = _fit(f, sign_mm, sign_mm) if f and f.exists() else (3, 3)
+        if not inside(cx, cy, w, h, foot=True):
+            continue                                       # このページの地図の外
+        if f and f.exists():
+            ps = sl.shapes.add_picture(str(f), cx - Mm(w / 2), cy - Mm(h), Mm(w), Mm(h))   # 足元 = 点
+        else:
+            ps = sl.shapes.add_shape(1, cx - Mm(1.5), cy - Mm(3), Mm(3), Mm(3))
+        ps.name = f"看板_{sg['side']}_{sg['kind']}"
+        # 写真の上で白い看板は読めないので、短い名前を白地で横に添える（地図の枠に収まる側へ）
+        lb = SIGN_SHORT.get(sg["kind"], sg["kind"]); pt = max(7.0, sign_mm * 0.7)
+        lw, lh = len(lb) * pt * 0.36 + 1.5, pt * 0.42 + 1.2
+        fx, fy = Emu(cx).mm, Emu(cy).mm - h / 2 - lh / 2
+        lx = fx + w / 2 + 0.3 if fx + w / 2 + 0.3 + lw <= L + mw else fx - w / 2 - 0.3 - lw
+        if L <= lx and T <= fy and fy + lh <= T + mh:
+            t = text(lx, fy, lw, lh, lb, pt, True, name=f"看板名_{sg['side']}_{sg['kind']}")
+            t.fill.solid(); t.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
+            tf = t.text_frame; tf.margin_left = tf.margin_right = Mm(0.5); tf.margin_top = tf.margin_bottom = Mm(0.2)
+    # 縮尺と方位
     bar = 10 if (x1 - x0) < 150 else 50
     bx, by = L + mw - bar * scale - 8, T + mh - 8
     ln = sl.shapes.add_connector(1, Mm(bx), Mm(by), Mm(bx + bar * scale), Mm(by)); ln.line.width = Pt(4)
     ln.line.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); ln.name = "縮尺_線"
-    t2 = sl.shapes.add_textbox(Mm(bx), Mm(by - 10), Mm(bar * scale), Mm(9)); t2.name = "縮尺_文字"
-    t2.text_frame.text = f"{bar}m"; r = t2.text_frame.paragraphs[0].runs[0]; r.font.size = Pt(16); r.font.bold = True
-    r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
-    t3 = sl.shapes.add_textbox(Mm(L + mw - 14), Mm(T + 2), Mm(12), Mm(10)); t3.name = "方位_N"
-    t3.text_frame.text = "N↑"; r = t3.text_frame.paragraphs[0].runs[0]; r.font.size = Pt(24); r.font.bold = True
-    r.font.color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
-    t4 = sl.shapes.add_textbox(Mm(L), Mm(T + mh + 1), Mm(mw), Mm(6)); t4.name = "出典"
-    t4.text_frame.text = "背景：" + "、".join(g["sources"]) + f"　方眼の原点 {g['lat0']},{g['lon0']}"
-    t4.text_frame.paragraphs[0].runs[0].font.size = Pt(9)
+    text(bx, by - 10, bar * scale, 9, f"{bar}m", 16, True, RGBColor(0xFF, 0xFF, 0xFF), name="縮尺_文字")
+    text(L + mw - 14, T + 2, 12, 10, "N↑", 24, True, RGBColor(0xFF, 0xFF, 0xFF), name="方位_N")
+    text(L + 1, T + mh - 6, mw - 2, 5, "背景：" + "、".join(g["sources"]), 9, color=RGBColor(0xFF, 0xFF, 0xFF), name="背景_出典")
+    if tray and parts:
+        from pptx.enum.shapes import MSO_SHAPE
+        def box(x, y, w, h, name):
+            b = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Mm(x), Mm(y), Mm(w), Mm(h)); b.name = name
+            b.fill.solid(); b.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF); b.line.color.rgb = RGBColor(0x33, 0x33, 0x33)
+        box(10, 228, 116, 62, "枠_保安施設"); text(12, 228, 110, 9, "保安施設・誘導員", 18, True)
+        for k, (f, lb) in enumerate(TRAY_SAFETY):
+            cx = 21 + k * 22
+            if (parts / f).exists():
+                w, h = _fit(parts / f, 16, 22); sl.shapes.add_picture(str(parts / f), Mm(cx - w / 2), Mm(250 - h / 2), Mm(w), Mm(h)).name = f"部品_{lb.replace(chr(10), '')}"
+            text(cx - 11, 263, 22, 24, lb, 13, align=PP_ALIGN.CENTER)
+        box(128, 228, 284, 62, "枠_看板"); text(130, 228, 200, 9, "看板", 18, True)
+        for k, (kind, lb) in enumerate(TRAY_SIGNS):
+            cx = 141 + k * 25.4
+            f = parts / SIGN_FILES[kind]
+            if f.exists():
+                w, h = _fit(f, 18, 24); sl.shapes.add_picture(str(f), Mm(cx - w / 2), Mm(250 - h / 2), Mm(w), Mm(h)).name = f"看板_{kind}"
+            text(cx - 12.7, 263, 25.4, 24, lb, 13, align=PP_ALIGN.CENTER)
+    return {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "scale": scale}
+
+
+def cmd_sheet(a) -> None:
+    """ページの並びを書いた JSON（正本）から、規制図の pptx を作る。パスは JSON のある場所から見た相対"""
+    from pptx import Presentation
+    from pptx.util import Mm
+    spec_path = Path(a.spec); base = spec_path.parent
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    prs = Presentation(); prs.slide_width, prs.slide_height = Mm(420), Mm(297)
+    parts = base / spec["parts"] if spec.get("parts") else None
+    for pg in spec["pages"]:
+        plan = json.loads((base / pg["plan"]).read_text(encoding="utf-8"))
+        r = add_map_page(prs, base / pg["grid"], plan, pg["title"], pg.get("window"), pg.get("margin", 20), parts,
+                         pg.get("sign_mm", 14), pg.get("guard_mm", 10), tray=spec.get("tray", True),
+                         sign_min=pg.get("sign_min", 0.0))
+        print(f"  {pg['title']}: x {r['x0']:.0f}〜{r['x1']:.0f}m・y {r['y0']:.0f}〜{r['y1']:.0f}m、1m = {r['scale']:.2f}mm")
+    out = base / spec["out"]
+    prs.save(out); print(f"→ {out}")
+
+
+def cmd_pptx(a) -> None:
+    from pptx import Presentation
+    from pptx.util import Mm
+    prs = Presentation(); prs.slide_width, prs.slide_height = Mm(420), Mm(297)
+    plan = json.loads(Path(a.plan).read_text(encoding="utf-8"))
+    g, _ = load_grid(Path(a.grid))
+    r = add_map_page(prs, Path(a.grid), plan, a.title or f"{g['name']}　島と誘導員", a.window, a.margin,
+                     Path(a.parts) if a.parts else None, guard_mm=a.guard_mm, frame=(10.0, 30.0, 400.0, 250.0))
     prs.save(a.out)
-    print(f"→ {a.out}（範囲 x {x0:.0f}〜{x1:.0f}m・y {y0:.0f}〜{y1:.0f}m、1m = {scale:.2f}mm）")
+    print(f"→ {a.out}（範囲 x {r['x0']:.0f}〜{r['x1']:.0f}m・y {r['y0']:.0f}〜{r['y1']:.0f}m、1m = {r['scale']:.2f}mm）")
 
 
 # ---------------------------------------------------------------- 寸法で決める島
@@ -967,7 +1065,31 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
     for k, sd in sides.items():   # 停止位置（中心線の上）から区分線と停止線の交点へずらす線
         lines.append({"name": f"{k}_停止位置のずらし", "pts": [[round(v, 3) for v in sd.at("停止線", "道路中心線")],
                                                               [round(v, 3) for v in sd.at("停止線", "中央線")]]})
-    return {"islands": islands, "guards": guards, "lines": lines,
+    # 看板: 流入する車の左の路肩（車道端の外）に、誘導員（停止位置）から外へ順に並べる。
+    #   sign_sets: [{"side", "guard": 誘導員の名前 | "start": s, "kinds": [近い順], "gap": m, "t": t, "at": {種類: 誘導員からの m}}]
+    #   at に書いた種類は「誘導員から何 m」（50m先・100m先）。前の看板から gap m より近ければ gap だけ離す
+    signs = []
+    gpos = {gd["name"]: (gd["x"], gd["y"]) for gd in guards}
+    for st in site.get("sign_sets", []):
+        sd = sides[st["side"]]
+        if "guard" in st:
+            if st["guard"] not in gpos:
+                raise ValueError(f"看板の起点の誘導員「{st['guard']}」が無い")
+            if sd.road is None:
+                raise ValueError("誘導員を起点にする看板は、道路中心線が折れ線の時だけ")
+            S0 = sd.sign * (sd.road.project(gpos[st["guard"]]) - sd.c_arc) + st.get("after", 2.0)
+        else:
+            S0 = sd.s_of(st["start"])
+        gap, at, t = st.get("gap", 8.0), st.get("at", {"50m先工事中": 50, "100m先工事中": 100}), st.get("t", ["車道端", 1.0])
+        S = None
+        for kind in st["kinds"]:
+            if kind not in SIGN_FILES:
+                raise ValueError(f"看板の種類「{kind}」は無い（{'・'.join(SIGN_FILES)}）")
+            want = S0 + at[kind] if kind in at else (S0 if S is None else S + gap)
+            S = want if S is None else max(want, S + gap)
+            x, y = sd.at(S, t)
+            signs.append({"kind": kind, "side": st["side"], "x": round(x, 3), "y": round(y, 3), "from_guard": round(S - S0, 1)})
+    return {"islands": islands, "guards": guards, "lines": lines, "signs": signs,
             "points": [{"name": q["name"], "pt": [round(q["pt"][0], 3), round(q["pt"][1], 3)]} for q in points],
             "center": [round(center[0], 3), round(center[1], 3)]}
 
@@ -1120,7 +1242,8 @@ def main() -> None:
     x = sp.add_parser("pptx"); x.add_argument("grid"); x.add_argument("plan"); x.add_argument("out")
     x.add_argument("--name", default="plan"); x.add_argument("--title")
     x.add_argument("--window", type=float, nargs=4, help="x0 y0 x1 y1（m）"); x.add_argument("--margin", type=float, default=20)
-    x.add_argument("--guard-image"); x.add_argument("--guard-mm", type=float, default=14)
+    x.add_argument("--parts", help="部品の画像のフォルダ（誘導員.png・看板）"); x.add_argument("--guard-mm", type=float, default=10)
+    sh = sp.add_parser("sheet", help="ページの並びを書いた JSON から規制図の pptx を作る"); sh.add_argument("spec")
     s = sp.add_parser("islands", help="現場の基準（site.json）から島・誘導員・基準線の配置表を作る")
     s.add_argument("site"); s.add_argument("out")
     v = sp.add_parser("preview"); v.add_argument("grid"); v.add_argument("out"); v.add_argument("--plan")
@@ -1131,7 +1254,7 @@ def main() -> None:
     v.add_argument("--no-islands", action="store_true", help="島と誘導員を描かない（基準線だけ確かめる）")
     a = ap.parse_args()
     {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
-     "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "preview": cmd_preview}[a.cmd](a)
+     "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "preview": cmd_preview}[a.cmd](a)
 
 
 if __name__ == "__main__":
