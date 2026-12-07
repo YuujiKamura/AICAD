@@ -1917,18 +1917,11 @@ def opposite_site(site: dict) -> dict:
         if corner and road_g:
             swap(corner[0], road_g[0])
             cross_names = {corner[0]["name"]: road_g[0]["name"], road_g[0]["name"]: corner[0]["name"]}
-        elif len(road_g) == 2 and road_g[0]["side"] != road_g[1]["side"] and len(cross) == 2:
-            # 横の道の両方とも道の脇に立つ時（工事の島の中に立たせない。2026-12-07 ユーザー「作業の邪魔になる。
-            # もっと脇に立たせろ」）: 立つ所を入れ替え、左右に反転（車道端 ⇔ 外側の車道端）
-            swap(road_g[0], road_g[1])
-            cross_names = {road_g[0]["name"]: road_g[1]["name"], road_g[1]["name"]: road_g[0]["name"]}
-            flip_t = {"車道端": "外側の車道端", "外側の車道端": "車道端"}
-            for g in road_g:
-                t_ = g.get("t")
-                if isinstance(t_, list) and t_[0] in flip_t:
-                    g["t"] = [flip_t[t_[0]], -t_[1]]
-                elif isinstance(t_, str) and t_ in flip_t:
-                    g["t"] = flip_t[t_]
+        else:
+            # 横の道の誘導員が全員その道の口の脇に立つ時（入ってくる車を観る人。規制内に立たない。2026-12-07
+            # ユーザー「誘導員も入ってくる車を観るために立たせる。だから規制内に立つわけではない」）:
+            # 立つ所は閉じる車線に関係ないので、誘導員も横の道の看板もそのまま
+            continue
         for g in gs:
             if g.get("side") in cross and "island" not in g and len(cross) == 2:
                 g["side"] = cross[1] if g["side"] == cross[0] else cross[0]
