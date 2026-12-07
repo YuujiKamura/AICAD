@@ -557,6 +557,9 @@ def cp(cmd: str, port: int = 9876, timeout: float = 30) -> str:
 ISLAND_LAYER, GUARD_LAYER, LINE_LAYER, AGENT = "島", "誘導員", "基準線", "kiseizu-grid"
 
 
+SIGN_LAYER = "看板"
+
+
 def cmd_push(a) -> None:
     d = Path(a.grid).resolve()
     g, _ = load_grid(d)
@@ -583,6 +586,12 @@ def cmd_push(a) -> None:
         cx, cy = plan["center"]
         for dx, dy in ((1, 0), (0, 1)):
             cmds.append(f"part {LINE_LAYER} line agent={AGENT} color=7 w=6 x1={cx - dx:.3f} y1={cy - dy:.3f} x2={cx + dx:.3f} y2={cy + dy:.3f}")
+    # 看板も送る（2026-12-07 大六橋の Codex 記録「push が看板を送らない」）。丸と番号
+    nums = sign_numbers(plan.get("signs", []))
+    cmds.append(f"clear {SIGN_LAYER}")
+    for sg in plan.get("signs", []):
+        cmds.append(f"part {SIGN_LAYER} circle agent={AGENT} color=7 w=6 r=1.2 x={sg['x']:.3f} y={sg['y']:.3f}")
+        cmds.append(f"part {SIGN_LAYER} text agent={AGENT} color=7 h=1.6 x={sg['x'] - 0.6:.3f} y={sg['y'] - 0.8:.3f} t={nums[sg['kind']][1]}")
     cmds.append("fit")
     if a.view:
         cmds.append("view " + a.view)
@@ -651,11 +660,20 @@ CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 def sign_numbers(signs: list) -> dict:
     """看板の種類 → (凡例の記号, 円の中の字)。Y・H・K は英字のまま。番号の看板は図に置いた順（誘導員から外へ）に ①② と振り直す。
     一枚も無ければ規制図DBの番号（SIGN_NO）"""
-    order = []
-    for sg in signs:
+    # 誘導員から近い順（その種類の from_guard の一番大きい所で比べる。横の道の片側交互通行は誘導員のすぐ脇に
+    # 1枚だけ置くので、一番小さい所で比べると本線の並び（①停止位置②御協力③片側④50m先）が崩れる）。from_guard が無ければ置いた順。停止位置を外した側の
+    # セットが先に並んでも、停止位置は①になる（2026-12-07 大六橋の Codex 記録「停止位置が④になった」）
+    order, near = [], {}
+    for i, sg in enumerate(signs):
         k = sg["kind"]
-        if k not in order and not SIGN_NO[k][1].isalpha():
+        if SIGN_NO[k][1].isalpha():
+            continue
+        if k not in order:
             order.append(k)
+        if "from_guard" in sg:
+            near[k] = max(near.get(k, -math.inf), sg["from_guard"])
+    first = {k: i for i, k in enumerate(order)}
+    order.sort(key=lambda k: (near.get(k, math.inf), first[k]))
     if not order:
         return dict(SIGN_NO)
     out = {k: v for k, v in SIGN_NO.items() if v[1].isalpha()}
@@ -1968,12 +1986,15 @@ def share_signs(plans: list[dict]) -> None:
     停止位置以外は規制替え後を考慮して最初から遠い位置に置いたりする」）"""
     far = {}
     for p in plans:
+        cx, cy = p.get("center", [0.0, 0.0])          # 原点ではなく交差点の中心から測る（原点が橋の側にずれていると逆転する）
         for sg in p["signs"]:
             if sg["kind"] == "停止位置":
                 continue
             k = (sg["side"], sg["kind"])
-            if k not in far or math.hypot(sg["x"], sg["y"]) > math.hypot(far[k]["x"], far[k]["y"]):
-                far[k] = sg
+            dist = math.hypot(sg["x"] - cx, sg["y"] - cy)
+            if k not in far or dist > far[k][0]:
+                far[k] = (dist, sg)
+    far = {k: v[1] for k, v in far.items()}
     for p in plans:
         p["signs"] = [dict(far[(sg["side"], sg["kind"])]) if (sg["side"], sg["kind"]) in far else sg for sg in p["signs"]]
 

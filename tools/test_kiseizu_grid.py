@@ -1413,3 +1413,30 @@ def test_closure_は端の名前が無いとエラー():
 def test_点を方眼の座標でじかに書ける(xy):
     # 予告看板は縛れる電柱・支柱の所に置く。その位置は航空写真・ストリートビューで読んだ座標で書く（2026-12-07）
     assert K.site_point({}, {}, {"xy": xy, "what": "電柱"}) == (float(xy[0]), float(xy[1]))
+
+
+@pytest.mark.parametrize("order", list(__import__("itertools").permutations(_FOUR)), ids="・".join)
+def test_番号は誘導員から近い順で停止位置が1(order):
+    # 停止位置の無い側のセットが先に並んでも、停止位置が①、あとは誘導員から近い順
+    dist = {"停止位置": 0.0, "御協力お願い": 8.0, "片側交互通行": 16.0, "50m先工事中": 50.0}
+    side_a = [{"kind": k, "from_guard": dist[k] + 2} for k in order if k != "停止位置"]
+    side_b = [{"kind": k, "from_guard": dist[k]} for k in order]
+    nums = K.sign_numbers(side_a + side_b)
+    assert [nums[k][1] for k in sorted(dist, key=dist.get)] == ["1", "2", "3", "4"]
+
+
+@pytest.mark.parametrize("cx", [-40.0, 0.0, 40.0])
+def test_看板そろえは交差点の中心から遠い方(cx):
+    near = {"side": "南側", "kind": "片側交互通行", "x": cx, "y": -20.0}
+    farr = {"side": "南側", "kind": "片側交互通行", "x": cx, "y": -35.0}
+    p1 = {"center": [cx, 0.0], "signs": [dict(near)]}
+    p2 = {"center": [cx, 0.0], "signs": [dict(farr)]}
+    K.share_signs([p1, p2])
+    assert p1["signs"][0]["y"] == p2["signs"][0]["y"] == -35.0
+
+
+def test_番号は横の道の片側交互通行が近くても本線の並び():
+    main = [{"kind": k, "from_guard": d} for k, d in (("停止位置", 0), ("御協力お願い", 8), ("片側交互通行", 16), ("50m先工事中", 50))]
+    levee = [{"kind": "片側交互通行", "from_guard": 0.0}]
+    nums = K.sign_numbers(levee + main)
+    assert [nums[k][1] for k in ("停止位置", "御協力お願い", "片側交互通行", "50m先工事中")] == ["1", "2", "3", "4"]
