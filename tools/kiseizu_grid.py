@@ -1917,6 +1917,18 @@ def opposite_site(site: dict) -> dict:
         if corner and road_g:
             swap(corner[0], road_g[0])
             cross_names = {corner[0]["name"]: road_g[0]["name"], road_g[0]["name"]: corner[0]["name"]}
+        elif len(road_g) == 2 and road_g[0]["side"] != road_g[1]["side"] and len(cross) == 2:
+            # 横の道の両方とも道の脇に立つ時（工事の島の中に立たせない。2026-12-07 ユーザー「作業の邪魔になる。
+            # もっと脇に立たせろ」）: 立つ所を入れ替え、左右に反転（車道端 ⇔ 外側の車道端）
+            swap(road_g[0], road_g[1])
+            cross_names = {road_g[0]["name"]: road_g[1]["name"], road_g[1]["name"]: road_g[0]["name"]}
+            flip_t = {"車道端": "外側の車道端", "外側の車道端": "車道端"}
+            for g in road_g:
+                t_ = g.get("t")
+                if isinstance(t_, list) and t_[0] in flip_t:
+                    g["t"] = [flip_t[t_[0]], -t_[1]]
+                elif isinstance(t_, str) and t_ in flip_t:
+                    g["t"] = flip_t[t_]
         for g in gs:
             if g.get("side") in cross and "island" not in g and len(cross) == 2:
                 g["side"] = cross[1] if g["side"] == cross[0] else cross[0]
@@ -1927,6 +1939,16 @@ def opposite_site(site: dict) -> dict:
                 sd = x["side"]; x.clear(); x.update({"side": sd} | body)
                 if x.get("guard") in cross_names:            # 立つ所を入れ替えた誘導員の名前へ付け替える
                     x["guard"] = cross_names[x["guard"]]
+    # 反対車線の回だけ立つ所を変える誘導員: 1回目の site の guards に "opposite_at": {立つ所} を書く
+    # （2026-12-07 間島橋：2回目の東の堤防の人は、角（工事の島の中）だと作業の邪魔なので脇に）
+    orig = {g["name"]: g for g in site.get("guards", [])}
+    for g in t.get("guards", []):
+        o = orig.get(g["name"], {})
+        if "opposite_at" in o:
+            back = {k: v for k, v in o.items() if k not in ("name", "note", "opposite_at")}
+            g.clear(); g.update({"name": o["name"]} | o["opposite_at"] | {"opposite_at": back})
+        else:
+            g.pop("opposite_at", None)
     t["name"] = t.get("name", "") + "（反対車線）"
     t["opposite_note"] = "kiseizu_grid.py opposite で1回目から作った。工事の島の向きを逆にし、誘導員・停止の島・横の道の看板を入れ替えた"
     return t
