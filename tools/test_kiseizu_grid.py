@@ -748,7 +748,17 @@ def test_看板の番号の円は路線に重ならない(tmp_path, side, anchor
         if anchor == "外":
             assert off - rad >= kerb - 1e-3, "円の内側の縁が車道端より外"
         else:
-            assert math.dist((X, Y), (sg["x"], sg["y"])) < 0.05
+            # 中心は看板の点。ほかの丸と重なる時だけ、路線から離れる向きへずらす（2026-12-07 free_spot）
+            moved = math.dist((X, Y), (sg["x"], sg["y"]))
+            if moved >= 0.05:
+                pt_off = ((sg["x"] - sd.at(S, "中央線")[0]) * sg["out"][0] + (sg["y"] - sd.at(S, "中央線")[1]) * sg["out"][1])
+                assert off >= pt_off - 1e-3, "路線の側へ寄せていない"
+    circles = [o for n, o in shapes.items() if n.startswith("看板番号_")]
+    for i, a in enumerate(circles):                     # 丸どうしは重ならない
+        for b in circles[i + 1:]:
+            ca = ((a.left + a.width / 2) / Mm(1), (a.top + a.height / 2) / Mm(1))
+            cb = ((b.left + b.width / 2) / Mm(1), (b.top + b.height / 2) / Mm(1))
+            assert math.dist(ca, cb) >= marker_mm - 1e-3
 
 
 _LEGEND_CASES = ([[]] + [[k] for k, _ in K.TRAY_SIGNS] + [[k for k, _ in K.TRAY_SIGNS]]
@@ -1240,3 +1250,136 @@ def test_二枚のずれを測る(tmp_path, dx, dy):
     assert ex == pytest.approx(dx, abs=0.15) and ny == pytest.approx(dy, abs=0.15)
     ex, ny, _ = K.layer_offset_m(g, tmp_path, 0, 1, (dx, dy))   # ずらして測り直すと 0
     assert abs(ex) < 0.15 and abs(ny) < 0.15
+
+
+# ---------------------------------------------------------------- 丸番号を誘導員に重ねない（2026-12-07 間島橋：東の誘導員が Y の下に）
+def _overlaps(x, y, d, boxes):
+    r = d / 2
+    return any(x + r > a and x - r < c and y + r > b and y - r < e for a, b, c, e in boxes)
+
+
+@pytest.mark.parametrize("prefer,box,d", list(itertools.product(
+    [(1, 0), (0, -1), (-1, 1), (0, 0)],                         # 外へ逃がす向き（0 = 向きなし）
+    [(-2, -2, 2, 2), (-1, -8, 1, 0), (0, -3, 6, 3), (-5, -1, 5, 1)],  # 誘導員の絵の箱
+    [4.5, 7.0])))
+def test_丸は誘導員の箱から逃げる(prefer, box, d):
+    x, y = K.free_spot(0.0, 0.0, d, prefer, [box])
+    assert not _overlaps(x, y, d, [box])
+    assert math.hypot(x, y) <= 15.0
+
+
+def test_重ならなければ動かさない():
+    assert K.free_spot(10.0, 10.0, 5.0, (1, 0), [(-2, -2, 2, 2)]) == (10.0, 10.0)
+
+
+def test_向きがあればまずその向きへ逃がす():
+    x, y = K.free_spot(0.0, 0.0, 4.0, (1, 0), [(-2, -2, 2, 2)])
+    assert y == 0.0 and x > 0
+
+
+# ---------------------------------------------------------------- 寸法で書く工事の島・停止の島と、反対車線（opposite）
+def _cross_site(joint_y: float, dir_: str, head: float = 25.0, stop_n: float = 6.0, stop_s: float = 3.0,
+                corner_guard: bool = False):
+    """南北・東西のまっすぐな十字路。南北の道の上 y=joint_y にジョイント（西の車線から東の車線まで）"""
+    return {
+        "roads": {"南北": {"pts": [[0, -150], [0, 150]]}, "東西": {"pts": [[-150, 0], [150, 0]]}},
+        "sides": {"南側": {"road": "南北", "toward": "始点", "stop": stop_s, "in": [3.0], "out": [3.0]},
+                  "北側": {"road": "南北", "toward": "終点", "stop": stop_n, "in": [3.0], "out": [3.0]},
+                  "西側": {"road": "東西", "toward": "始点", "stop": 4.0, "in": [3.0], "out": [3.0]},
+                  "東側": {"road": "東西", "toward": "終点", "stop": 4.0, "in": [3.0], "out": [3.0]}},
+        "lines": {"ジョイント": [[-3.0, joint_y], [3.0, joint_y]]},
+        "islands": [{"name": "工事の島", "kind": "closure", "road": "南北", "dir": dir_, "work": "ジョイント",
+                     "head": head, "tail": 2.0, "taper": 5.0, "margin": 0.3},
+                    {"name": "小さい島_北" if dir_ == "始点→終点" else "小さい島_南", "kind": "stop", "for": "工事の島",
+                     "gap": 25.0}],
+        "guards": [{"name": "南側", "island": "工事の島" if dir_ == "始点→終点" else "小さい島_南", "end": "頭", "r": 0.5},
+                   {"name": "北側", "island": "小さい島_北" if dir_ == "始点→終点" else "工事の島", "end": "頭", "r": 0.5},
+                   {"name": "東の堤防", "side": "東側", "s": ["停止線", 2], "t": ["車道端", -1.0]}]
+                  + ([{"name": "西の堤防", "island": "工事の島", "end": "上流の角", "r": 0.5}] if corner_guard else []),
+        "sign_sets": [{"side": "東側", "guard": "東の堤防", "kinds": ["停止位置"], "gap": 15},
+                      {"side": "西側", "start": ["停止線", 6], "kinds": ["停止位置"], "gap": 15}],
+    }
+
+
+JOINTS = [-1.0, -10.0, -30.0, 2.0, 12.0]        # 交差点の中・南の橋の上（近い・遠い）・北
+CROSS_JOINTS = [-1.0, 2.0]                       # 1回目も2回目も工事の島が交差点をまたぐ（角に誘導員が立てる）
+DIRS = ["始点→終点", "終点→始点"]
+HEADS = [15.0, 25.0]
+
+
+@pytest.mark.parametrize("joint,dir_,head", list(itertools.product(JOINTS, DIRS, HEADS)))
+def test_工事の島は閉じる車線の側にあり施工箇所を覆う(joint, dir_, head):
+    from shapely.geometry import Point, Polygon
+    plan = K.site_plan(_cross_site(joint, dir_, head))
+    isl = next(i for i in plan["islands"] if i["name"] == "工事の島")
+    xs = [p[0] for p in isl["pts"]]
+    if dir_ == "始点→終点":                    # 北行き＝左側通行で西の車線
+        assert max(xs) <= 0.31 and min(xs) < -2
+    else:
+        assert min(xs) >= -0.31 and max(xs) > 2
+    lane_x = -1.5 if dir_ == "始点→終点" else 1.5
+    assert Polygon(isl["pts"]).buffer(0.01).contains(Point(lane_x, joint))      # 施工箇所を覆う
+    ys = [p[1] for p in isl["pts"]]
+    tip = ys[0]
+    info = plan["island_info"]["工事の島"]
+    if not info["頭を停止線の外まで延ばした"]:
+        assert tip == pytest.approx(joint - head if dir_ == "始点→終点" else joint + head, abs=0.05)
+    else:                                       # 頭が交差点の中に掛かる時は停止線の外から絞る
+        assert (tip <= -3.0 - 5.0 + 0.05) if dir_ == "始点→終点" else (tip >= 6.0 + 5.0 - 0.05)
+    info = plan["island_info"]["工事の島"]
+    tail = info["尻"]
+    assert not (-3.0 < tail - (5.0 if dir_ == "始点→終点" else -5.0) < 6.0)    # 尻の起点は交差点の中に無い
+
+
+@pytest.mark.parametrize("joint,dir_", list(itertools.product(JOINTS, DIRS)))
+def test_停止の島は反対の車線で工事の島から決めた間をあける(joint, dir_):
+    plan = K.site_plan(_cross_site(joint, dir_))
+    stop = next(i for i in plan["islands"] if i["name"].startswith("小さい島"))
+    xs = [p[0] for p in stop["pts"]]
+    if dir_ == "始点→終点":                    # 南行きの車を止める＝東の車線
+        assert min(xs) >= -0.01
+    else:
+        assert max(xs) <= 0.01
+    gaps = dict(((a, b), d) for a, b, d in K.island_gaps(plan["islands"]))
+    d = next(v for k, v in gaps.items() if "工事の島" in k)
+    assert 22.0 <= d <= 27.0
+
+
+@pytest.mark.parametrize("joint,dir_", list(itertools.product(CROSS_JOINTS, DIRS)))
+def test_反対車線を2回作ると元に戻る(joint, dir_):
+    s = _cross_site(joint, dir_, corner_guard=True)
+    back = K.opposite_site(K.opposite_site(s))
+    a, b = K.site_plan(s), K.site_plan(back)
+    assert a["islands"] == b["islands"]
+    assert [(g["name"], g["x"], g["y"]) for g in a["guards"]] == [(g["name"], g["x"], g["y"]) for g in b["guards"]]
+
+
+@pytest.mark.parametrize("joint", CROSS_JOINTS)
+def test_反対車線は誘導員と横の道の看板を入れ替える(joint):
+    s = _cross_site(joint, "始点→終点", corner_guard=True)
+    t = K.opposite_site(s)
+    p1, p2 = K.site_plan(s), K.site_plan(t)
+    w1 = next(i for i in p1["islands"] if i["name"] == "工事の島")
+    w2 = next(i for i in p2["islands"] if i["name"] == "工事の島")
+    assert max(p[0] for p in w1["pts"]) <= 0.31 and min(p[0] for p in w2["pts"]) >= -0.31   # 西 → 東
+    assert any(i["name"] == "小さい島_南" for i in p2["islands"])
+    g1 = {g["name"]: (g["x"], g["y"]) for g in p1["guards"]}
+    g2 = {g["name"]: (g["x"], g["y"]) for g in p2["guards"]}
+    assert g1["南側"][1] < 0 and g2["南側"][1] < 0 and g1["北側"][1] > 0 and g2["北側"][1] > 0   # 名前の側に立つ
+    assert g1["東の堤防"][0] > 0 and g2["西の堤防"][0] < 0       # 横の道の上に立つ人は反対の道へ
+    assert g2["東の堤防"][0] > -0.01                              # 角の人は東の車線（工事の島の中）
+    sets = {st["side"]: st for st in t["sign_sets"]}
+    assert sets["西側"].get("guard") == "西の堤防" and "start" in sets["東側"]
+
+
+def test_交差点をまたがない工事の島には角が無い():
+    s = _cross_site(-30.0, "始点→終点", corner_guard=True)
+    with pytest.raises(ValueError, match="上流の角"):
+        K.site_plan(s)
+
+
+def test_closure_は端の名前が無いとエラー():
+    s = _cross_site(-10.0, "始点→終点")
+    s["guards"][0]["end"] = "まんなか"
+    with pytest.raises(ValueError):
+        K.site_plan(s)

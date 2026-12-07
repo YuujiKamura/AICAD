@@ -664,6 +664,36 @@ def sign_numbers(signs: list) -> dict:
     return out
 
 
+def free_spot(x: float, y: float, d: float, prefer, occupied: list, step: float = 0.5,
+              max_shift: float = 15.0) -> tuple[float, float]:
+    """丸（直径 d mm、中心 x, y）を、occupied の箱（x0, y0, x1, y1 mm）に重ならない一番近い所へ。
+    prefer（向き）があればまずその向きへ、だめなら周り 16 方向を近い順に。どこも空かなければ元の所。
+    2026-12-07 間島橋：東の誘導員が Y の丸の下に隠れた。"""
+    r = d / 2 + 0.3
+
+    def hits(cx, cy):
+        return any(cx + r > a and cx - r < c and cy + r > b and cy - r < e for a, b, c, e in occupied)
+    if not hits(x, y):
+        return x, y
+    dirs = []
+    L = math.hypot(*prefer) if prefer else 0.0
+    ring = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in range(0, 360, 22)]
+    if L > 1e-9:
+        u = (prefer[0] / L, prefer[1] / L)
+        # 向きがある時は路線から離れる側（半分の向き）だけ。路線の上へは寄せない
+        dirs = [u] + sorted((v for v in ring if v[0] * u[0] + v[1] * u[1] >= -1e-9),
+                            key=lambda v: -(v[0] * u[0] + v[1] * u[1]))
+    else:
+        dirs = ring
+    k = step
+    while k <= max_shift:
+        for ux, uy in dirs:
+            if not hits(x + ux * k, y + uy * k):
+                return x + ux * k, y + uy * k
+        k += step
+    return x, y
+
+
 def _fit(path: Path, w_mm: float, h_mm: float):
     """画像を w×h mm の枠に縦横比を保って収める大きさ（mm）"""
     im = Image.open(path); r = im.width / im.height
@@ -744,6 +774,7 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
         clr = shp.fill._xPr.find(qn("a:solidFill"))[0]; clr.append(clr.makeelement(qn("a:alpha"), {"val": "45000"}))
         shp.line.color.rgb = RGBColor(0xE0, 0x00, 0x00); shp.line.width = Pt(2)
     gimg = parts / "誘導員.png" if parts else None
+    occupied = []                                          # 丸番号を重ねない箱（mm）：誘導員の絵・置いた丸
     for gd in plan.get("guards", []):
         cx, cy = P(gd["x"], gd["y"])
         # 足元（画像の下の真ん中）を誘導員の点に置く。点は島の中なので、立っている所が規制の中に入る
@@ -752,6 +783,7 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
             if not inside(cx, cy, w, h, foot=True):
                 continue
             pg = sl.shapes.add_picture(str(gimg), cx - Mm(w / 2), cy - Mm(h), Mm(w), Mm(h))
+            occupied.append((Emu(cx).mm - w / 2, Emu(cy).mm - h, Emu(cx).mm + w / 2, Emu(cy).mm))
         else:
             if not inside(cx, cy, guard_mm / 2, guard_mm / 2):
                 continue
@@ -796,9 +828,11 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
             ox, oy = sg.get("out", [0.0, 0.0])
             k = d / 2 + 0.3 if sg.get("anchor", "外") == "外" else 0.0
             mx_, my_ = Emu(cx).mm + ox * k, Emu(cy).mm - oy * k      # 図の y は下向き
+            mx_, my_ = free_spot(mx_, my_, d, (ox, -oy), occupied)    # 誘導員・ほかの丸に重ねない
             if not (L <= mx_ - d / 2 and mx_ + d / 2 <= L + mw and T <= my_ - d / 2 and my_ + d / 2 <= T + mh):
                 continue
             from pptx.enum.shapes import MSO_SHAPE
+            occupied.append((mx_ - d / 2, my_ - d / 2, mx_ + d / 2, my_ + d / 2))
             o = sl.shapes.add_shape(MSO_SHAPE.OVAL, Mm(mx_ - d / 2), Mm(my_ - d / 2), Mm(d), Mm(d))
             o.fill.solid(); o.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF)
             o.line.color.rgb = RGBColor(0x00, 0x00, 0x00); o.line.width = Pt(1)
@@ -1438,6 +1472,103 @@ def side_road_hits(line_at, s_from: float, s_to: float, roads: list, min_angle: 
     return sorted(hits)
 
 
+def road_sides(sides: dict, road: str) -> tuple:
+    """道路 road の両側（始点へ向かう側, 終点へ向かう側）"""
+    a = [sd for sd in sides.values() if sd.road is not None and sd.spec.get("road") == road and sd.sign < 0]
+    b = [sd for sd in sides.values() if sd.road is not None and sd.spec.get("road") == road and sd.sign > 0]
+    if not a or not b:
+        raise ValueError(f"道路「{road}」の両側（toward 始点・終点）が sides に無い")
+    return a[0], b[0]
+
+
+def _x_ref(S0, S1, x: float):
+    """道路に沿った位置 x（交差点の中心から終点の向きへ +、m）→ (その側, ["中心", 距離])"""
+    return (S1, ["中心", round(x, 3)]) if x >= 0 else (S0, ["中心", round(-x, 3)])
+
+
+def _lane_refs(sd, S0, dirsign: int, m: float):
+    """向き dirsign（+1 = 始点→終点）の車が走る車線の、車道端と中央線の t。
+    始点側では中心へ向かう車＝始点→終点、終点側では中心へ向かう車＝終点→始点（流入側）"""
+    inflow = (sd is S0) == (dirsign > 0)
+    return (["車道端", -m], ["中央線", m]) if inflow else (["外側の車道端", m], ["中央線", -m])
+
+
+def closure_points(spec: dict, sides: dict, center, ref_lines: dict) -> tuple[list[dict], dict, dict]:
+    """片側交互の工事の島を寸法から作る（2026-12-07 間島橋の2回目＝反対車線を同じ決め方で作るため）。
+      {"kind": "closure", "road": "南北", "dir": "始点→終点"（閉じる車線の車の向き）, "work": 基準線（ジョイント）,
+       "head": 施工箇所から車が来る側へ m（機械・車両の置き場を含む）, "tail": 施工箇所から先へ m,
+       "taper": 頭と尻の斜め m, "margin": 中央線・車道端から m}
+    尻が交差点の中で終わる時は、向こう側の停止線まで延ばす（閉じる車線は交差点の向こう側まで通す）。
+    返り値: 点の決め方の並び、端の名前→点の番号（頭・尻・上流の角・下流の角）、寸法の控え"""
+    S0, S1 = road_sides(sides, spec["road"])
+    rd = S0.road
+    dirsign = 1 if spec.get("dir", "始点→終点") == "始点→終点" else -1
+    c_arc = S0.c_arc
+    if spec["work"] not in ref_lines:
+        raise ValueError(f"{spec['name']}: 施工箇所の線「{spec['work']}」が lines に無い")
+    xs = [rd.project(q) - c_arc for q in ref_lines[spec["work"]]]
+    w_up, w_dn = (min(xs), max(xs)) if dirsign > 0 else (max(xs), min(xs))
+    head, tail, taper, m = spec.get("head", 25.0), spec.get("tail", 2.0), spec.get("taper", 5.0), spec.get("margin", 0.3)
+    tip = w_up - dirsign * head
+    hd = tip + dirsign * taper
+    tail_c = w_dn + dirsign * tail
+    lo, hi = -S0.stop, S1.stop
+    snapped = False
+    if lo < tail_c < hi:                                   # 交差点の中で終わらせない
+        tail_c = hi if dirsign > 0 else lo
+        snapped = True
+    tail_e = tail_c + dirsign * taper
+    head_moved = False
+    if lo < hd < hi:                                       # 頭の斜めも交差点の中に置かない（停止線の外から絞る）
+        hd = lo if dirsign > 0 else hi
+        tip = hd - dirsign * taper
+        head_moved = True
+
+    def P(x, which):
+        sd, sref = _x_ref(S0, S1, x)
+        e, c = _lane_refs(sd, S0, dirsign, m)
+        return {"side": sd.name, "s": sref, "t": e if which == "e" else c}
+    pts = [P(tip, "e"), P(hd, "c")]
+    crosses = (tip < 0) != (tail_c < 0) or tail_c == 0
+    if crosses:
+        up, dn = (S0, S1) if dirsign > 0 else (S1, S0)
+        pts += [{"side": up.name, "s": ["中心", 0], "t": _lane_refs(up, S0, dirsign, m)[1]},
+                {"side": dn.name, "s": ["中心", 0], "t": _lane_refs(dn, S0, dirsign, m)[1]}]
+    pts += [P(tail_c, "c"), P(tail_e, "e"), P(tail_c, "e")]
+    ends = {"頭": 0, "頭の中央": 1, "尻": len(pts) - 2}
+    if crosses:
+        if abs(abs(tail_c) - (hi if dirsign > 0 else -lo)) > 1e-6:      # 尻が停止線より先 → 下流の停止線の角
+            pts.append({"side": dn.name, "s": ["停止線", 0], "t": _lane_refs(dn, S0, dirsign, m)[0]})
+        ends["下流の角"] = len(pts) - 1
+        pts.append({"side": up.name, "s": ["停止線", 0], "t": _lane_refs(up, S0, dirsign, m)[0]})
+        ends["上流の角"] = len(pts) - 1
+    info = {"施工箇所": [round(min(xs), 2), round(max(xs), 2)], "頭": round(tip, 2), "尻": round(tail_e, 2),
+            "尻を停止線まで延ばした": snapped, "頭を停止線の外まで延ばした": head_moved}
+    return pts, ends, info
+
+
+def stop_points(spec: dict, sides: dict, closures: dict) -> tuple[list[dict], dict, dict]:
+    """片側交互の停止の島（反対向きの車を止める小さい島）を、工事の島の尻から gap m 先に作る。
+      {"kind": "stop", "for": 工事の島, "gap": 25, "length": 18, "inner": [5, 13.5], "margin": 0.5}
+    反対向きの車の車線（流入側）を、外側の車道端 −margin から道路中心線まで覆い、両端を斜めにする。"""
+    c = closures.get(spec["for"])
+    if c is None:
+        raise ValueError(f"{spec['name']}: 工事の島「{spec['for']}」が先に要る（closure）")
+    S0, S1 = road_sides(sides, c["road"])
+    dirsign = -c["dirsign"]                                 # 止める車の向き
+    gap, L, (i0, i1), m = spec.get("gap", 25.0), spec.get("length", 18.0), spec.get("inner", [5.0, 13.5]), spec.get("margin", 0.5)
+    x0 = c["tail_e"] - dirsign * gap                      # 島の奥（工事の島に近い方）
+    sd, _ = _x_ref(S0, S1, x0)
+    e, _c = _lane_refs(sd, S0, dirsign, m)
+
+    def at(k, t):
+        x = x0 - dirsign * k
+        _sd, sref = _x_ref(S0, S1, x)
+        return {"side": _sd.name, "s": sref, "t": t}
+    pts = [at(0, e), at(i0, "道路中心線"), at(i1, "道路中心線"), at(L, e)]
+    return pts, {"奥": 0, "頭": 3}, {"奥": round(x0, 2), "頭": round(x0 - dirsign * L, 2)}
+
+
 def site_plan(site: dict, layers: dict | None = None) -> dict:
     """layers: grid.dxf のレイヤ名 → 折れ線の並び（島の {"follow": レイヤ} で使う）"""
     layers = layers or {}
@@ -1483,7 +1614,27 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
     for k, (a, b) in site.get("links", {}).items():
         ref_lines[k] = [sides[a[0]].at("停止線", a[1]), sides[b[0]].at("停止線", b[1])]
     islands = []
+    closures, ends_of, info_of = {}, {}, {}
     for isl in site.get("islands", []):
+        if isl.get("kind") in ("closure", "stop"):
+            if isl["kind"] == "closure":
+                spec_pts, ends, info = closure_points(isl, sides, center, ref_lines)
+                S0, _ = road_sides(sides, isl["road"])
+                dirsign = 1 if isl.get("dir", "始点→終点") == "始点→終点" else -1
+                closures[isl["name"]] = {"road": isl["road"], "dirsign": dirsign, "tail_e": info["尻"]}
+            else:
+                spec_pts, ends, info = stop_points(isl, sides, closures)
+            ends_of[isl["name"]], info_of[isl["name"]] = ends, info
+            raw = [site_point(site, sides, p, ref_lines) for p in spec_pts]
+            pts, idx = [], []                                # 重なった点は1つに（端の番号も付け替える）
+            for q in raw:
+                if pts and math.dist(pts[-1], q) < 0.05:
+                    idx.append(len(pts) - 1); continue
+                idx.append(len(pts)); pts.append(q)
+            ends = {k: idx[v] for k, v in ends.items()}
+            ends_of[isl["name"]] = ends
+            islands.append({"name": isl["name"], "pts": [[round(x, 3), round(y, 3)] for x, y in pts]})
+            continue
         if isl.get("kind", "lane") == "lane":
             # 停止線の側（near）を車線の幅いっぱいにし、車が来る側（far）へ伸ばす台形
             sd = sides[isl["side"]]
@@ -1530,7 +1681,13 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
             # 規制端部: 島の頂点 end（車が来る側の端）から島の中へ進み、半径 r が島に収まる最初の位置
             if gd["island"] not in by_name:
                 raise ValueError(f"誘導員「{gd['name']}」の島「{gd['island']}」は無い")
-            (x, y), r = guard_at_end(by_name[gd["island"]], gd.get("end", 0), gd.get("r", 1.2))
+            end = gd.get("end", 0)
+            if isinstance(end, str):                         # 寸法から作った島は端を名前で（頭・尻・上流の角…）
+                ends = ends_of.get(gd["island"], {})
+                if end not in ends:
+                    raise ValueError(f"誘導員「{gd['name']}」: 島「{gd['island']}」に端「{end}」は無い（{'・'.join(ends)}）")
+                end = ends[end]
+            (x, y), r = guard_at_end(by_name[gd["island"]], end, gd.get("r", 1.2))
             guards.append({"name": gd["name"], "x": round(x, 3), "y": round(y, 3), "r": round(r, 3), "k": gd.get("k", "B")})
             continue
         x, y = site_point(site, sides, gd, ref_lines)
@@ -1615,6 +1772,7 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
     devices = place_devices(site.get("devices", []), {i["name"]: i["pts"] for i in islands},
                             {gd["name"]: (gd["x"], gd["y"]) for gd in guards})
     return {"islands": islands, "guards": guards, "lines": lines, "signs": signs, "devices": devices,
+            "island_info": info_of,
             "points": [{"name": q["name"], "pt": [round(q["pt"][0], 3), round(q["pt"][1], 3)]} for q in points],
             "center": [round(center[0], 3), round(center[1], 3)]}
 
@@ -1679,21 +1837,107 @@ def island_gaps(islands: list) -> list[tuple[str, str, float]]:
     return [(na, nb, round(pa.distance(pb), 1)) for k, (na, pa) in enumerate(polys) for nb, pb in polys[k + 1:]]
 
 
-def cmd_islands(a) -> None:
-    site = json.loads(Path(a.site).read_text(encoding="utf-8"))
+def site_layers(d: Path, site: dict) -> dict:
+    """site.json のある方眼の grid.dxf の折れ線（レイヤ名 → 線の並び）。脇道は広い方眼の OSM から"""
+    import ezdxf
     layers = {}
-    dxf = Path(a.site).parent / "grid.dxf"
+    dxf = d / "grid.dxf"
     if dxf.exists():
-        import ezdxf
         for e in ezdxf.readfile(dxf).modelspace().query("LWPOLYLINE"):
             layers.setdefault(e.dxf.layer, []).append([(x, y) for x, y, *_ in e.get_points()])
     if site.get("side_road_dxf"):
         # 看板が詳細の方眼の外まで並ぶ時は、広い方眼の OSM 道路中心線で脇道を探す（同じ原点の方眼）
-        import ezdxf
-        for e in ezdxf.readfile(Path(a.site).parent / site["side_road_dxf"]).modelspace().query("LWPOLYLINE"):
+        for e in ezdxf.readfile(d / site["side_road_dxf"]).modelspace().query("LWPOLYLINE"):
             if e.dxf.layer == "道路中心線_OSM":
                 layers.setdefault("脇道_OSM", []).append([(x, y) for x, y, *_ in e.get_points()])
-    plan = site_plan(site, layers)
+    return layers
+
+
+def opposite_site(site: dict) -> dict:
+    """片側交互の反対車線の回（1回目 → 2回目）。寸法で書いた工事の島（closure）の向きを逆にし、
+    それに合わせて次を入れ替える（2026-12-07 間島橋、ユーザー「反対車線の絵も」「汎用化されていない」）:
+      ・工事の島の頭の誘導員 ⇔ 停止の島の誘導員（名前は残し、立つ所を入れ替える。看板の並びは名前で付いてくる）
+      ・停止の島は、反対向きの車の手前へ（stop は工事の島の尻から測るので、向きを変えるだけで移る）。名前の _北 ⇔ _南
+      ・横の道（堤防など）: 工事の島の角に立つ誘導員 ⇔ 横の道の上に立つ誘導員（名前は残す）。
+        角は 上流の角 ⇔ 下流の角、道の上の側は 東側 ⇔ 西側。横の道の看板の並びも、側を残して中身を入れ替える
+    寸法で書いていない島（points など）はそのまま写す（向きが変わらないので、手で直す）。"""
+    import copy
+    t = copy.deepcopy(site)
+    closures = [i for i in t.get("islands", []) if i.get("kind") == "closure"]
+    if not closures:
+        raise ValueError("寸法で書いた工事の島（kind: closure）が無い。反対車線は closure から作る")
+    road_of = {k: v.get("road") for k, v in t["sides"].items()}
+    swap_suffix = {}
+    for c in closures:
+        c["dir"] = "終点→始点" if c.get("dir", "始点→終点") == "始点→終点" else "始点→終点"
+        main = [k for k, r in road_of.items() if r == c["road"]]
+        cross = [k for k, r in road_of.items() if r != c["road"]]
+        if len(main) == 2:
+            a, b = (k.removesuffix("側") for k in main)
+            swap_suffix.update({f"_{a}": f"_{b}", f"_{b}": f"_{a}"})
+        stops = [i for i in t["islands"] if i.get("kind") == "stop" and i.get("for") == c["name"]]
+        rename = {}
+        for st in stops:
+            for x, y in swap_suffix.items():
+                if st["name"].endswith(x):
+                    rename[st["name"]] = st["name"][: -len(x)] + y
+                    st["name"] = rename[st["name"]]
+                    break
+        for g in t.get("guards", []):
+            if g.get("island") in rename:
+                g["island"] = rename[g["island"]]
+
+        def placement(g):
+            return {k: v for k, v in g.items() if k not in ("name", "note")}
+
+        def swap(g1, g2):
+            p1, p2 = placement(g1), placement(g2)
+            for g, p, other in ((g1, p2, g2), (g2, p1, g1)):
+                nm = g["name"]; g.clear()
+                g.update({"name": nm} | p | {"note": f"反対車線（opposite）: 1回目の「{other['name']}」の立つ所"})
+        gs = t.get("guards", [])
+        head = [g for g in gs if g.get("island") == c["name"] and g.get("end") == "頭"]
+        stopg = [g for g in gs if g.get("island") in {s["name"] for s in stops}]
+        if head and stopg:
+            swap(head[0], stopg[0])
+        corner = [g for g in gs if g.get("island") == c["name"] and g.get("end") in ("上流の角", "下流の角")]
+        road_g = [g for g in gs if g.get("side") in cross and "island" not in g]
+        cross_names = {}
+        if corner and road_g:
+            swap(corner[0], road_g[0])
+            cross_names = {corner[0]["name"]: road_g[0]["name"], road_g[0]["name"]: corner[0]["name"]}
+        for g in gs:
+            if g.get("island") == c["name"] and g.get("end") in ("上流の角", "下流の角"):
+                g["end"] = "下流の角" if g["end"] == "上流の角" else "上流の角"
+            if g.get("side") in cross and "island" not in g and len(cross) == 2:
+                g["side"] = cross[1] if g["side"] == cross[0] else cross[0]
+        sets = [st for st in t.get("sign_sets", []) if st.get("side") in cross]
+        if len(sets) == 2 and sets[0]["side"] != sets[1]["side"]:
+            a_, b_ = ({k: v for k, v in x.items() if k != "side"} for x in sets)
+            for x, body in ((sets[0], b_), (sets[1], a_)):
+                sd = x["side"]; x.clear(); x.update({"side": sd} | body)
+                if x.get("guard") in cross_names:            # 立つ所を入れ替えた誘導員の名前へ付け替える
+                    x["guard"] = cross_names[x["guard"]]
+    t["name"] = t.get("name", "") + "（反対車線）"
+    t["opposite_note"] = "kiseizu_grid.py opposite で1回目から作った。工事の島の向きを逆にし、誘導員・停止の島・横の道の看板を入れ替えた"
+    return t
+
+
+def cmd_opposite(a) -> None:
+    site = json.loads(Path(a.site).read_text(encoding="utf-8"))
+    t = opposite_site(site)
+    Path(a.out).write_text(json.dumps(t, ensure_ascii=False, indent=1), encoding="utf-8")
+    plan = site_plan(t, site_layers(Path(a.site).parent, t))
+    print(f"→ {a.out}（反対車線）: 島 {len(plan['islands'])}、誘導員 {len(plan['guards'])}")
+    for k, v in plan.get("island_info", {}).items():
+        print(f"  {k}: {v}")
+    for na, nb, d in island_gaps(plan["islands"]):
+        print(f"  島の間 {na} ↔ {nb}: {d}m" + ("（20m 未満: トレーラーが車線へ戻りきれない）" if d < 20 else ""))
+
+
+def cmd_islands(a) -> None:
+    site = json.loads(Path(a.site).read_text(encoding="utf-8"))
+    plan = site_plan(site, site_layers(Path(a.site).parent, site))
     Path(a.out).write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"→ {a.out}: 島 {len(plan['islands'])}、誘導員 {len(plan['guards'])}、基準線 {len(plan['lines'])}")
     for na, nb, d in island_gaps(plan["islands"]):
@@ -1850,6 +2094,8 @@ def main() -> None:
     sh = sp.add_parser("sheet", help="ページの並びを書いた JSON から規制図の pptx を作る"); sh.add_argument("spec")
     s = sp.add_parser("islands", help="現場の基準（site.json）から島・誘導員・基準線の配置表を作る")
     s.add_argument("site"); s.add_argument("out")
+    o = sp.add_parser("opposite", help="片側交互の反対車線の回の site.json を作る（closure の向きを逆に）")
+    o.add_argument("site"); o.add_argument("out")
     v = sp.add_parser("preview"); v.add_argument("grid"); v.add_argument("out"); v.add_argument("--plan")
     v.add_argument("--layers", help="描くレイヤ（カンマ区切り）"); v.add_argument("--window", type=float, nargs=4)
     v.add_argument("--max", type=int, default=2000)
@@ -1859,7 +2105,7 @@ def main() -> None:
     a = ap.parse_args()
     {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
      "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "preview": cmd_preview,
-     "rebuild-bg": cmd_rebuild_bg}[a.cmd](a)
+     "rebuild-bg": cmd_rebuild_bg, "opposite": cmd_opposite}[a.cmd](a)
 
 
 if __name__ == "__main__":
