@@ -46,8 +46,8 @@ OVERPASS = ["https://overpass-api.de/api/interpreter",
             "https://overpass.private.coffee/api/interpreter",
             "https://lz4.overpass-api.de/api/interpreter"]
 # Google マップの画面（1568x778 前後）で地図に重なる操作部品。割合で持つ。
-GOOGLE_UI = [(0.00, 0.00, 0.165, 0.26),   # 左上の検索・候補の枠
-             (0.165, 0.00, 0.55, 0.06),   # 上の絞り込みボタン
+GOOGLE_UI = [(0.00, 0.00, 0.245, 0.275),  # 左上の検索・候補の枠（1304 幅では「職場・自宅・この地域」の札が x 312px まで。2026-12-07 中之瀬橋）
+             (0.165, 0.00, 0.82, 0.06),   # 上の絞り込みボタン（1304 幅では x 1060px まで）
              (0.95, 0.00, 1.00, 0.06),    # 右上のアカウント
              (0.93, 0.80, 1.00, 1.00),    # 右下のズーム・方位
              (0.00, 0.91, 0.07, 1.00),    # 左下のレイヤ（1568 幅で x 57〜104px）
@@ -395,10 +395,10 @@ def cmd_add_image(a) -> None:
     Image.fromarray(base).save(d / g["background"])
     px = M @ np.array([[0, W0, W0, 0], [0, 0, H0, H0], [1, 1, 1, 1]])
     corners = [fr.w2m(px[0, i], px[1, i]) for i in range(4)]
-    g["images"].append({"file": str(Path(a.image)), "source": a.source, "lat": a.lat, "lon": a.lon, "zoom": a.zoom,
+    g.setdefault("images", []).append({"file": str(Path(a.image)), "source": a.source, "lat": a.lat, "lon": a.lon, "zoom": a.zoom,
                         "img_px_per_m": 1 / (math.sqrt(abs(np.linalg.det(M[:, :2]))) * fr.mpp),
                         "ecc_shift_m": shift_m, "motion": a.motion, "shift_m": list(a.shift) if a.shift else None, "corners_m": [[round(x, 2), round(y, 2)] for x, y in corners]})
-    if a.source and a.source not in g["sources"]:
+    if a.source and a.source not in g.setdefault("sources", []):
         g["sources"].append(a.source)
     (d / "grid.json").write_text(json.dumps(g, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"→ 背景に重ねた（画像 1m = {g['images'][-1]['img_px_per_m']:.1f}px）: "
@@ -645,13 +645,17 @@ SIGN_NO = {"工事予告": ("Y", "Y"), "法令掲示板": ("H", "H"), "件名板
            "100m先工事中": ("⑥", "6"), "左折工事中": ("⑦", "7"), "右折工事中": ("⑧", "8"), "車線減少": ("⑨", "9")}
 TRAY_SAFETY = [("koneLED.png", "コーン\n(LED付)"), ("yajibanLeft.png", "LED\n矢印板"), ("バルーンライト.png", "バルーン\nライト"),
                ("回転灯.png", "回転灯"), ("誘導員.png", "誘導員")]
-DEVICE_FILES = {"コーン": "koneLED.png", "LED矢印板": "yajibanLeft.png", "回転灯": "回転灯.png", "バルーンライト": "バルーンライト.png"}
-DEVICE_MM = {"コーン": (3.2, 4.2), "LED矢印板": (8, 7), "回転灯": (4, 6), "バルーンライト": (5, 8)}   # 地図に置く大きさ（幅, 高さ mm）
+DEVICE_FILES = {"コーン": "koneLED.png", "LED矢印板": "yajibanLeft.png", "回転灯": "回転灯.png", "バルーンライト": "バルーンライト.png",
+                "規制車": "kiseisyaLeft.png"}
+DEVICE_MM = {"コーン": (3.2, 4.2), "LED矢印板": (8, 7), "回転灯": (4, 6), "バルーンライト": (5, 8), "規制車": (14, 9)}   # 地図に置く大きさ（幅, 高さ mm）
+# 電光板を積んだ規制車。暗い現場に置く（2026-12-07 中之瀬橋、ユーザー「電光板つんだ規制車を２台配備した方が良い。暗い場所が多い」）。
+# 凡例には、図に置いた時か device_counts で数を指定した時だけ出す
+TRAY_KISEISHA = ("kiseisyaLeft.png", "規制車" + chr(10) + "(電光板)")
 SAFETY_KIND = {v: k for k, v in DEVICE_FILES.items()}
 TRAY_SIGNS = [("工事予告", "工事予告"), ("法令掲示板", "法令\n掲示板"), ("件名板", "件名板"), ("停止位置", "停止位置"),
               ("御協力お願い", "御協力\nお願い"), ("徐行", "徐行"), ("50m先工事中", "50m先\n工事中"),
               ("片側交互通行", "片側\n交互通行"), ("100m先工事中", "100m先\n工事中"), ("左折工事中", "左折\n工事中"),
-              ("右折工事中", "右折\n工事中")]
+              ("右折工事中", "右折\n工事中"), ("車線減少", "車線減少")]
 
 
 CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
@@ -791,6 +795,19 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
         shp.fill.solid(); shp.fill.fore_color.rgb = RGBColor(0xFF, 0xC0, 0x00)
         clr = shp.fill._xPr.find(qn("a:solidFill"))[0]; clr.append(clr.makeelement(qn("a:alpha"), {"val": "45000"}))
         shp.line.color.rgb = RGBColor(0xE0, 0x00, 0x00); shp.line.width = Pt(2)
+    # 施工範囲（依頼資料の寸法の帯など）。島の上に青で重ね、島が覆えているかを図で見せる
+    # （2026-12-07 中之瀬橋、ユーザー「施工範囲を覆ってないだろがアホか」）。plan の "areas": [{"name", "pts"}]
+    for ar in plan.get("areas", []):
+        poly = Polygon(ar["pts"]).buffer(0).intersection(win)
+        if poly.is_empty or poly.geom_type != "Polygon":
+            continue
+        q = [P(x, y) for x, y in list(poly.exterior.coords)[:-1]]
+        fb = sl.shapes.build_freeform(*q[0], scale=1.0)
+        fb.add_line_segments(q[1:], close=True)
+        shp = fb.convert_to_shape(); shp.name = f"範囲_{ar['name']}"
+        shp.fill.solid(); shp.fill.fore_color.rgb = RGBColor(0x00, 0x78, 0xFF)
+        clr = shp.fill._xPr.find(qn("a:solidFill"))[0]; clr.append(clr.makeelement(qn("a:alpha"), {"val": "60000"}))
+        shp.line.color.rgb = RGBColor(0x00, 0x3C, 0xFF); shp.line.width = Pt(1)
     gimg = parts / "誘導員.png" if parts else None
     occupied = []                                          # 丸番号を重ねない箱（mm）：誘導員の絵・置いた丸
     for gd in plan.get("guards", []):
@@ -885,11 +902,16 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
             b = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Mm(x), Mm(y), Mm(w), Mm(h)); b.name = name
             b.fill.solid(); b.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF); b.line.color.rgb = RGBColor(0x33, 0x33, 0x33)
         box(10, 228, 116, 62, "枠_保安施設"); text(12, 228, 110, 9, "保安施設・誘導員", 18, True, name="見出し_保安施設")
-        for k, (f, lb) in enumerate(TRAY_SAFETY):
-            cx = 21 + k * 22
+        tray_items = list(TRAY_SAFETY)
+        if (any(dv["kind"] == "規制車" for dv in plan.get("devices", []))
+                or plan.get("device_counts", {}).get("規制車")):
+            tray_items.insert(4, TRAY_KISEISHA)
+        step = 22 if len(tray_items) <= 5 else 18.5          # 6つなら枠（幅116mm）に収まるよう詰める
+        for k, (f, lb) in enumerate(tray_items):
+            cx = 21 + k * step
             if (parts / f).exists():
                 w, h = _fit(parts / f, 16, 22); sl.shapes.add_picture(str(parts / f), Mm(cx - w / 2), Mm(250 - h / 2), Mm(w), Mm(h)).name = f"部品_{lb.replace(chr(10), '')}"
-            text(cx - 11, 263, 22, 16, lb, 13, align=PP_ALIGN.CENTER)
+            text(cx - step / 2, 263, step, 16, lb, 13 if step >= 22 else 11, align=PP_ALIGN.CENTER)
             kind = SAFETY_KIND.get(f)
             n = (sum(1 for dv in plan.get("devices", []) if dv["kind"] == kind) if kind
                  else len(plan.get("guards", [])) if f == "誘導員.png" else 0)
@@ -898,7 +920,7 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
             if kind and kind in plan.get("device_counts", {}):
                 n = plan["device_counts"][kind]
             unit = {"コーン": "個", "誘導員": "名"}.get(kind or ("誘導員" if f == "誘導員.png" else ""), "台")
-            text(cx - 11, 281, 22, 7, f"{n}{unit}" if n else "－", 12, True, align=PP_ALIGN.CENTER, name=f"保安枚数_{lb.replace(chr(10), '')}")
+            text(cx - step / 2, 281, step, 7, f"{n}{unit}" if n else "－", 12, True, align=PP_ALIGN.CENTER, name=f"保安枚数_{lb.replace(chr(10), '')}")
         box(128, 228, 284, 62, "枠_看板"); text(130, 228, 20, 9, "看板", 18, True, name="見出し_看板")
         counts = {}
         for sg in plan.get("signs", []):

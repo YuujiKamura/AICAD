@@ -1450,3 +1450,61 @@ def test_保安施設の数は図に描かずに指定できる(counts):
     p = K.site_plan(s)
     assert p["device_counts"] == counts and p["devices"] == []
     assert K.site_plan(K.opposite_site(s))["device_counts"] == counts
+
+
+@pytest.mark.parametrize("how", ["なし", "図に置く", "数だけ"])
+@pytest.mark.parametrize("page_devices", [False, True])
+def test_規制車は置いた時か数を言われた時だけ凡例に出て枠に収まる(tmp_path, how, page_devices):
+    """2026-12-07 中之瀬橋、ユーザー「電光板つんだ規制車を２台配備した方が良い。暗い場所が多い」"""
+    from PIL import Image
+    from pptx import Presentation
+    from pptx.util import Emu
+    import types
+    g = tmp_path / "g"; g.mkdir()
+    Image.new("RGB", (400, 400), (128, 128, 128)).save(g / "background.png")
+    (g / "grid.json").write_text(json.dumps({"name": "t", "lat0": 33, "lon0": 130.7, "half_w": 40, "half_h": 40, "res": 0.2,
+                                             "background": "background.png", "sources": ["テスト"]}), encoding="utf-8")
+    parts = tmp_path / "parts"; parts.mkdir()
+    for f in set(K.SIGN_FILES.values()) | {f for f, _ in K.TRAY_SAFETY} | set(K.DEVICE_FILES.values()):
+        Image.new("RGB", (60, 40), (255, 255, 255)).save(parts / f)
+    plan = {"islands": [], "guards": [], "lines": [], "signs": [], "devices": []}
+    if how == "図に置く":
+        plan["devices"] = [{"kind": "規制車", "x": -5.0, "y": 0.0}, {"kind": "規制車", "x": 5.0, "y": 0.0}]
+    if how == "数だけ":
+        plan["device_counts"] = {"規制車": 2}
+    (tmp_path / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "spec.json").write_text(json.dumps({"out": "out.pptx", "parts": "parts", "tray": True, "pages": [
+        {"title": "t", "grid": "g", "plan": "plan.json", "window": [-20, -20, 20, 20], "devices": page_devices}]}, ensure_ascii=False), encoding="utf-8")
+    K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json")))
+    shapes = list(Presentation(tmp_path / "out.pptx").slides[0].shapes)
+    count = [s for s in shapes if s.name == "保安枚数_規制車(電光板)"]
+    if how == "なし":
+        assert count == []
+    else:
+        assert [s.text_frame.text for s in count] == ["2台"]
+    # 保安施設の凡例は枠（x 10〜126mm）からはみ出さない
+    for s in shapes:
+        if s.name.startswith("保安枚数_") or s.name.startswith("部品_"):
+            assert Emu(s.left).mm >= 10 - 0.01 and Emu(s.left + s.width).mm <= 126 + 0.01, s.name
+    on_map = [s for s in shapes if s.name == "保安_規制車"]
+    assert len(on_map) == (2 if how == "図に置く" and page_devices else 0)
+
+
+@pytest.mark.parametrize("where", ["中", "半分外", "外"])
+def test_施工範囲は青で描き枠の外は切る(tmp_path, where):
+    from PIL import Image
+    from pptx import Presentation
+    import types
+    g = tmp_path / "g"; g.mkdir()
+    Image.new("RGB", (400, 400), (128, 128, 128)).save(g / "background.png")
+    (g / "grid.json").write_text(json.dumps({"name": "t", "lat0": 33, "lon0": 130.7, "half_w": 40, "half_h": 40, "res": 0.2,
+                                             "background": "background.png", "sources": ["テスト"]}), encoding="utf-8")
+    x0 = {"中": -5.0, "半分外": 15.0, "外": 200.0}[where]   # 窓は紙の縦横比に合わせて広がるので「外」は遠くに
+    plan = {"islands": [], "guards": [], "lines": [], "signs": [],
+            "areas": [{"name": "施工範囲", "pts": [[x0, -1], [x0 + 10, -1], [x0 + 10, 1], [x0, 1]]}]}
+    (tmp_path / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "spec.json").write_text(json.dumps({"out": "out.pptx", "pages": [
+        {"title": "t", "grid": "g", "plan": "plan.json", "window": [-20, -20, 20, 20]}]}, ensure_ascii=False), encoding="utf-8")
+    K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json")))
+    names = [s.name for s in Presentation(tmp_path / "out.pptx").slides[0].shapes]
+    assert names.count("範囲_施工範囲") == (0 if where == "外" else 1)
