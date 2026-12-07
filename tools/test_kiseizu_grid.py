@@ -1407,3 +1407,9 @@ def test_closure_は端の名前が無いとエラー():
     s["guards"][0]["end"] = "まんなか"
     with pytest.raises(ValueError):
         K.site_plan(s)
+
+
+@pytest.mark.parametrize("xy", [[0, 0], [14.6, 7.0], [-30.5, -2.25]])
+def test_点を方眼の座標でじかに書ける(xy):
+    # 予告看板は縛れる電柱・支柱の所に置く。その位置は航空写真・ストリートビューで読んだ座標で書く（2026-12-07）
+    assert K.site_point({}, {}, {"xy": xy, "what": "電柱"}) == (float(xy[0]), float(xy[1]))

@@ -1174,7 +1174,10 @@ class Side:
 def site_point(site: dict, sides: dict, p: dict, lines: dict | None = None) -> tuple[float, float]:
     """点の決め方 → 方眼の座標。{"side", "s", "t"} か
     {"on": 基準線, "f": 始点からの割合 0〜1 か "m": 始点からの m, "d": 横 m（進む向きの右 +）} か
-    {"cross": [基準線A, 基準線B], "d": [A の横 m, B の横 m]}（2本の線を横へずらして延ばした交点）。"""
+    {"cross": [基準線A, 基準線B], "d": [A の横 m, B の横 m]}（2本の線を横へずらして延ばした交点）か
+    {"xy": [x, y], "what": "電柱"}（航空写真・ストリートビューで読んだ物の位置。予告看板を縛る電柱など）。"""
+    if "xy" in p:
+        return (float(p["xy"][0]), float(p["xy"][1]))
     if "cross" in p:
         lines = lines if lines is not None else site.get("lines", {})
         ends = []
