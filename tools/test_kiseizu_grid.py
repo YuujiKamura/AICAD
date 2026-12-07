@@ -1440,3 +1440,13 @@ def test_番号は横の道の片側交互通行が近くても本線の並び()
     levee = [{"kind": "片側交互通行", "from_guard": 0.0}]
     nums = K.sign_numbers(levee + main)
     assert [nums[k][1] for k in ("停止位置", "御協力お願い", "片側交互通行", "50m先工事中")] == ["1", "2", "3", "4"]
+
+
+@pytest.mark.parametrize("counts", [{}, {"コーン": 20, "LED矢印板": 6, "バルーンライト": 4, "回転灯": 2}])
+def test_保安施設の数は図に描かずに指定できる(counts):
+    s = _cross_site(-1, "始点→終点")
+    if counts:
+        s["device_counts"] = counts
+    p = K.site_plan(s)
+    assert p["device_counts"] == counts and p["devices"] == []
+    assert K.site_plan(K.opposite_site(s))["device_counts"] == counts

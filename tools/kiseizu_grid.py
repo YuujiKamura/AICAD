@@ -893,6 +893,10 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
             kind = SAFETY_KIND.get(f)
             n = (sum(1 for dv in plan.get("devices", []) if dv["kind"] == kind) if kind
                  else len(plan.get("guards", [])) if f == "誘導員.png" else 0)
+            # 図には描かず数だけ指定された保安施設（site.json の device_counts）。島は枠だけのまま凡例に数を出す
+            # （2026-12-07 ユーザー「コーン２０、矢印６、バルーン４、回転灯２、だな、間島橋も同じで」）
+            if kind and kind in plan.get("device_counts", {}):
+                n = plan["device_counts"][kind]
             unit = {"コーン": "個", "誘導員": "名"}.get(kind or ("誘導員" if f == "誘導員.png" else ""), "台")
             text(cx - 11, 281, 22, 7, f"{n}{unit}" if n else "－", 12, True, align=PP_ALIGN.CENTER, name=f"保安枚数_{lb.replace(chr(10), '')}")
         box(128, 228, 284, 62, "枠_看板"); text(130, 228, 20, 9, "看板", 18, True, name="見出し_看板")
@@ -1801,6 +1805,7 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
     devices = place_devices(site.get("devices", []), {i["name"]: i["pts"] for i in islands},
                             {gd["name"]: (gd["x"], gd["y"]) for gd in guards})
     return {"islands": islands, "guards": guards, "lines": lines, "signs": signs, "devices": devices,
+            "device_counts": dict(site.get("device_counts", {})),
             "island_info": info_of,
             "points": [{"name": q["name"], "pt": [round(q["pt"][0], 3), round(q["pt"][1], 3)]} for q in points],
             "center": [round(center[0], 3), round(center[1], 3)]}
