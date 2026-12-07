@@ -50,7 +50,7 @@ GOOGLE_UI = [(0.00, 0.00, 0.165, 0.26),   # 左上の検索・候補の枠
              (0.165, 0.00, 0.55, 0.06),   # 上の絞り込みボタン
              (0.95, 0.00, 1.00, 0.06),    # 右上のアカウント
              (0.93, 0.80, 1.00, 1.00),    # 右下のズーム・方位
-             (0.00, 0.91, 0.05, 1.00),    # 左下のレイヤ
+             (0.00, 0.91, 0.07, 1.00),    # 左下のレイヤ（1568 幅で x 57〜104px）
              (0.00, 0.955, 1.00, 1.00),   # 下の帯（著作権表示・縮尺）
              (0.00, 0.00, 0.03, 1.00)]    # 左端の縦の帯（マップに相談・保存済み・最近の場所。2026-12 の画面）
 
@@ -403,6 +403,130 @@ def cmd_add_image(a) -> None:
     (d / "grid.json").write_text(json.dumps(g, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"→ 背景に重ねた（画像 1m = {g['images'][-1]['img_px_per_m']:.1f}px）: "
           + " ".join(f"({x:.0f},{y:.0f})" for x, y in corners))
+
+
+def gsi_background(g: dict, fr: "Frame", d: Path) -> Image.Image:
+    """build と同じ作り方で、地理院の写真（gsi_z18.jpg）だけの背景を作る"""
+    hw, hh, res = g["half_w"], g["half_h"], g["res"]
+    wl, wt = fr.m2w(-hw, hh)
+    wx0, wy0 = int(math.floor(wl)), int(math.floor(wt))
+    photo = Image.open(d / "gsi_z18.jpg").convert("RGB")
+    pw, ph = photo.size
+    W, H = int(round(2 * hw / res)), int(round(2 * hh / res))
+    s = fr.mpp / res
+    ox, oy = (wl - wx0) * s, (wt - wy0) * s
+    return photo.resize((int(pw * s), int(ph * s)), Image.BICUBIC).crop((int(ox), int(oy), int(ox) + W, int(oy) + H))
+
+
+def image_to_bg(entry: dict, size: tuple[int, int], g: dict, shift_m=(0.0, 0.0)) -> np.ndarray:
+    """grid.json の images の1件の corners_m（画像の四隅の m 座標）から、画像 px → 背景 px の写像（2×3）。
+    重ね位置は add-image の時に決めた値をそのまま使う（突き合わせをやり直さない＝線形が写真から外れない）"""
+    import cv2
+    W0, H0 = size
+    hw, hh, res = g["half_w"], g["half_h"], g["res"]
+    c = entry["corners_m"]
+    src = np.float32([[0, 0], [W0, 0], [W0, H0]])
+    dst = np.float32([[(x + shift_m[0] + hw) / res, (hh - y - shift_m[1]) / res] for x, y in c[:3]])
+    return cv2.getAffineTransform(src, dst)
+
+
+def parse_layer(spec: str) -> dict:
+    """--layer の書き方: 番号[,feather=m][,shift=東m:北m][,inpaint=x0:y0:x1:y1[+…]][,mask=google|x0:y0:x1:y1]"""
+    parts = spec.split(",")
+    lay = {"index": int(parts[0]), "feather_m": 0.0, "shift_m": [0.0, 0.0], "inpaint": [], "masks": []}
+    for p in parts[1:]:
+        k, _, v = p.partition("=")
+        if k == "feather":
+            lay["feather_m"] = float(v)
+        elif k == "shift":
+            lay["shift_m"] = [float(t) for t in v.split(":")]
+        elif k == "inpaint":
+            lay["inpaint"] += [[int(float(t)) for t in b.split(":")] for b in v.split("+")]
+        elif k == "mask":
+            lay["masks"] += ["google" if b == "google" else ",".join(b.split(":")) for b in v.split("+")]
+        else:
+            raise ValueError(f"--layer の「{k}」は分からない（feather / shift / inpaint / mask）")
+    return lay
+
+
+def compose_background(g: dict, fr: "Frame", d: Path, layers: list[dict]) -> tuple[Image.Image, list[str]]:
+    """地理院の写真の上に、選んだ画像だけを下から順に貼り直す。add-image を何度もやり直すと
+    背景に古い重ね方が残って継ぎ目だらけになるので、使う画像だけで作り直す。
+      inpaint: 画像の中の写り込み（マウスのカーソルなど）を周りの色で埋める（画像 px の箱）
+      feather_m: 縁を m だけぼかして下の層となじませる（同じ Google の写真どうしの継ぎ目を消す）"""
+    import cv2
+    base = np.asarray(gsi_background(g, fr, d)).astype(np.float32)
+    Hb, Wb = base.shape[:2]
+    log = []
+    for lay in layers:
+        e = g["images"][lay["index"]]
+        src = np.asarray(Image.open(e["file"]).convert("RGB"))
+        H0, W0 = src.shape[:2]
+        if lay["inpaint"]:
+            m = np.zeros((H0, W0), np.uint8)
+            for x0, y0, x1, y1 in lay["inpaint"]:
+                m[max(0, y0):y1, max(0, x0):x1] = 255
+            src = cv2.inpaint(src, m, 5, cv2.INPAINT_TELEA)
+        valid = np.full((H0, W0), 255, np.uint8)
+        for x0, y0, x1, y1 in parse_masks(lay["masks"], W0, H0):
+            valid[max(0, y0):y1, max(0, x0):x1] = 0
+        T = image_to_bg(e, (W0, H0), g, lay.get("shift_m", (0.0, 0.0)))
+        warped = cv2.warpAffine(src, T, (Wb, Hb), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_CONSTANT)
+        wmask = cv2.warpAffine(valid, T, (Wb, Hb), flags=cv2.INTER_NEAREST, borderValue=0)
+        wmask = cv2.erode(wmask, np.ones((5, 5), np.uint8))
+        if lay["feather_m"] > 0:
+            dist = cv2.distanceTransform((wmask > 0).astype(np.uint8), cv2.DIST_L2, 5) * g["res"]
+            alpha = np.clip(dist / lay["feather_m"], 0, 1)
+        else:
+            alpha = (wmask > 0).astype(np.float32)
+        base = base * (1 - alpha[..., None]) + warped.astype(np.float32) * alpha[..., None]
+        log.append(f"{lay['index']}: {Path(e['file']).name}（1m={e['img_px_per_m']:.2f}px、"
+                   f"feather {lay['feather_m']}m、inpaint {len(lay['inpaint'])}、mask {lay['masks']}）")
+    return Image.fromarray(np.clip(base, 0, 255).astype(np.uint8)), log
+
+
+def layer_offset_m(g: dict, d: Path, a_idx: int, b_idx: int, a_shift=(0.0, 0.0)) -> tuple[float, float, float]:
+    """2枚の画像を背景の方眼に写した時の、重なる所でのずれ（東 m, 北 m, 一致度）。位相相関。
+    a_shift は画像 a に与えるずらし（直した後に測り直す時）"""
+    import cv2
+    ims = []
+    for i, sh in ((a_idx, a_shift), (b_idx, (0.0, 0.0))):
+        e = g["images"][i]
+        src = np.asarray(Image.open(e["file"]).convert("L"))
+        H0, W0 = src.shape
+        valid = np.full((H0, W0), 255, np.uint8)
+        for x0, y0, x1, y1 in parse_masks(["google"], W0, H0):
+            valid[max(0, y0):y1, max(0, x0):x1] = 0
+        T = image_to_bg(e, (W0, H0), g, sh)
+        Wb, Hb = int(round(2 * g["half_w"] / g["res"])), int(round(2 * g["half_h"] / g["res"]))
+        ims.append((cv2.warpAffine(src, T, (Wb, Hb), flags=cv2.INTER_AREA).astype(np.float32),
+                    cv2.warpAffine(valid, T, (Wb, Hb), flags=cv2.INTER_NEAREST, borderValue=0)))
+    both = (ims[0][1] > 0) & (ims[1][1] > 0)
+    ys, xs = np.where(both)
+    y0, y1, x0, x1 = ys.min(), ys.max(), xs.min(), xs.max()
+    win = cv2.createHanningWindow((int(x1 - x0), int(y1 - y0)), cv2.CV_32F)
+    (dx, dy), resp = cv2.phaseCorrelate(ims[0][0][y0:y1, x0:x1], ims[1][0][y0:y1, x0:x1], win)
+    return dx * g["res"], -dy * g["res"], resp
+
+
+def cmd_rebuild_bg(a) -> None:
+    d = Path(a.grid)
+    g, fr = load_grid(d)
+    if a.offset:
+        i, j = a.offset
+        dx, dy, r = layer_offset_m(g, d, i, j, a.offset_shift or (0.0, 0.0))
+        print(f"画像 {i} に対する {j} のずれ: 東へ {dx:+.2f}m・北へ {dy:+.2f}m（一致度 {r:.2f}）")
+        return
+    layers = [parse_layer(s) for s in a.layer or []]
+    bg, log = compose_background(g, fr, d, layers)
+    if (d / g["background"]).exists() and not a.no_backup:
+        old = d / (Path(g["background"]).stem + "_作り直し前.png")
+        (d / g["background"]).replace(old)
+        print(f"前の背景 → {old.name}")
+    bg.save(d / g["background"])
+    g["background_layers"] = layers
+    (d / "grid.json").write_text(json.dumps(g, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("背景を作り直した（地理院の写真の上に）:\n  " + "\n  ".join(log or ["（画像なし）"]))
 
 
 # ---------------------------------------------------------------- import-px
@@ -1707,6 +1831,13 @@ def main() -> None:
     i.add_argument("--motion", choices=ECC_MOTIONS + ("none",), default="translation",
                    help="突き合わせで許す動き。北が真上の地図写真は translation（既定）")
     i.add_argument("--source", default="Google マップ")
+    rb = sp.add_parser("rebuild-bg", help="背景を地理院の写真＋選んだ画像だけで作り直す（重ね位置は grid.json のまま）")
+    rb.add_argument("grid")
+    rb.add_argument("--layer", action="append",
+                    help="下から順に貼る画像: 番号[,feather=m][,inpaint=x0:y0:x1:y1][,mask=google]（番号は grid.json の images）")
+    rb.add_argument("--offset", type=int, nargs=2, metavar=("I", "J"), help="画像 I と J のずれを測るだけ")
+    rb.add_argument("--offset-shift", type=float, nargs=2, metavar=("DX", "DY"), help="--offset の I をずらして測る（m）")
+    rb.add_argument("--no-backup", action="store_true")
     p = sp.add_parser("import-px"); p.add_argument("grid"); p.add_argument("src"); p.add_argument("out")
     p.add_argument("--origin", type=float, nargs=2, required=True, help="写真の左上の z18 世界 px")
     u = sp.add_parser("push"); u.add_argument("grid"); u.add_argument("plan")
@@ -1727,7 +1858,8 @@ def main() -> None:
     v.add_argument("--no-islands", action="store_true", help="島と誘導員を描かない（基準線だけ確かめる）")
     a = ap.parse_args()
     {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
-     "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "preview": cmd_preview}[a.cmd](a)
+     "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "preview": cmd_preview,
+     "rebuild-bg": cmd_rebuild_bg}[a.cmd](a)
 
 
 if __name__ == "__main__":

@@ -1142,3 +1142,101 @@ def test_保安施設の名前と相手が無ければエラー():
         K.place_devices([{"kind": "バルーンライト", "guard": "無い"}], {}, {})
     (b,) = K.place_devices([{"kind": "バルーンライト", "guard": "G", "dx": 1.5}], {}, {"G": (2.0, 3.0)})
     assert (b["x"], b["y"]) == (3.5, 3.0)
+
+
+# ---------------------------------------------------------------- rebuild-bg（2026-12-07 間島橋：背景に36枚重なって継ぎ目・カーソル）
+def _bg_site(tmp_path, n_img=1):
+    """地理院の写真の代わりに灰色、Google の画像の代わりに模様のある画像を置いた方眼"""
+    import numpy as np
+    from PIL import Image
+    g = {"name": "t", "lat0": 32.76547, "lon0": 130.76912, "half_w": 20.0, "half_h": 15.0, "res": 0.1,
+         "background": "background.png", "images": [], "sources": []}
+    fr = K.Frame(g["lat0"], g["lon0"]); g["z18_mpp"] = fr.mpp
+    wl, wt = fr.m2w(-20, 15); wr, wb = fr.m2w(20, -15)
+    pw, ph = math.ceil(wr) - math.floor(wl), math.ceil(wb) - math.floor(wt)
+    Image.new("RGB", (pw, ph), (90, 90, 90)).save(tmp_path / "gsi_z18.jpg")
+    rng = np.random.default_rng(0)
+    for k in range(n_img):
+        a = rng.integers(0, 255, (200, 300, 3), dtype=np.uint8)
+        f = tmp_path / f"img{k}.png"; Image.fromarray(a).save(f)
+        # 画像 300×200px を 30m×20m に（1m = 10px）、中心 (0,0)
+        g["images"].append({"file": str(f), "img_px_per_m": 10.0,
+                            "corners_m": [[-15, 10], [15, 10], [15, -10], [-15, -10]]})
+    (tmp_path / "grid.json").write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
+    return g, fr
+
+
+@pytest.mark.parametrize("spec,expect", [
+    ("3", {"index": 3, "feather_m": 0.0, "shift_m": [0.0, 0.0], "inpaint": [], "masks": []}),
+    ("0,feather=4", {"index": 0, "feather_m": 4.0, "shift_m": [0.0, 0.0], "inpaint": [], "masks": []}),
+    ("1,shift=-0.99:-0.27", {"index": 1, "feather_m": 0.0, "shift_m": [-0.99, -0.27], "inpaint": [], "masks": []}),
+    ("2,inpaint=1:2:3:4+5:6:7:8,mask=google", {"index": 2, "feather_m": 0.0, "shift_m": [0.0, 0.0],
+                                                "inpaint": [[1, 2, 3, 4], [5, 6, 7, 8]], "masks": ["google"]}),
+    ("2,mask=0:0:10:10", {"index": 2, "feather_m": 0.0, "shift_m": [0.0, 0.0], "inpaint": [], "masks": ["0,0,10,10"]}),
+])
+def test_layerの書き方を読む(spec, expect):
+    assert K.parse_layer(spec) == expect
+
+
+def test_layerの知らない項目はエラー():
+    with pytest.raises(ValueError):
+        K.parse_layer("0,blur=3")
+
+
+@pytest.mark.parametrize("shift", [(0.0, 0.0), (1.0, 0.0), (0.0, -2.0), (-0.99, -0.27)])
+def test_画像の四隅が背景の正しい画素に写る(tmp_path, shift):
+    g, _ = _bg_site(tmp_path)
+    T = K.image_to_bg(g["images"][0], (300, 200), g, shift)
+    for (ix, iy), (mx, my) in zip([(0, 0), (300, 0), (300, 200), (0, 200)], g["images"][0]["corners_m"]):
+        bx, by = T @ [ix, iy, 1]
+        assert bx == pytest.approx((mx + shift[0] + 20) / 0.1, abs=1e-3)
+        assert by == pytest.approx((15 - my - shift[1]) / 0.1, abs=1e-3)
+
+
+def test_作り直すと前の重ね貼りが消え選んだ画像だけになる(tmp_path):
+    import numpy as np
+    g, fr = _bg_site(tmp_path)
+    bg, log = K.compose_background(g, fr, tmp_path, [])
+    a = np.asarray(bg)
+    assert log == [] and abs(a.mean() - 90) < 3          # 画像なし＝地理院の写真だけ
+    bg, log = K.compose_background(g, fr, tmp_path, [K.parse_layer("0")])
+    a = np.asarray(bg).astype(int)
+    src = np.asarray(__import__("PIL.Image", fromlist=["Image"]).open(g["images"][0]["file"])).astype(int)
+    # 画像の真ん中 (0,0) は背景の (200,150)px。元画像の (150,100)px と同じ色
+    assert np.abs(a[150, 200] - src[100, 150]).max() <= 40
+    assert np.abs(a[5, 5] - 90).max() <= 3               # 画像の外は地理院のまま
+
+
+def test_写り込みを埋めると箱の中が周りの色になる(tmp_path):
+    import numpy as np
+    from PIL import Image
+    g, fr = _bg_site(tmp_path)
+    flat = np.full((200, 300, 3), 120, np.uint8); flat[90:110, 140:160] = 0        # 黒いカーソル
+    Image.fromarray(flat).save(g["images"][0]["file"])
+    bg, _ = K.compose_background(g, fr, tmp_path, [K.parse_layer("0,inpaint=138:88:162:112")])
+    a = np.asarray(bg).astype(int)
+    assert np.abs(a[145:155, 195:205] - 120).max() <= 6    # 真ん中の黒が消えた
+
+
+def test_ぼかしは縁だけで内側は画像のまま(tmp_path):
+    import numpy as np
+    from PIL import Image
+    g, fr = _bg_site(tmp_path)
+    Image.fromarray(np.full((200, 300, 3), 200, np.uint8)).save(g["images"][0]["file"])
+    bg, _ = K.compose_background(g, fr, tmp_path, [K.parse_layer("0,feather=2")])
+    a = np.asarray(bg).astype(int)[..., 0]
+    assert abs(a[150, 200] - 200) <= 1                    # 真ん中
+    edge = a[150, 52]                                     # 左端（x=-15m）から 0.2m 内側
+    assert 90 < edge < 200                                # 縁はなじむ途中
+
+
+@pytest.mark.parametrize("dx,dy", [(0.0, 0.0), (1.0, 0.0), (0.0, 0.5), (-0.8, -0.3)])
+def test_二枚のずれを測る(tmp_path, dx, dy):
+    g, _ = _bg_site(tmp_path, 2)
+    g["images"][1]["corners_m"] = [[x + dx, y + dy] for x, y in g["images"][1]["corners_m"]]
+    import shutil
+    shutil.copy(g["images"][0]["file"], g["images"][1]["file"])
+    ex, ny, _ = K.layer_offset_m(g, tmp_path, 0, 1)
+    assert ex == pytest.approx(dx, abs=0.15) and ny == pytest.approx(dy, abs=0.15)
+    ex, ny, _ = K.layer_offset_m(g, tmp_path, 0, 1, (dx, dy))   # ずらして測り直すと 0
+    assert abs(ex) < 0.15 and abs(ny) < 0.15
