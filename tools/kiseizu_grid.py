@@ -1497,12 +1497,17 @@ def closure_points(spec: dict, sides: dict, center, ref_lines: dict) -> tuple[li
     """片側交互の工事の島を寸法から作る（2026-12-07 間島橋の2回目＝反対車線を同じ決め方で作るため）。
       {"kind": "closure", "road": "南北", "dir": "始点→終点"（閉じる車線の車の向き）, "work": 基準線（ジョイント）,
        "head": 施工箇所から車が来る側へ m（機械・車両の置き場を含む）, "tail": 施工箇所から先へ m,
-       "taper": 頭と尻の斜め m, "margin": 中央線・車道端から m}
+       "taper": 頭と尻の斜め m, "margin": 中央線・車道端から m,
+       "lane": 閉じる車線の車の向き（省くと dir と同じ）}
     尻が交差点の中で終わる時は、向こう側の停止線まで延ばす（閉じる車線は交差点の向こう側まで通す）。
+    形（頭・尻の位置）は dir で決まり、どちらの車線に置くかは lane で決まる。反対車線の回は lane だけを
+    逆にする＝島の範囲は1回目のまま車線だけ反対（規制替えでコーン・看板を動かす手間を最小に。
+    2026-12-07 間島橋、ユーザー「なぜ大きな島を単純反転しないんだ？規制替えの手間を考えてないのか？」）。
     返り値: 点の決め方の並び、端の名前→点の番号（頭・尻・上流の角・下流の角）、寸法の控え"""
     S0, S1 = road_sides(sides, spec["road"])
     rd = S0.road
     dirsign = 1 if spec.get("dir", "始点→終点") == "始点→終点" else -1
+    lane = 1 if spec.get("lane", spec.get("dir", "始点→終点")) == "始点→終点" else -1
     c_arc = S0.c_arc
     if spec["work"] not in ref_lines:
         raise ValueError(f"{spec['name']}: 施工箇所の線「{spec['work']}」が lines に無い")
@@ -1526,23 +1531,25 @@ def closure_points(spec: dict, sides: dict, center, ref_lines: dict) -> tuple[li
 
     def P(x, which):
         sd, sref = _x_ref(S0, S1, x)
-        e, c = _lane_refs(sd, S0, dirsign, m)
+        e, c = _lane_refs(sd, S0, lane, m)
         return {"side": sd.name, "s": sref, "t": e if which == "e" else c}
     pts = [P(tip, "e"), P(hd, "c")]
     crosses = (tip < 0) != (tail_c < 0) or tail_c == 0
     if crosses:
         up, dn = (S0, S1) if dirsign > 0 else (S1, S0)
-        pts += [{"side": up.name, "s": ["中心", 0], "t": _lane_refs(up, S0, dirsign, m)[1]},
-                {"side": dn.name, "s": ["中心", 0], "t": _lane_refs(dn, S0, dirsign, m)[1]}]
+        pts += [{"side": up.name, "s": ["中心", 0], "t": _lane_refs(up, S0, lane, m)[1]},
+                {"side": dn.name, "s": ["中心", 0], "t": _lane_refs(dn, S0, lane, m)[1]}]
     pts += [P(tail_c, "c"), P(tail_e, "e"), P(tail_c, "e")]
-    ends = {"頭": 0, "頭の中央": 1, "尻": len(pts) - 2}
+    # 頭＝閉じる車線の車が来る端。lane が dir と逆（反対車線の回）なら形の尻の側が頭
+    ends = {"頭": 0, "尻": len(pts) - 2} if lane == dirsign else {"頭": len(pts) - 2, "尻": 0}
     if crosses:
         if abs(abs(tail_c) - (hi if dirsign > 0 else -lo)) > 1e-6:      # 尻が停止線より先 → 下流の停止線の角
-            pts.append({"side": dn.name, "s": ["停止線", 0], "t": _lane_refs(dn, S0, dirsign, m)[0]})
+            pts.append({"side": dn.name, "s": ["停止線", 0], "t": _lane_refs(dn, S0, lane, m)[0]})
         ends["下流の角"] = len(pts) - 1
-        pts.append({"side": up.name, "s": ["停止線", 0], "t": _lane_refs(up, S0, dirsign, m)[0]})
+        pts.append({"side": up.name, "s": ["停止線", 0], "t": _lane_refs(up, S0, lane, m)[0]})
         ends["上流の角"] = len(pts) - 1
-    info = {"施工箇所": [round(min(xs), 2), round(max(xs), 2)], "頭": round(tip, 2), "尻": round(tail_e, 2),
+    info = {"施工箇所": [round(min(xs), 2), round(max(xs), 2)], "範囲": sorted([round(tip, 2), round(tail_e, 2)]),
+            "閉じる車線": "始点→終点" if lane > 0 else "終点→始点",
             "尻を停止線まで延ばした": snapped, "頭を停止線の外まで延ばした": head_moved}
     return pts, ends, info
 
@@ -1555,9 +1562,10 @@ def stop_points(spec: dict, sides: dict, closures: dict) -> tuple[list[dict], di
     if c is None:
         raise ValueError(f"{spec['name']}: 工事の島「{spec['for']}」が先に要る（closure）")
     S0, S1 = road_sides(sides, c["road"])
-    dirsign = -c["dirsign"]                                 # 止める車の向き
+    dirsign = -c["lane"]                                    # 止める車の向き（開いている車線の車）
     gap, L, (i0, i1), m = spec.get("gap", 25.0), spec.get("length", 18.0), spec.get("inner", [5.0, 13.5]), spec.get("margin", 0.5)
-    x0 = c["tail_e"] - dirsign * gap                      # 島の奥（工事の島に近い方）
+    lo_, hi_ = c["range"]                                 # 止める車は工事の島の手前の端の gap m 手前で止まる
+    x0 = hi_ + gap if dirsign < 0 else lo_ - gap          # 島の奥（工事の島に近い方）
     sd, _ = _x_ref(S0, S1, x0)
     e, _c = _lane_refs(sd, S0, dirsign, m)
 
@@ -1620,8 +1628,8 @@ def site_plan(site: dict, layers: dict | None = None) -> dict:
             if isl["kind"] == "closure":
                 spec_pts, ends, info = closure_points(isl, sides, center, ref_lines)
                 S0, _ = road_sides(sides, isl["road"])
-                dirsign = 1 if isl.get("dir", "始点→終点") == "始点→終点" else -1
-                closures[isl["name"]] = {"road": isl["road"], "dirsign": dirsign, "tail_e": info["尻"]}
+                lane = 1 if isl.get("lane", isl.get("dir", "始点→終点")) == "始点→終点" else -1
+                closures[isl["name"]] = {"road": isl["road"], "lane": lane, "range": info["範囲"]}
             else:
                 spec_pts, ends, info = stop_points(isl, sides, closures)
             ends_of[isl["name"]], info_of[isl["name"]] = ends, info
@@ -1854,12 +1862,15 @@ def site_layers(d: Path, site: dict) -> dict:
 
 
 def opposite_site(site: dict) -> dict:
-    """片側交互の反対車線の回（1回目 → 2回目）。寸法で書いた工事の島（closure）の向きを逆にし、
-    それに合わせて次を入れ替える（2026-12-07 間島橋、ユーザー「反対車線の絵も」「汎用化されていない」）:
+    """片側交互の反対車線の回（1回目 → 2回目）。寸法で書いた工事の島（closure）は範囲をそのままに、
+    閉じる車線（lane）だけを反対にする＝左右に単純反転（規制替えの手間が最小。ユーザー「なぜ大きな島を
+    単純反転しないんだ？規制替えの手間を考えてないのか？」）。それに合わせて次を入れ替える
+    （2026-12-07 間島橋、ユーザー「反対車線の絵も」「汎用化されていない」）:
       ・工事の島の頭の誘導員 ⇔ 停止の島の誘導員（名前は残し、立つ所を入れ替える。看板の並びは名前で付いてくる）
-      ・停止の島は、反対向きの車の手前へ（stop は工事の島の尻から測るので、向きを変えるだけで移る）。名前の _北 ⇔ _南
+      ・停止の島は、止める車（開いている車線の車）の来る側の、工事の島の端から gap m 手前へ移る。名前の _北 ⇔ _南
       ・横の道（堤防など）: 工事の島の角に立つ誘導員 ⇔ 横の道の上に立つ誘導員（名前は残す）。
-        角は 上流の角 ⇔ 下流の角、道の上の側は 東側 ⇔ 西側。横の道の看板の並びも、側を残して中身を入れ替える
+        角は同じ名前（島の形が同じなので、反対の車線の同じ端の角）、道の上の側は 東側 ⇔ 西側。
+        横の道の看板の並びも、側を残して中身を入れ替える
     寸法で書いていない島（points など）はそのまま写す（向きが変わらないので、手で直す）。"""
     import copy
     t = copy.deepcopy(site)
@@ -1869,7 +1880,7 @@ def opposite_site(site: dict) -> dict:
     road_of = {k: v.get("road") for k, v in t["sides"].items()}
     swap_suffix = {}
     for c in closures:
-        c["dir"] = "終点→始点" if c.get("dir", "始点→終点") == "始点→終点" else "始点→終点"
+        c["lane"] = "終点→始点" if c.get("lane", c.get("dir", "始点→終点")) == "始点→終点" else "始点→終点"
         main = [k for k, r in road_of.items() if r == c["road"]]
         cross = [k for k, r in road_of.items() if r != c["road"]]
         if len(main) == 2:
@@ -1907,8 +1918,6 @@ def opposite_site(site: dict) -> dict:
             swap(corner[0], road_g[0])
             cross_names = {corner[0]["name"]: road_g[0]["name"], road_g[0]["name"]: corner[0]["name"]}
         for g in gs:
-            if g.get("island") == c["name"] and g.get("end") in ("上流の角", "下流の角"):
-                g["end"] = "下流の角" if g["end"] == "上流の角" else "上流の角"
             if g.get("side") in cross and "island" not in g and len(cross) == 2:
                 g["side"] = cross[1] if g["side"] == cross[0] else cross[0]
         sets = [st for st in t.get("sign_sets", []) if st.get("side") in cross]
@@ -1933,6 +1942,30 @@ def cmd_opposite(a) -> None:
         print(f"  {k}: {v}")
     for na, nb, d in island_gaps(plan["islands"]):
         print(f"  島の間 {na} ↔ {nb}: {d}m" + ("（20m 未満: トレーラーが車線へ戻りきれない）" if d < 20 else ""))
+
+
+def share_signs(plans: list[dict]) -> None:
+    """規制替えで看板を置き直さない: 停止位置以外の看板は、回ごとの同じ側・同じ種類のうち
+    交差点から遠い方の位置に全部の回をそろえる（2026-12-07 ユーザー「わざわざ置き直したりはしないから、
+    停止位置以外は規制替え後を考慮して最初から遠い位置に置いたりする」）"""
+    far = {}
+    for p in plans:
+        for sg in p["signs"]:
+            if sg["kind"] == "停止位置":
+                continue
+            k = (sg["side"], sg["kind"])
+            if k not in far or math.hypot(sg["x"], sg["y"]) > math.hypot(far[k]["x"], far[k]["y"]):
+                far[k] = sg
+    for p in plans:
+        p["signs"] = [dict(far[(sg["side"], sg["kind"])]) if (sg["side"], sg["kind"]) in far else sg for sg in p["signs"]]
+
+
+def cmd_share_signs(a) -> None:
+    plans = [json.loads(Path(f).read_text(encoding="utf-8")) for f in a.plans]
+    share_signs(plans)
+    for f, p in zip(a.plans, plans):
+        Path(f).write_text(json.dumps(p, ensure_ascii=False, indent=1), encoding="utf-8")
+    print("停止位置以外の看板を遠い方にそろえた: " + "・".join(a.plans))
 
 
 def cmd_islands(a) -> None:
@@ -2096,6 +2129,8 @@ def main() -> None:
     s.add_argument("site"); s.add_argument("out")
     o = sp.add_parser("opposite", help="片側交互の反対車線の回の site.json を作る（closure の向きを逆に）")
     o.add_argument("site"); o.add_argument("out")
+    ss = sp.add_parser("share-signs", help="回ごとの plan の看板（停止位置以外）を遠い方にそろえる")
+    ss.add_argument("plans", nargs="+")
     v = sp.add_parser("preview"); v.add_argument("grid"); v.add_argument("out"); v.add_argument("--plan")
     v.add_argument("--layers", help="描くレイヤ（カンマ区切り）"); v.add_argument("--window", type=float, nargs=4)
     v.add_argument("--max", type=int, default=2000)
@@ -2105,7 +2140,8 @@ def main() -> None:
     a = ap.parse_args()
     {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
      "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "preview": cmd_preview,
-     "rebuild-bg": cmd_rebuild_bg, "opposite": cmd_opposite}[a.cmd](a)
+     "rebuild-bg": cmd_rebuild_bg, "opposite": cmd_opposite,
+     "share-signs": cmd_share_signs}[a.cmd](a)
 
 
 if __name__ == "__main__":

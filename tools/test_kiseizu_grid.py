@@ -1327,7 +1327,7 @@ def test_工事の島は閉じる車線の側にあり施工箇所を覆う(join
     else:                                       # 頭が交差点の中に掛かる時は停止線の外から絞る
         assert (tip <= -3.0 - 5.0 + 0.05) if dir_ == "始点→終点" else (tip >= 6.0 + 5.0 - 0.05)
     info = plan["island_info"]["工事の島"]
-    tail = info["尻"]
+    tail = info["範囲"][1] if dir_ == "始点→終点" else info["範囲"][0]
     assert not (-3.0 < tail - (5.0 if dir_ == "始点→終点" else -5.0) < 6.0)    # 尻の起点は交差点の中に無い
 
 
@@ -1370,6 +1370,30 @@ def test_反対車線は誘導員と横の道の看板を入れ替える(joint):
     assert g2["東の堤防"][0] > -0.01                              # 角の人は東の車線（工事の島の中）
     sets = {st["side"]: st for st in t["sign_sets"]}
     assert sets["西側"].get("guard") == "西の堤防" and "start" in sets["東側"]
+
+
+@pytest.mark.parametrize("joint,dir_", list(itertools.product(JOINTS, DIRS)))
+def test_反対車線の工事の島は同じ範囲で左右に単純反転(joint, dir_):
+    # 規制替えの手間を最小に：範囲（南北の端）は1回目のまま、車線だけ反対（2026-12-07 ユーザー指摘）
+    s = _cross_site(joint, dir_)
+    w1 = next(i for i in K.site_plan(s)["islands"] if i["name"] == "工事の島")
+    w2 = next(i for i in K.site_plan(K.opposite_site(s))["islands"] if i["name"] == "工事の島")
+    a = sorted((round(-x, 2), round(y, 2)) for x, y in w1["pts"])
+    b = sorted((round(x, 2), round(y, 2)) for x, y in w2["pts"])
+    assert a == b
+
+
+@pytest.mark.parametrize("joint,dir_", list(itertools.product(JOINTS, DIRS)))
+def test_反対車線の停止の島は開いた車線の車が来る側に(joint, dir_):
+    s = _cross_site(joint, dir_)
+    p2 = K.site_plan(K.opposite_site(s))
+    w = next(i for i in p2["islands"] if i["name"] == "工事の島")
+    st = next(i for i in p2["islands"] if i["name"].startswith("小さい島"))
+    wy = [p[1] for p in w["pts"]]; sy = [p[1] for p in st["pts"]]
+    if dir_ == "始点→終点":      # 2回目は南行きを閉じる → 北行きの車を南で止める
+        assert max(sy) <= min(wy) and min(p[0] for p in st["pts"]) <= 0.01 and max(p[0] for p in st["pts"]) <= 0.01
+    else:
+        assert min(sy) >= max(wy) and min(p[0] for p in st["pts"]) >= -0.01
 
 
 def test_交差点をまたがない工事の島には角が無い():
