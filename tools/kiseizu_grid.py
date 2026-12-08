@@ -758,20 +758,31 @@ def vertex_handles(sl, q, name: str, color) -> None:
     from pptx.dml.color import RGBColor
     from pptx.util import Mm, Pt
     r = Mm(HANDLE_MM)
-    def site(a, b):    # 丸のつなぎ目 0 上・1 左・2 下・3 右 のうち相手に向いた所
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        return (3 if dx > 0 else 1) if abs(dx) > abs(dy) else (2 if dy > 0 else 0)
+    import math
+    from lxml import etree
+    from pptx.oxml.ns import qn
+    def site(a, b):
+        """丸のつなぎ目（番号, 位置）。Google スライドの楕円は上から反時計回りに 45° ごとの 8 か所
+        （0 上・2 左・4 下・6 右）。上・左・下・右を 0〜3 と思い込んでいたら線が斜めの点に付き、
+        角が段差になった（2026-12-08、ユーザー「段差になってる」。接続点8b の試験で順番を確かめた）"""
+        ang = math.degrees(math.atan2(-(b[1] - a[1]), b[0] - a[0]))      # 画面は y が下向き
+        k = round(((ang - 90) % 360) / 45) % 8
+        t = math.radians(90 + 45 * k)
+        return k, (a[0] + int(r * math.cos(t)), a[1] - int(r * math.sin(t)))
     dots = []
     for k, (x, y) in enumerate(q):
         o = sl.shapes.add_shape(MSO_SHAPE.OVAL, x - r, y - r, 2 * r, 2 * r); o.name = f"頂点_{name}_{k}"
-        # 島の色で塗った点（白抜きの丸は「変な丸」に見えた、2026-12-08 ユーザー「へんなまるがついてっけど」）
-        # 線と同じ色・線より少し太いだけの点にして、ただの折れ線の角に見せる（「赤い丸がある」と言われた、2026-12-08）
+        # 線と同じ色・縁なしの小さい点にして、ただの折れ線の角に見せる
+        # （白抜きの丸・島の色の 2mm の丸は「変な丸」「赤い丸がある」と言われた、2026-12-08）
         o.fill.solid(); o.fill.fore_color.rgb = color; o.line.fill.background()
         dots.append(o)
     for k in range(len(q)):
         j = (k + 1) % len(q)
-        c = sl.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, 0, 0, 0, 0)
-        c.begin_connect(dots[k], site(q[k], q[j])); c.end_connect(dots[j], site(q[j], q[k]))
+        (ka, pa), (kb, pb) = site(q[k], q[j]), site(q[j], q[k])
+        c = sl.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, pa[0], pa[1], pb[0], pb[1])
+        nv = c._element.find(qn("p:nvCxnSpPr")).find(qn("p:cNvCxnSpPr"))
+        for tag, d, kk in (("a:stCxn", dots[k], ka), ("a:endCxn", dots[j], kb)):
+            nv.append(etree.Element(qn(tag), id=str(d.shape_id), idx=str(kk)))
         c.line.color.rgb = color; c.line.width = Pt(2); c.name = f"辺_{name}_{k}"
     # 線は丸より後ろに（丸をつかみやすく）
     tree = sl.shapes._spTree

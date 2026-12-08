@@ -1644,3 +1644,26 @@ def test_編集用の丸は拡大ページだけ_拡大が無ければ全部(tmp
         fill = [s for s in sl.shapes if s.name == "島_工事の島"]
         want = "拡大" in t or not any("拡大" in x for x in titles)
         assert (len(dots) == 4 and not fill) if want else (not dots and len(fill) == 1)
+
+
+@pytest.mark.parametrize("deg", range(0, 360, 15))
+def test_編集用の線は相手に向いた接続点に付く_Googleの8か所(deg):
+    """Google スライドの楕円の接続点は上から反時計回りに 45° ごとの 8 か所。
+    向きを 15° 刻みで全周回し、線の端が相手側（±22.5° 以内）の接続点に付くことを確かめる（段差の再発防止）"""
+    import math
+    from pptx import Presentation
+    from pptx.dml.color import RGBColor
+    from pptx.oxml.ns import qn
+    from pptx.util import Mm
+    prs = Presentation(); sl = prs.slides.add_slide(prs.slide_layouts[6])
+    a = (Mm(100), Mm(100)); t = math.radians(deg)
+    b = (a[0] + int(Mm(50) * math.cos(t)), a[1] - int(Mm(50) * math.sin(t)))
+    c_ = (a[0] - Mm(30), a[1] + Mm(40))
+    K.vertex_handles(sl, [a, b, c_], "試", RGBColor(255, 0, 0))
+    cx = next(s for s in sl.shapes if s.name == "辺_試_0")
+    st = cx._element.find(qn("p:nvCxnSpPr")).find(qn("p:cNvCxnSpPr")).find(qn("a:stCxn"))
+    k = int(st.get("idx"))
+    assert 0 <= k < 8
+    site_ang = 90 + 45 * k
+    diff = (site_ang - deg + 180) % 360 - 180
+    assert abs(diff) <= 22.5 + 1e-9
