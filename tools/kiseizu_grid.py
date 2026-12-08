@@ -747,7 +747,7 @@ def set_slide_background(sl, prs, crop, L: float, T: float, mw: float, mh: float
     etree.SubElement(bgpr, qn("a:effectLst"))
 
 
-HANDLE_MM = 2.5        # 編集用の頂点の丸の半径（mm）。小さいとマウスで線の端をつかんでしまう
+HANDLE_MM = 2.0        # 編集用の頂点の丸の半径（mm）。小さいとマウスで線の端をつかんでしまう
 
 
 def vertex_handles(sl, q, name: str, color) -> None:
@@ -764,7 +764,8 @@ def vertex_handles(sl, q, name: str, color) -> None:
     dots = []
     for k, (x, y) in enumerate(q):
         o = sl.shapes.add_shape(MSO_SHAPE.OVAL, x - r, y - r, 2 * r, 2 * r); o.name = f"頂点_{name}_{k}"
-        o.fill.solid(); o.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF); o.line.color.rgb = color; o.line.width = Pt(1.5)
+        # 島の色で塗った点（白抜きの丸は「変な丸」に見えた、2026-12-08 ユーザー「へんなまるがついてっけど」）
+        o.fill.solid(); o.fill.fore_color.rgb = color; o.line.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); o.line.width = Pt(0.75)
         dots.append(o)
     for k in range(len(q)):
         j = (k + 1) % len(q)
@@ -1067,14 +1068,17 @@ def cmd_sheet(a) -> None:
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     prs = Presentation(); prs.slide_width, prs.slide_height = Mm(420), Mm(297)
     parts = base / spec["parts"] if spec.get("parts") else None
+    # 頂点の丸は直す時に使う拡大ページだけ（広域に付けると図の邪魔、2026-12-08）。拡大ページが無い plan は全ページ
+    zoomed = {pg["plan"] for pg in spec["pages"] if "拡大" in pg["title"]}
     for pg in spec["pages"]:
         plan = json.loads((base / pg["plan"]).read_text(encoding="utf-8"))
+        edit_here = getattr(a, "editable", False) and ("拡大" in pg["title"] or pg["plan"] not in zoomed)
         r = add_map_page(prs, base / pg["grid"], plan, pg["title"], pg.get("window"), pg.get("margin", 20), parts,
                          pg.get("sign_mm", 14), pg.get("guard_mm", 10), tray=spec.get("tray", True),
                          sign_min=pg.get("sign_min", 0.0), sign_style=pg.get("sign_style", "number"),
                          marker_mm=pg.get("marker_mm", 5.0), devices=pg.get("devices", False),
                          labels=pg.get("labels"), link=pg.get("link", spec.get("link")), notes=pg.get("notes"),
-                         sign_skip=pg.get("sign_skip"), editable=getattr(a, "editable", False), plan_ref=pg["plan"])
+                         sign_skip=pg.get("sign_skip"), editable=edit_here, plan_ref=pg["plan"])
         print(f"  {pg['title']}: x {r['x0']:.0f}〜{r['x1']:.0f}m・y {r['y0']:.0f}〜{r['y1']:.0f}m、1m = {r['scale']:.2f}mm")
     out = base / spec["out"]
     if getattr(a, "editable", False):

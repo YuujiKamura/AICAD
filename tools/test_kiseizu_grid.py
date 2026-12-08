@@ -1626,3 +1626,21 @@ def test_編集用もPDFにできる(tmp_path):
     import pptx_to_pdf
     pptx_to_pdf.convert(tmp_path / "out_編集用.pptx")
     assert (tmp_path / "out_編集用.pdf").stat().st_size > 1000
+
+
+@pytest.mark.parametrize("titles", [["t 広域", "t 拡大"], ["t 拡大", "t 広域"], ["t 広域", "t 広域2"]])
+def test_編集用の丸は拡大ページだけ_拡大が無ければ全部(tmp_path, titles):
+    import types
+    from pptx import Presentation
+    _editable_case(tmp_path, "島", "中", pages=2)
+    spec = json.loads((tmp_path / "spec.json").read_text(encoding="utf-8"))
+    for pg, t in zip(spec["pages"], titles):
+        pg["title"] = t
+    (tmp_path / "spec.json").write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
+    K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json"), editable=True))
+    prs = Presentation(tmp_path / "out_編集用.pptx")
+    for sl, t in zip(prs.slides, titles):
+        dots = [s for s in sl.shapes if s.name.startswith("頂点_")]
+        fill = [s for s in sl.shapes if s.name == "島_工事の島"]
+        want = "拡大" in t or not any("拡大" in x for x in titles)
+        assert (len(dots) == 4 and not fill) if want else (not dots and len(fill) == 1)
