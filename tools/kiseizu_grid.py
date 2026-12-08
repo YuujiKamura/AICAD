@@ -747,7 +747,7 @@ def set_slide_background(sl, prs, crop, L: float, T: float, mw: float, mh: float
     etree.SubElement(bgpr, qn("a:effectLst"))
 
 
-HANDLE_MM = 2.0        # 編集用の頂点の丸の半径（mm）。小さいとマウスで線の端をつかんでしまう
+HANDLE_MM = 1.2        # 編集用の頂点の丸の半径（mm）。小さいとマウスで線の端をつかんでしまう
 
 
 def vertex_handles(sl, q, name: str, color) -> None:
@@ -765,7 +765,8 @@ def vertex_handles(sl, q, name: str, color) -> None:
     for k, (x, y) in enumerate(q):
         o = sl.shapes.add_shape(MSO_SHAPE.OVAL, x - r, y - r, 2 * r, 2 * r); o.name = f"頂点_{name}_{k}"
         # 島の色で塗った点（白抜きの丸は「変な丸」に見えた、2026-12-08 ユーザー「へんなまるがついてっけど」）
-        o.fill.solid(); o.fill.fore_color.rgb = color; o.line.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); o.line.width = Pt(0.75)
+        # 線と同じ色・線より少し太いだけの点にして、ただの折れ線の角に見せる（「赤い丸がある」と言われた、2026-12-08）
+        o.fill.solid(); o.fill.fore_color.rgb = color; o.line.fill.background()
         dots.append(o)
     for k in range(len(q)):
         j = (k + 1) % len(q)
