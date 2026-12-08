@@ -746,12 +746,42 @@ def set_slide_background(sl, prs, crop, L: float, T: float, mw: float, mh: float
     etree.SubElement(etree.SubElement(bf, qn("a:stretch")), qn("a:fillRect"))
     etree.SubElement(bgpr, qn("a:effectLst"))
 
+
+HANDLE_MM = 2.5        # 編集用の頂点の丸の半径（mm）。小さいとマウスで線の端をつかんでしまう
+
+
+def vertex_handles(sl, q, name: str, color) -> None:
+    """Google スライドで形を直せる島：頂点ごとの丸と、丸どうしをつなぐ線（コネクタ）。
+    取り込んだ多角形は Google スライドで頂点を動かせない（2026-12-08、ユーザー「頂点移動ができない」）。
+    丸は図形として動かせ、つないだ線がついてくる。丸の名前「頂点_<name>_<番号>」を pull-slides が読む"""
+    from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+    from pptx.dml.color import RGBColor
+    from pptx.util import Mm, Pt
+    r = Mm(HANDLE_MM)
+    def site(a, b):    # 丸のつなぎ目 0 上・1 左・2 下・3 右 のうち相手に向いた所
+        dx, dy = b[0] - a[0], b[1] - a[1]
+        return (3 if dx > 0 else 1) if abs(dx) > abs(dy) else (2 if dy > 0 else 0)
+    dots = []
+    for k, (x, y) in enumerate(q):
+        o = sl.shapes.add_shape(MSO_SHAPE.OVAL, x - r, y - r, 2 * r, 2 * r); o.name = f"頂点_{name}_{k}"
+        o.fill.solid(); o.fill.fore_color.rgb = RGBColor(0xFF, 0xFF, 0xFF); o.line.color.rgb = color; o.line.width = Pt(1.5)
+        dots.append(o)
+    for k in range(len(q)):
+        j = (k + 1) % len(q)
+        c = sl.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, 0, 0, 0, 0)
+        c.begin_connect(dots[k], site(q[k], q[j])); c.end_connect(dots[j], site(q[j], q[k]))
+        c.line.color.rgb = color; c.line.width = Pt(2); c.name = f"辺_{name}_{k}"
+    # 線は丸より後ろに（丸をつかみやすく）
+    tree = sl.shapes._spTree
+    for o in dots:
+        tree.remove(o._element); tree.append(o._element)
+
 def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margin: float = 20,
                  parts: Path | None = None, sign_mm: float = 14, guard_mm: float = 10,
                  frame=(10.0, 14.0, 400.0, 205.0), tray: bool = False, sign_min: float = 0.0,
                  sign_style: str = "number", marker_mm: float = 5.0, devices: bool = False,
                  labels: list | None = None, link: str | None = None, notes: list | None = None,
-                 sign_skip: list | None = None) -> dict:
+                 sign_skip: list | None = None, editable: bool = False, plan_ref: str | None = None) -> dict:
     """1ページ：背景の写真（方眼の m で切り出し）＋島・誘導員・看板。看板は足元（画像の下の真ん中）が点。"""
     from pptx.dml.color import RGBColor
     from pptx.enum.text import PP_ALIGN
@@ -807,7 +837,13 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
         lx, ty = Emu(cx).mm - w / 2, Emu(cy).mm - (h if foot else h / 2)
         return L <= lx and lx + w <= L + mw and T <= ty and ty + h <= T + mh
 
+    if editable and plan_ref:   # 図の m と紙の mm の対応。pull-slides が頂点の丸を m に戻すのに使う
+        sl.notes_slide.notes_text_frame.text = json.dumps({"kiseizu": {"plan": plan_ref, "x0": x0, "y1": y1, "L": L, "T": T,
+                                                                       "scale": scale}}, ensure_ascii=False)
     for i in plan.get("islands", []):
+        if editable and Polygon(i["pts"]).buffer(0).within(win):
+            vertex_handles(sl, [P(x, y) for x, y in i["pts"]], f"島_{i['name']}", RGBColor(0xE0, 0x00, 0x00))
+            continue
         poly = Polygon(i["pts"]).buffer(0).intersection(win)    # 枠の外へ出る所は切る
         if poly.is_empty or poly.geom_type != "Polygon":
             continue
@@ -821,6 +857,9 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
     # 施工範囲（依頼資料の寸法の帯など）。島の上に青で重ね、島が覆えているかを図で見せる
     # （2026-12-07 中之瀬橋、ユーザー「施工範囲を覆ってないだろがアホか」）。plan の "areas": [{"name", "pts"}]
     for ar in plan.get("areas", []):
+        if editable and Polygon(ar["pts"]).buffer(0).within(win):
+            vertex_handles(sl, [P(x, y) for x, y in ar["pts"]], f"範囲_{ar['name']}", RGBColor(0x00, 0x3C, 0xFF))
+            continue
         poly = Polygon(ar["pts"]).buffer(0).intersection(win)
         if poly.is_empty or poly.geom_type != "Polygon":
             continue
@@ -977,6 +1016,49 @@ def cmd_bg_to_slide(a) -> None:
                 sh._element.getparent().remove(sh._element); n += 1
     prs.save(a.out or a.pptx); print(f"背景に移した写真 {n} 枚 → {a.out or a.pptx}")
 
+
+def cmd_pull_slides(a) -> None:
+    """Google スライドで直した編集用 pptx（ダウンロードしたもの）の頂点の丸を読み、配置表（plan）の島・範囲の点に書き戻す。
+    同じ島が複数ページにある時は、元から一番動いたページを採る"""
+    from pptx import Presentation
+    spec_path = Path(a.spec); base = spec_path.parent
+    found = {}                                           # (plan, 種別, 名前) → [(動いた量, pts, ページ)]
+    for n, sl in enumerate(Presentation(a.pptx).slides, 1):
+        try:
+            meta = json.loads(sl.notes_slide.notes_text_frame.text)["kiseizu"]
+        except Exception:
+            continue
+        groups = {}
+        for sh in sl.shapes:
+            if not sh.name.startswith("頂点_"):
+                continue
+            head, k = sh.name.rsplit("_", 1)
+            kind, nm = head[len("頂点_"):].split("_", 1)
+            cx, cy = (sh.left + sh.width / 2) / 36000, (sh.top + sh.height / 2) / 36000
+            x = meta["x0"] + (cx - meta["L"]) / meta["scale"]; y = meta["y1"] - (cy - meta["T"]) / meta["scale"]
+            groups.setdefault((kind, nm), []).append((int(k), [round(x, 3), round(y, 3)]))
+        plan = json.loads((base / meta["plan"]).read_text(encoding="utf-8"))
+        for (kind, nm), lst in groups.items():
+            pts = [p for _, p in sorted(lst)]
+            key = "islands" if kind == "島" else "areas"
+            orig = next((o["pts"] for o in plan.get(key, []) if o["name"] == nm), None)
+            if orig is None:
+                continue
+            moved = max(math.dist(p, q) for p, q in zip(pts, orig)) if len(pts) == len(orig) else float("inf")
+            found.setdefault((meta["plan"], key, nm), []).append((moved, pts, n))
+    for (pf, key, nm), cands in found.items():
+        moved, pts, n = max(cands, key=lambda c: c[0])
+        if moved < 0.01:
+            continue
+        others = [c for c in cands if c[2] != n and c[0] >= 0.01]
+        p = base / pf; plan = json.loads(p.read_text(encoding="utf-8"))
+        for o in plan[key]:
+            if o["name"] == nm:
+                o["pts"] = pts
+        p.write_text(json.dumps(plan, ensure_ascii=False, indent=1), encoding="utf-8")
+        warn = f"（ほかのページ {[c[2] for c in others]} でも動いていたが採らなかった）" if others else ""
+        print(f"{pf} {key} {nm}: {n}ページ目の形を採った、最大 {moved:.2f}m 動いた{warn}")
+
 def cmd_sheet(a) -> None:
     """ページの並びを書いた JSON（正本）から、規制図の pptx を作る。パスは JSON のある場所から見た相対"""
     from pptx import Presentation
@@ -992,9 +1074,11 @@ def cmd_sheet(a) -> None:
                          sign_min=pg.get("sign_min", 0.0), sign_style=pg.get("sign_style", "number"),
                          marker_mm=pg.get("marker_mm", 5.0), devices=pg.get("devices", False),
                          labels=pg.get("labels"), link=pg.get("link", spec.get("link")), notes=pg.get("notes"),
-                         sign_skip=pg.get("sign_skip"))
+                         sign_skip=pg.get("sign_skip"), editable=getattr(a, "editable", False), plan_ref=pg["plan"])
         print(f"  {pg['title']}: x {r['x0']:.0f}〜{r['x1']:.0f}m・y {r['y0']:.0f}〜{r['y1']:.0f}m、1m = {r['scale']:.2f}mm")
     out = base / spec["out"]
+    if getattr(a, "editable", False):
+        out = out.with_name(out.stem + "_編集用.pptx")
     prs.save(out); print(f"→ {out}")
 
 
@@ -2228,6 +2312,9 @@ def main() -> None:
     x.add_argument("--window", type=float, nargs=4, help="x0 y0 x1 y1（m）"); x.add_argument("--margin", type=float, default=20)
     x.add_argument("--parts", help="部品の画像のフォルダ（誘導員.png・看板）"); x.add_argument("--guard-mm", type=float, default=10)
     sh = sp.add_parser("sheet", help="ページの並びを書いた JSON から規制図の pptx を作る"); sh.add_argument("spec")
+    sh.add_argument("--editable", action="store_true", help="島・範囲を頂点の丸と線で描く Google スライド編集用（<out>_編集用.pptx）")
+    ps = sp.add_parser("pull-slides", help="Google スライドで直した編集用 pptx の頂点を配置表に書き戻す")
+    ps.add_argument("pptx"); ps.add_argument("spec")
     bs = sp.add_parser("bg-to-slide", help="できている pptx の航空写真をスライドの背景に移す（Google スライドで島を選べるように）")
     bs.add_argument("pptx"); bs.add_argument("--out")
     s = sp.add_parser("islands", help="現場の基準（site.json）から島・誘導員・基準線の配置表を作る")
@@ -2244,7 +2331,7 @@ def main() -> None:
     v.add_argument("--no-islands", action="store_true", help="島と誘導員を描かない（基準線だけ確かめる）")
     a = ap.parse_args()
     {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
-     "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "bg-to-slide": cmd_bg_to_slide, "preview": cmd_preview,
+     "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "bg-to-slide": cmd_bg_to_slide, "pull-slides": cmd_pull_slides, "preview": cmd_preview,
      "rebuild-bg": cmd_rebuild_bg, "opposite": cmd_opposite,
      "share-signs": cmd_share_signs}[a.cmd](a)
 

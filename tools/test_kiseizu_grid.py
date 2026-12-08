@@ -1570,3 +1570,59 @@ def test_bg_to_slide_は写真だけ背景に移し他の図形は残す(tmp_pat
     assert [s.name for s in sl2.shapes] == before
     from lxml import etree
     assert sl2._element.find(".//{http://schemas.openxmlformats.org/drawingml/2006/main}blipFill/{http://schemas.openxmlformats.org/drawingml/2006/main}blip") is not None
+
+
+def _editable_case(tmp_path, kind, where, pages=1):
+    import types
+    from PIL import Image
+    g = tmp_path / "g"; g.mkdir()
+    Image.new("RGB", (400, 400), (128, 128, 128)).save(g / "background.png")
+    (g / "grid.json").write_text(json.dumps({"name": "t", "lat0": 33, "lon0": 130.7, "half_w": 40, "half_h": 40, "res": 0.2,
+                                             "background": "background.png", "sources": ["テスト"]}), encoding="utf-8")
+    x0 = {"中": -5.0, "半分外": 35.0}[where]   # 窓は紙の縦横比で広がるが方眼の端（±40m）で止まる
+    pts = [[x0, -2.0], [x0 + 8, -3.0], [x0 + 10, 2.0], [x0 + 1, 3.0]]
+    plan = {"islands": [], "guards": [], "lines": [], "signs": [], "areas": []}
+    plan["islands" if kind == "島" else "areas"].append({"name": "工事の島", "pts": pts})
+    (tmp_path / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    pg = {"title": "t", "grid": "g", "plan": "plan.json", "window": [-20, -20, 20, 20]}
+    (tmp_path / "spec.json").write_text(json.dumps({"out": "out.pptx", "pages": [pg] * pages}, ensure_ascii=False), encoding="utf-8")
+    K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json"), editable=True))
+    return pts
+
+
+@pytest.mark.parametrize("kind,where,move", list(itertools.product(["島", "範囲"], ["中", "半分外"], ["なし", "1点", "2ページとも"])))
+def test_編集用は頂点の丸で描き_動かした丸を配置表に戻す(tmp_path, kind, where, move):
+    import types
+    from pptx import Presentation
+    from pptx.util import Mm
+    pts = _editable_case(tmp_path, kind, where, pages=2 if move == "2ページとも" else 1)
+    out = tmp_path / "out_編集用.pptx"
+    prs = Presentation(out)
+    dots = [[s for s in sl.shapes if s.name.startswith("頂点_")] for sl in prs.slides]
+    if where == "半分外":                        # 枠からはみ出す形は丸にしない（切った形を書き戻すと元が壊れる）
+        assert all(not d for d in dots); return
+    pre = "島" if kind == "島" else "範囲"
+    assert sorted(s.name for s in dots[0]) == sorted(f"頂点_{pre}_工事の島_{k}" for k in range(4))
+    assert len([s for s in prs.slides[0].shapes if s.name.startswith("辺_")]) == 4
+    if move != "なし":
+        d = next(s for s in dots[0] if s.name.endswith("_1")); d.left += Mm(10)
+        if move == "2ページとも":
+            d2 = next(s for s in dots[1] if s.name.endswith("_1")); d2.left += Mm(4)
+        prs.save(out)
+    K.cmd_pull_slides(types.SimpleNamespace(pptx=str(out), spec=str(tmp_path / "spec.json")))
+    plan = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))
+    got = plan["islands" if kind == "島" else "areas"][0]["pts"]
+    scale = json.loads(prs.slides[0].notes_slide.notes_text_frame.text)["kiseizu"]["scale"]
+    for k, (p, q) in enumerate(zip(got, pts)):
+        dx = 10 / scale if (k == 1 and move != "なし") else 0.0
+        assert abs(p[0] - (q[0] + dx)) < 0.01 and abs(p[1] - q[1]) < 0.01
+
+
+def test_編集用もPDFにできる(tmp_path):
+    import sys
+    from pathlib import Path
+    _editable_case(tmp_path, "島", "中")
+    sys.path.insert(0, str(Path.home() / "construction-skills" / "kiseizu-shitaji" / "scripts"))
+    import pptx_to_pdf
+    pptx_to_pdf.convert(tmp_path / "out_編集用.pptx")
+    assert (tmp_path / "out_編集用.pdf").stat().st_size > 1000
