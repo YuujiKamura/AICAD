@@ -1027,10 +1027,20 @@ def cmd_pull_slides(a) -> None:
         except Exception:
             continue
         groups = {}
-        for sh in sl.shapes:
-            if sh.name not in meta.get("edit", []):     # 直せる形として出したものだけ（切った形は読まない）
-                continue
-            kind, nm = sh.name.split("_", 1)
+        edit = meta.get("edit", [])
+        named = [(sh.name, sh) for sh in sl.shapes if sh.name in edit]     # 直せる形として出したものだけ（切った形は読まない）
+        if not named and edit:
+            # Google スライドで直して保存し直すと図形の名前が「Google Shape;165;p2」に変わる（2026-12-08 中之瀬橋で実際に起きた）。
+            # 多角形（custGeom）は描いた順のまま残るので、数が edit と同じ時だけ順番で対応させる
+            from pptx.oxml.ns import qn
+            polys = [sh for sh in sl.shapes if sh._element.find(qn("p:spPr")) is not None
+                     and sh._element.find(qn("p:spPr")).find(qn("a:custGeom")) is not None]
+            if len(polys) == len(edit):
+                named = list(zip(edit, polys))
+            else:
+                print(f"  {n}ページ: 直せる形 {len(edit)} 個に対し多角形が {len(polys)} 個。名前が無いので読まない", file=sys.stderr)
+        for name, sh in named:
+            kind, nm = name.split("_", 1)
             pts = [[round(meta["x0"] + (cx - meta["L"]) / meta["scale"], 3), round(meta["y1"] - (cy - meta["T"]) / meta["scale"], 3)]
                    for cx, cy in polygon_points(sh)]
             if len(pts) >= 3:

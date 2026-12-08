@@ -1601,7 +1601,9 @@ def _move_vertex(sh, k, dx_emu, which="両方"):
 
 
 @pytest.mark.parametrize("kind,where,move", list(itertools.product(["島", "範囲"], ["中", "半分外"], ["なし", "1点", "始点両方", "始点の先だけ", "始点の後だけ", "2ページとも"])))
-def test_編集用は閉じない多角形で描き_動かした頂点を配置表に戻す(tmp_path, kind, where, move):
+@pytest.mark.parametrize("renamed", [False, True])
+def test_編集用は閉じない多角形で描き_動かした頂点を配置表に戻す(tmp_path, kind, where, move, renamed):
+    """renamed: Google スライドで保存し直すと図形の名前が「Google Shape;N;pK」に変わる（2026-12-08 中之瀬橋）。名前が無くても描いた順で読む"""
     import types
     from pptx import Presentation
     from pptx.oxml.ns import qn
@@ -1622,6 +1624,11 @@ def test_編集用は閉じない多角形で描き_動かした頂点を配置�
         _move_vertex(shapes[0], k, Mm(10), {"始点の先だけ": "先", "始点の後だけ": "後"}.get(move, "両方"))
         if move == "2ページとも":
             _move_vertex(shapes[1], k, Mm(4))
+    if renamed:
+        for j, sl in enumerate(prs.slides):
+            for i, s_ in enumerate(sl.shapes):
+                s_.name = f"Google Shape;{100 + i};p{j + 1}"
+    if move != "なし" or renamed:
         prs.save(out)
     K.cmd_pull_slides(types.SimpleNamespace(pptx=str(out), spec=str(tmp_path / "spec.json")))
     got = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))["islands" if kind == "島" else "areas"][0]["pts"]
@@ -1694,3 +1701,24 @@ def test_編集用の直せる形は拡大ページだけ_拡大が無ければ�
         edit = json.loads(note)["kiseizu"]["edit"] if note else []
         assert len(sh) == 1 and edit == (["島_工事の島"] if want else [])
         assert len(list(sh[0]._element.iter(qn("a:close")))) == (0 if want else 1)
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_名前が消えて多角形の数が合わない時は読まない(tmp_path, extra):
+    """名前が消え、直せる形の数と多角形の数が違う時は、取り違えるので配置表を変えない（extra=0 は合う時の対照）"""
+    import types
+    from pptx import Presentation
+    from pptx.util import Mm
+    pts = _editable_case(tmp_path, "島", "中", pages=1)
+    out = tmp_path / "out_編集用.pptx"
+    prs = Presentation(out); sl = prs.slides[0]
+    sh = next(s for s in sl.shapes if s.name == "島_工事の島")
+    _move_vertex(sh, 1, Mm(10))
+    if extra:
+        fb = sl.shapes.build_freeform(Mm(1), Mm(1), scale=1.0); fb.add_line_segments([(Mm(5), Mm(1)), (Mm(5), Mm(5))]); fb.convert_to_shape()
+    for i, s_ in enumerate(sl.shapes):
+        s_.name = f"Google Shape;{100 + i};p1"
+    prs.save(out)
+    K.cmd_pull_slides(types.SimpleNamespace(pptx=str(out), spec=str(tmp_path / "spec.json")))
+    got = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))["islands"][0]["pts"]
+    assert (got == pts) == bool(extra)
