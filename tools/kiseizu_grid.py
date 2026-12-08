@@ -747,47 +747,49 @@ def set_slide_background(sl, prs, crop, L: float, T: float, mw: float, mh: float
     etree.SubElement(bgpr, qn("a:effectLst"))
 
 
-HANDLE_MM = 1.2        # 編集用の頂点の丸の半径（mm）。小さいとマウスで線の端をつかんでしまう
-
-
-def vertex_handles(sl, q, name: str, color) -> None:
-    """Google スライドで形を直せる島：頂点ごとの丸と、丸どうしをつなぐ線（コネクタ）。
-    取り込んだ多角形は Google スライドで頂点を動かせない（2026-12-08、ユーザー「頂点移動ができない」）。
-    丸は図形として動かせ、つないだ線がついてくる。丸の名前「頂点_<name>_<番号>」を pull-slides が読む"""
-    from pptx.enum.shapes import MSO_CONNECTOR, MSO_SHAPE
+def draw_polygon(sl, q, name: str, kind: str, editable: bool = False):
+    """島（kind="島"、黄の塗り＋赤枠）か施工範囲（kind="範囲"、青）を多角形で描く。q はスライド上の EMU の点列。
+    editable のときは Google スライドで「頂点を編集」して角を動かせる形にする：
+    パスの終わりに閉じる命令（a:close）があると、Google スライドは頂点を表示しても動かせない
+    （2026-12-08 に close あり／なし・正規化座標・塗りなし・始点重複＋close を並べて試し、close の有無だけで決まると確かめた。
+    ユーザー「取り込んだ多角形の頂点を動かせないの時点でおかしいと思わないのか？」）。
+    close を使わず始点へ線で戻すので、始点の角だけ点が2つ重なる（片方だけ動かすと角が割れて見える）。
+    辺の中点をつなぎ目にする案は、隣の角を動かすと辺がつなぎ目で折れるので採らなかった。
+    pull-slides は、始点の2つが離れていたら動いた方を採る"""
     from pptx.dml.color import RGBColor
-    from pptx.util import Mm, Pt
-    r = Mm(HANDLE_MM)
-    import math
-    from lxml import etree
     from pptx.oxml.ns import qn
-    def site(a, b):
-        """丸のつなぎ目（番号, 位置）。Google スライドの楕円は上から反時計回りに 45° ごとの 8 か所
-        （0 上・2 左・4 下・6 右）。上・左・下・右を 0〜3 と思い込んでいたら線が斜めの点に付き、
-        角が段差になった（2026-12-08、ユーザー「段差になってる」。接続点8b の試験で順番を確かめた）"""
-        ang = math.degrees(math.atan2(-(b[1] - a[1]), b[0] - a[0]))      # 画面は y が下向き
-        k = round(((ang - 90) % 360) / 45) % 8
-        t = math.radians(90 + 45 * k)
-        return k, (a[0] + int(r * math.cos(t)), a[1] - int(r * math.sin(t)))
-    dots = []
-    for k, (x, y) in enumerate(q):
-        o = sl.shapes.add_shape(MSO_SHAPE.OVAL, x - r, y - r, 2 * r, 2 * r); o.name = f"頂点_{name}_{k}"
-        # 線と同じ色・縁なしの小さい点にして、ただの折れ線の角に見せる
-        # （白抜きの丸・島の色の 2mm の丸は「変な丸」「赤い丸がある」と言われた、2026-12-08）
-        o.fill.solid(); o.fill.fore_color.rgb = color; o.line.fill.background()
-        dots.append(o)
-    for k in range(len(q)):
-        j = (k + 1) % len(q)
-        (ka, pa), (kb, pb) = site(q[k], q[j]), site(q[j], q[k])
-        c = sl.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, pa[0], pa[1], pb[0], pb[1])
-        nv = c._element.find(qn("p:nvCxnSpPr")).find(qn("p:cNvCxnSpPr"))
-        for tag, d, kk in (("a:stCxn", dots[k], ka), ("a:endCxn", dots[j], kb)):
-            nv.append(etree.Element(qn(tag), id=str(d.shape_id), idx=str(kk)))
-        c.line.color.rgb = color; c.line.width = Pt(2); c.name = f"辺_{name}_{k}"
-    # 線は丸より後ろに（丸をつかみやすく）
-    tree = sl.shapes._spTree
-    for o in dots:
-        tree.remove(o._element); tree.append(o._element)
+    from pptx.util import Pt
+    path = list(q) + [q[0]] if editable else list(q)
+    fb = sl.shapes.build_freeform(*path[0], scale=1.0)
+    fb.add_line_segments(path[1:], close=not editable)
+    shp = fb.convert_to_shape(); shp.name = f"{kind}_{name}"
+    fill, line, alpha, width = (((0xFF, 0xC0, 0x00), (0xE0, 0x00, 0x00), "45000", 2) if kind == "島" else
+                                ((0x00, 0x78, 0xFF), (0x00, 0x3C, 0xFF), "60000", 1))
+    shp.fill.solid(); shp.fill.fore_color.rgb = RGBColor(*fill)
+    clr = shp.fill._xPr.find(qn("a:solidFill"))[0]; clr.append(clr.makeelement(qn("a:alpha"), {"val": alpha}))
+    shp.line.color.rgb = RGBColor(*line); shp.line.width = Pt(width)
+    return shp
+
+def polygon_points(sh) -> list:
+    """図形の多角形（custGeom の moveTo/lnTo）の点を、スライド上の mm で返す。Google スライドが書き出した pptx も読む。
+    終点が始点と重なれば1つにする（重なっていなければそのまま返す。どちらを採るかは pull-slides が決める）"""
+    from pptx.oxml.ns import qn
+    g = sh._element.spPr.find(qn("a:custGeom"))
+    xfrm = sh._element.spPr.find(qn("a:xfrm"))
+    if g is None or xfrm is None:
+        return []
+    off, ext = xfrm.find(qn("a:off")), xfrm.find(qn("a:ext"))
+    ox, oy, cx, cy = int(off.get("x")), int(off.get("y")), int(ext.get("cx")), int(ext.get("cy"))
+    pts = []
+    for path in g.find(qn("a:pathLst")):
+        w = int(path.get("w") or cx) or 1; h = int(path.get("h") or cy) or 1
+        for el in path:
+            if el.tag in (qn("a:moveTo"), qn("a:lnTo")):
+                pt = el.find(qn("a:pt"))
+                pts.append(((ox + int(pt.get("x")) * cx / w) / 36000, (oy + int(pt.get("y")) * cy / h) / 36000))
+    if len(pts) > 1 and math.dist(pts[0], pts[-1]) < 0.05:
+        pts.pop()
+    return pts
 
 def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margin: float = 20,
                  parts: Path | None = None, sign_mm: float = 14, guard_mm: float = 10,
@@ -850,39 +852,22 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
         lx, ty = Emu(cx).mm - w / 2, Emu(cy).mm - (h if foot else h / 2)
         return L <= lx and lx + w <= L + mw and T <= ty and ty + h <= T + mh
 
-    if editable and plan_ref:   # 図の m と紙の mm の対応。pull-slides が頂点の丸を m に戻すのに使う
-        sl.notes_slide.notes_text_frame.text = json.dumps({"kiseizu": {"plan": plan_ref, "x0": x0, "y1": y1, "L": L, "T": T,
-                                                                       "scale": scale}}, ensure_ascii=False)
-    for i in plan.get("islands", []):
-        if editable and Polygon(i["pts"]).buffer(0).within(win):
-            vertex_handles(sl, [P(x, y) for x, y in i["pts"]], f"島_{i['name']}", RGBColor(0xE0, 0x00, 0x00))
-            continue
-        poly = Polygon(i["pts"]).buffer(0).intersection(win)    # 枠の外へ出る所は切る
-        if poly.is_empty or poly.geom_type != "Polygon":
-            continue
-        q = [P(x, y) for x, y in list(poly.exterior.coords)[:-1]]
-        fb = sl.shapes.build_freeform(*q[0], scale=1.0)
-        fb.add_line_segments(q[1:], close=True)
-        shp = fb.convert_to_shape(); shp.name = f"島_{i['name']}"
-        shp.fill.solid(); shp.fill.fore_color.rgb = RGBColor(0xFF, 0xC0, 0x00)
-        clr = shp.fill._xPr.find(qn("a:solidFill"))[0]; clr.append(clr.makeelement(qn("a:alpha"), {"val": "45000"}))
-        shp.line.color.rgb = RGBColor(0xE0, 0x00, 0x00); shp.line.width = Pt(2)
-    # 施工範囲（依頼資料の寸法の帯など）。島の上に青で重ね、島が覆えているかを図で見せる
+    # 施工範囲（依頼資料の寸法の帯など）は島の上に青で重ね、島が覆えているかを図で見せる
     # （2026-12-07 中之瀬橋、ユーザー「施工範囲を覆ってないだろがアホか」）。plan の "areas": [{"name", "pts"}]
-    for ar in plan.get("areas", []):
-        if editable and Polygon(ar["pts"]).buffer(0).within(win):
-            vertex_handles(sl, [P(x, y) for x, y in ar["pts"]], f"範囲_{ar['name']}", RGBColor(0x00, 0x3C, 0xFF))
-            continue
-        poly = Polygon(ar["pts"]).buffer(0).intersection(win)
-        if poly.is_empty or poly.geom_type != "Polygon":
-            continue
-        q = [P(x, y) for x, y in list(poly.exterior.coords)[:-1]]
-        fb = sl.shapes.build_freeform(*q[0], scale=1.0)
-        fb.add_line_segments(q[1:], close=True)
-        shp = fb.convert_to_shape(); shp.name = f"範囲_{ar['name']}"
-        shp.fill.solid(); shp.fill.fore_color.rgb = RGBColor(0x00, 0x78, 0xFF)
-        clr = shp.fill._xPr.find(qn("a:solidFill"))[0]; clr.append(clr.makeelement(qn("a:alpha"), {"val": "60000"}))
-        shp.line.color.rgb = RGBColor(0x00, 0x3C, 0xFF); shp.line.width = Pt(1)
+    edit_names = []
+    for key, kind in (("islands", "島"), ("areas", "範囲")):
+        for o in plan.get(key, []):
+            full = Polygon(o["pts"]).buffer(0)
+            if editable and full.within(win):      # 枠に収まる形だけ直せる形に（切った形を書き戻すと元が壊れる）
+                edit_names.append(draw_polygon(sl, [P(x, y) for x, y in o["pts"]], o["name"], kind, editable=True).name)
+                continue
+            poly = full.intersection(win)          # 枠の外へ出る所は切る
+            if poly.is_empty or poly.geom_type != "Polygon":
+                continue
+            draw_polygon(sl, [P(x, y) for x, y in list(poly.exterior.coords)[:-1]], o["name"], kind)
+    if editable and plan_ref:   # 図の m と紙の mm の対応と、直せる形の名前。pull-slides が使う
+        sl.notes_slide.notes_text_frame.text = json.dumps({"kiseizu": {"plan": plan_ref, "x0": x0, "y1": y1, "L": L, "T": T,
+                                                                       "scale": scale, "edit": edit_names}}, ensure_ascii=False)
     gimg = parts / "誘導員.png" if parts else None
     occupied = []                                          # 丸番号を重ねない箱（mm）：誘導員の絵・置いた丸
     for gd in plan.get("guards", []):
@@ -1031,7 +1016,7 @@ def cmd_bg_to_slide(a) -> None:
 
 
 def cmd_pull_slides(a) -> None:
-    """Google スライドで直した編集用 pptx（ダウンロードしたもの）の頂点の丸を読み、配置表（plan）の島・範囲の点に書き戻す。
+    """Google スライドで直した編集用 pptx（ダウンロードしたもの）の島・範囲の多角形の頂点を読み、配置表（plan）の島・範囲の点に書き戻す。
     同じ島が複数ページにある時は、元から一番動いたページを採る"""
     from pptx import Presentation
     spec_path = Path(a.spec); base = spec_path.parent
@@ -1043,20 +1028,25 @@ def cmd_pull_slides(a) -> None:
             continue
         groups = {}
         for sh in sl.shapes:
-            if not sh.name.startswith("頂点_"):
+            if sh.name not in meta.get("edit", []):     # 直せる形として出したものだけ（切った形は読まない）
                 continue
-            head, k = sh.name.rsplit("_", 1)
-            kind, nm = head[len("頂点_"):].split("_", 1)
-            cx, cy = (sh.left + sh.width / 2) / 36000, (sh.top + sh.height / 2) / 36000
-            x = meta["x0"] + (cx - meta["L"]) / meta["scale"]; y = meta["y1"] - (cy - meta["T"]) / meta["scale"]
-            groups.setdefault((kind, nm), []).append((int(k), [round(x, 3), round(y, 3)]))
+            kind, nm = sh.name.split("_", 1)
+            pts = [[round(meta["x0"] + (cx - meta["L"]) / meta["scale"], 3), round(meta["y1"] - (cy - meta["T"]) / meta["scale"], 3)]
+                   for cx, cy in polygon_points(sh)]
+            if len(pts) >= 3:
+                groups[(kind, nm)] = pts
         plan = json.loads((base / meta["plan"]).read_text(encoding="utf-8"))
-        for (kind, nm), lst in groups.items():
-            pts = [p for _, p in sorted(lst)]
+        for (kind, nm), pts in groups.items():
             key = "islands" if kind == "島" else "areas"
             orig = next((o["pts"] for o in plan.get(key, []) if o["name"] == nm), None)
             if orig is None:
                 continue
+            if len(pts) == len(orig) + 1:    # 始点の角の2つの点の片方だけ動かした：動いた方を採る
+                ref = min(orig, key=lambda o: math.dist(o, pts[0]) + math.dist(o, pts[-1]))
+                pts = pts[:-1] if math.dist(pts[0], ref) >= math.dist(pts[-1], ref) else pts[-1:] + pts[1:-1]
+            if len(pts) == len(orig):    # Google が書き出し直すと始点が変わることがあるので、元の並びに一番合う回し方にそろえる
+                pts = min((pts[r:] + pts[:r] for r in range(len(pts))),
+                          key=lambda c: sum(math.dist(p, q) for p, q in zip(c, orig)))
             moved = max(math.dist(p, q) for p, q in zip(pts, orig)) if len(pts) == len(orig) else float("inf")
             found.setdefault((meta["plan"], key, nm), []).append((moved, pts, n))
     for (pf, key, nm), cands in found.items():
@@ -1080,7 +1070,7 @@ def cmd_sheet(a) -> None:
     spec = json.loads(spec_path.read_text(encoding="utf-8"))
     prs = Presentation(); prs.slide_width, prs.slide_height = Mm(420), Mm(297)
     parts = base / spec["parts"] if spec.get("parts") else None
-    # 頂点の丸は直す時に使う拡大ページだけ（広域に付けると図の邪魔、2026-12-08）。拡大ページが無い plan は全ページ
+    # 直せる形にするのは直す時に使う拡大ページだけ（2026-12-08）。拡大ページが無い plan は全ページ
     zoomed = {pg["plan"] for pg in spec["pages"] if "拡大" in pg["title"]}
     for pg in spec["pages"]:
         plan = json.loads((base / pg["plan"]).read_text(encoding="utf-8"))
@@ -2328,7 +2318,7 @@ def main() -> None:
     x.add_argument("--window", type=float, nargs=4, help="x0 y0 x1 y1（m）"); x.add_argument("--margin", type=float, default=20)
     x.add_argument("--parts", help="部品の画像のフォルダ（誘導員.png・看板）"); x.add_argument("--guard-mm", type=float, default=10)
     sh = sp.add_parser("sheet", help="ページの並びを書いた JSON から規制図の pptx を作る"); sh.add_argument("spec")
-    sh.add_argument("--editable", action="store_true", help="島・範囲を頂点の丸と線で描く Google スライド編集用（<out>_編集用.pptx）")
+    sh.add_argument("--editable", action="store_true", help="島・範囲を Google スライドで頂点を動かせる多角形で描く編集用（<out>_編集用.pptx）")
     ps = sp.add_parser("pull-slides", help="Google スライドで直した編集用 pptx の頂点を配置表に書き戻す")
     ps.add_argument("pptx"); ps.add_argument("spec")
     bs = sp.add_parser("bg-to-slide", help="できている pptx の航空写真をスライドの背景に移す（Google スライドで島を選べるように）")

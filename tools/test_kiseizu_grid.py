@@ -1590,32 +1590,79 @@ def _editable_case(tmp_path, kind, where, pages=1):
     return pts
 
 
-@pytest.mark.parametrize("kind,where,move", list(itertools.product(["島", "範囲"], ["中", "半分外"], ["なし", "1点", "2ページとも"])))
-def test_編集用は頂点の丸で描き_動かした丸を配置表に戻す(tmp_path, kind, where, move):
+def _move_vertex(sh, k, dx_emu, which="両方"):
+    """編集用の多角形の k 番目の頂点（配置表の順）を右へ動かす。パスは [q0, q1, ..., q(n-1), q0]。
+    始点の角は点が2つ重なる：which="先"/"後" でその片方だけ動かす（Google スライドで片方だけつかんだ時）"""
+    from pptx.oxml.ns import qn
+    els = [e for e in sh._element.spPr.find(qn("a:custGeom")).find(qn("a:pathLst"))[0] if e.tag in (qn("a:moveTo"), qn("a:lnTo"))]
+    idx = [k] if k else {"両方": [0, len(els) - 1], "先": [0], "後": [len(els) - 1]}[which]
+    for i in idx:
+        pt = els[i].find(qn("a:pt")); pt.set("x", str(int(pt.get("x")) + dx_emu))
+
+
+@pytest.mark.parametrize("kind,where,move", list(itertools.product(["島", "範囲"], ["中", "半分外"], ["なし", "1点", "始点両方", "始点の先だけ", "始点の後だけ", "2ページとも"])))
+def test_編集用は閉じない多角形で描き_動かした頂点を配置表に戻す(tmp_path, kind, where, move):
     import types
     from pptx import Presentation
+    from pptx.oxml.ns import qn
     from pptx.util import Mm
     pts = _editable_case(tmp_path, kind, where, pages=2 if move == "2ページとも" else 1)
     out = tmp_path / "out_編集用.pptx"
     prs = Presentation(out)
-    dots = [[s for s in sl.shapes if s.name.startswith("頂点_")] for sl in prs.slides]
-    if where == "半分外":                        # 枠からはみ出す形は丸にしない（切った形を書き戻すと元が壊れる）
-        assert all(not d for d in dots); return
-    pre = "島" if kind == "島" else "範囲"
-    assert sorted(s.name for s in dots[0]) == sorted(f"頂点_{pre}_工事の島_{k}" for k in range(4))
-    assert len([s for s in prs.slides[0].shapes if s.name.startswith("辺_")]) == 4
+    name = f"{kind}_工事の島"
+    shapes = [next(s for s in sl.shapes if s.name == name) for sl in prs.slides]
+    edit = [json.loads(sl.notes_slide.notes_text_frame.text)["kiseizu"]["edit"] for sl in prs.slides]
+    closes = [len(list(s._element.iter(qn("a:close")))) for s in shapes]
+    if where == "半分外":                        # 枠からはみ出す形は切って描き、直せる形にしない（切った形を書き戻すと元が壊れる）
+        assert all(e == [] for e in edit) and all(c == 1 for c in closes)
+    else:                                        # close があると Google スライドで頂点を動かせない
+        assert all(e == [name] for e in edit) and all(c == 0 for c in closes)
+    k = 0 if move.startswith("始点") else 1
     if move != "なし":
-        d = next(s for s in dots[0] if s.name.endswith("_1")); d.left += Mm(10)
+        _move_vertex(shapes[0], k, Mm(10), {"始点の先だけ": "先", "始点の後だけ": "後"}.get(move, "両方"))
         if move == "2ページとも":
-            d2 = next(s for s in dots[1] if s.name.endswith("_1")); d2.left += Mm(4)
+            _move_vertex(shapes[1], k, Mm(4))
         prs.save(out)
     K.cmd_pull_slides(types.SimpleNamespace(pptx=str(out), spec=str(tmp_path / "spec.json")))
-    plan = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))
-    got = plan["islands" if kind == "島" else "areas"][0]["pts"]
+    got = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))["islands" if kind == "島" else "areas"][0]["pts"]
+    if where == "半分外":
+        assert got == pts; return
     scale = json.loads(prs.slides[0].notes_slide.notes_text_frame.text)["kiseizu"]["scale"]
-    for k, (p, q) in enumerate(zip(got, pts)):
-        dx = 10 / scale if (k == 1 and move != "なし") else 0.0
+    assert len(got) == len(pts)
+    for i, (p, q) in enumerate(zip(got, pts)):
+        dx = 10 / scale if (i == k and move != "なし") else 0.0
         assert abs(p[0] - (q[0] + dx)) < 0.01 and abs(p[1] - q[1]) < 0.01
+
+
+@pytest.mark.parametrize("form,start", list(itertools.product(["close", "始点に戻る"], range(4))))
+@pytest.mark.parametrize("norm", [False, True])
+def test_多角形の点を読む_Googleが書き出す形の違いを吸収(form, start, norm):
+    """Google が書き出し直す時に close を付ける・始点を変える・座標を 21600 に正規化する、のどれでも同じ点が読める"""
+    from pptx import Presentation
+    from pptx.oxml.ns import qn
+    from pptx.util import Mm
+    prs = Presentation(); sl = prs.slides.add_slide(prs.slide_layouts[6])
+    q = [(Mm(20), Mm(30)), (Mm(90), Mm(20)), (Mm(100), Mm(130)), (Mm(30), Mm(150))]
+    q = q[start:] + q[:start]
+    if form == "close":
+        path, close = q, True
+    else:
+        path, close = q + [q[0]], False
+    fb = sl.shapes.build_freeform(*path[0], scale=1.0); fb.add_line_segments(path[1:], close=close)
+    sh = fb.convert_to_shape()
+    if norm:
+        pe = sh._element.spPr.find(qn("a:custGeom")).find(qn("a:pathLst"))[0]
+        W, H = int(pe.get("w")), int(pe.get("h"))
+        for pt in pe.iter(qn("a:pt")):
+            pt.set("x", str(round(int(pt.get("x")) * 21600 / W))); pt.set("y", str(round(int(pt.get("y")) * 21600 / H)))
+        pe.set("w", "21600"); pe.set("h", "21600")
+    got = K.polygon_points(sh)
+    want = [(x / 36000, y / 36000) for x, y in q]
+    assert len(got) == 4
+    r = min(range(4), key=lambda r: math.dist(got[r], want[0]))     # 始点は読み方で変わる、並びは同じ
+    got = got[r:] + got[:r]
+    for g, w in zip(got, want):
+        assert abs(g[0] - w[0]) < 0.02 and abs(g[1] - w[1]) < 0.02
 
 
 def test_編集用もPDFにできる(tmp_path):
@@ -1629,9 +1676,10 @@ def test_編集用もPDFにできる(tmp_path):
 
 
 @pytest.mark.parametrize("titles", [["t 広域", "t 拡大"], ["t 拡大", "t 広域"], ["t 広域", "t 広域2"]])
-def test_編集用の丸は拡大ページだけ_拡大が無ければ全部(tmp_path, titles):
+def test_編集用の直せる形は拡大ページだけ_拡大が無ければ全部(tmp_path, titles):
     import types
     from pptx import Presentation
+    from pptx.oxml.ns import qn
     _editable_case(tmp_path, "島", "中", pages=2)
     spec = json.loads((tmp_path / "spec.json").read_text(encoding="utf-8"))
     for pg, t in zip(spec["pages"], titles):
@@ -1640,30 +1688,9 @@ def test_編集用の丸は拡大ページだけ_拡大が無ければ全部(tmp
     K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json"), editable=True))
     prs = Presentation(tmp_path / "out_編集用.pptx")
     for sl, t in zip(prs.slides, titles):
-        dots = [s for s in sl.shapes if s.name.startswith("頂点_")]
-        fill = [s for s in sl.shapes if s.name == "島_工事の島"]
+        sh = [s for s in sl.shapes if s.name == "島_工事の島"]
         want = "拡大" in t or not any("拡大" in x for x in titles)
-        assert (len(dots) == 4 and not fill) if want else (not dots and len(fill) == 1)
-
-
-@pytest.mark.parametrize("deg", range(0, 360, 15))
-def test_編集用の線は相手に向いた接続点に付く_Googleの8か所(deg):
-    """Google スライドの楕円の接続点は上から反時計回りに 45° ごとの 8 か所。
-    向きを 15° 刻みで全周回し、線の端が相手側（±22.5° 以内）の接続点に付くことを確かめる（段差の再発防止）"""
-    import math
-    from pptx import Presentation
-    from pptx.dml.color import RGBColor
-    from pptx.oxml.ns import qn
-    from pptx.util import Mm
-    prs = Presentation(); sl = prs.slides.add_slide(prs.slide_layouts[6])
-    a = (Mm(100), Mm(100)); t = math.radians(deg)
-    b = (a[0] + int(Mm(50) * math.cos(t)), a[1] - int(Mm(50) * math.sin(t)))
-    c_ = (a[0] - Mm(30), a[1] + Mm(40))
-    K.vertex_handles(sl, [a, b, c_], "試", RGBColor(255, 0, 0))
-    cx = next(s for s in sl.shapes if s.name == "辺_試_0")
-    st = cx._element.find(qn("p:nvCxnSpPr")).find(qn("p:cNvCxnSpPr")).find(qn("a:stCxn"))
-    k = int(st.get("idx"))
-    assert 0 <= k < 8
-    site_ang = 90 + 45 * k
-    diff = (site_ang - deg + 180) % 360 - 180
-    assert abs(diff) <= 22.5 + 1e-9
+        note = sl.notes_slide.notes_text_frame.text if sl.has_notes_slide else ""
+        edit = json.loads(note)["kiseizu"]["edit"] if note else []
+        assert len(sh) == 1 and edit == (["島_工事の島"] if want else [])
+        assert len(list(sh[0]._element.iter(qn("a:close")))) == (0 if want else 1)
