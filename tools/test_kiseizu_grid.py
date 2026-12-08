@@ -1508,3 +1508,65 @@ def test_施工範囲は青で描き枠の外は切る(tmp_path, where):
     K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json")))
     names = [s.name for s in Presentation(tmp_path / "out.pptx").slides[0].shapes]
     assert names.count("範囲_施工範囲") == (0 if where == "外" else 1)
+
+
+@pytest.mark.parametrize("window", [[-20, -20, 20, 20], [-30, -5, 30, 5], [-5, -30, 5, 30]])
+def test_航空写真はスライドの背景に敷き図形にしない(tmp_path, window):
+    """Google スライドで島の上をクリックすると写真が選ばれ頂点編集できなかった（2026-12-08）。
+    写真は p:bg の画像塗りにし、地図の枠の位置に写真・それ以外は白、が保たれることを見る"""
+    import io, sys, types
+    from pathlib import Path
+    from PIL import Image
+    from pptx import Presentation
+    from pptx.enum.shapes import MSO_SHAPE_TYPE
+    g = tmp_path / "g"; g.mkdir()
+    Image.new("RGB", (400, 400), (200, 30, 30)).save(g / "background.png")
+    (g / "grid.json").write_text(json.dumps({"name": "t", "lat0": 33, "lon0": 130.7, "half_w": 40, "half_h": 40, "res": 0.2,
+                                             "background": "background.png", "sources": ["テスト"]}), encoding="utf-8")
+    plan = {"islands": [{"name": "工事の島", "pts": [[-3, -1], [3, -1], [3, 1], [-3, 1]]}], "guards": [], "lines": [], "signs": []}
+    (tmp_path / "plan.json").write_text(json.dumps(plan, ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "spec.json").write_text(json.dumps({"out": "out.pptx", "pages": [
+        {"title": "t", "grid": "g", "plan": "plan.json", "window": window}]}, ensure_ascii=False), encoding="utf-8")
+    K.cmd_sheet(types.SimpleNamespace(spec=str(tmp_path / "spec.json")))
+    prs = Presentation(tmp_path / "out.pptx"); sl = prs.slides[0]
+    assert not [s for s in sl.shapes if s.shape_type == MSO_SHAPE_TYPE.PICTURE and s.name.startswith("背景")]
+    sys.path.insert(0, str(Path.home() / "construction-skills" / "kiseizu-shitaji" / "scripts"))
+    import pptx_to_pdf
+    blob = pptx_to_pdf.slide_background(sl)
+    assert blob is not None
+    im = Image.open(io.BytesIO(blob)).convert("RGB")
+    assert abs(im.size[0] / im.size[1] - prs.slide_width / prs.slide_height) < 0.01
+    isl = next(s for s in sl.shapes if s.name == "島_工事の島")
+    cx, cy = (isl.left + isl.width / 2) / prs.slide_width, (isl.top + isl.height / 2) / prs.slide_height
+    r, gg, b = im.getpixel((int(cx * im.size[0]), int(cy * im.size[1])))
+    assert r > 150 and gg < 80 and b < 80           # 島の下は写真
+    assert im.getpixel((im.size[0] // 2, im.size[1] - 3)) == (255, 255, 255) or min(im.getpixel((im.size[0] // 2, im.size[1] - 3))) > 245
+    pptx_to_pdf.convert(tmp_path / "out.pptx")
+    import fitz
+    pg = fitz.open(tmp_path / "out.pdf")[0]
+    pix = pg.get_pixmap(dpi=40); x, y = int(cx * pix.width), int(cy * pix.height)
+    pr, pgc, pb = pix.pixel(x, int(cy * pix.height) - int(isl.height / prs.slide_height * pix.height))  # 島のすぐ上（写真だけ）
+    assert pr > 150 and pgc < 80 and pb < 80           # PDF にも写真が出る
+
+
+@pytest.mark.parametrize("extra", ["なし", "手で足した図形"])
+def test_bg_to_slide_は写真だけ背景に移し他の図形は残す(tmp_path, extra):
+    import io, types
+    from PIL import Image
+    from pptx import Presentation
+    from pptx.util import Mm
+    from pptx.enum.shapes import MSO_SHAPE
+    prs = Presentation(); prs.slide_width, prs.slide_height = Mm(420), Mm(297)
+    sl = prs.slides.add_slide(prs.slide_layouts[6])
+    buf = io.BytesIO(); Image.new("RGB", (400, 200), (200, 30, 30)).save(buf, "PNG"); buf.seek(0)
+    sl.shapes.add_picture(buf, Mm(10), Mm(14), Mm(400), Mm(200)).name = "背景_航空写真"
+    sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Mm(100), Mm(100), Mm(20), Mm(10)).name = "島_工事の島"
+    if extra != "なし":
+        sl.shapes.add_shape(MSO_SHAPE.OVAL, Mm(50), Mm(50), Mm(5), Mm(5)).name = "引出線_手描き"
+    p = tmp_path / "a.pptx"; prs.save(p)
+    before = [s.name for s in sl.shapes if s.name != "背景_航空写真"]
+    K.cmd_bg_to_slide(types.SimpleNamespace(pptx=str(p), out=None))
+    sl2 = Presentation(p).slides[0]
+    assert [s.name for s in sl2.shapes] == before
+    from lxml import etree
+    assert sl2._element.find(".//{http://schemas.openxmlformats.org/drawingml/2006/main}blipFill/{http://schemas.openxmlformats.org/drawingml/2006/main}blip") is not None

@@ -722,6 +722,30 @@ def _fit(path: Path, w_mm: float, h_mm: float):
     return (w_mm, w_mm / r) if w_mm / r <= h_mm else (h_mm * r, h_mm)
 
 
+
+def set_slide_background(sl, prs, crop, L: float, T: float, mw: float, mh: float) -> None:
+    """航空写真をスライドの背景（p:bg の画像塗り）として敷く。図形として置くと Google スライドで
+    島や看板の上をクリックしても写真が選ばれ、島の頂点が編集できない（2026-12-08、ユーザー「Googleスライドに
+    したときに編集できないのってなんなんだこれ」）。背景はクリックで選ばれない。
+    背景はスライド全体に引き伸ばされるので、白い紙（スライドと同じ縦横比）の L,T 位置に写真を貼った1枚を作る。"""
+    from lxml import etree
+    from pptx.oxml.ns import qn
+    SW, SH = prs.slide_width / 36000, prs.slide_height / 36000          # mm
+    ppm = crop.size[0] / mw                                              # 写真の px / mm を保つ
+    page = Image.new("RGB", (round(SW * ppm), round(SH * ppm)), "white")
+    page.paste(crop.convert("RGB").resize((round(mw * ppm), round(mh * ppm))), (round(L * ppm), round(T * ppm)))
+    buf = io.BytesIO(); page.save(buf, "JPEG", quality=90); buf.seek(0)
+    _, rid = sl.part.get_or_add_image_part(buf)
+    csld = sl._element.find(qn("p:cSld"))
+    for old in csld.findall(qn("p:bg")):
+        csld.remove(old)
+    bg = etree.SubElement(csld, qn("p:bg")); csld.remove(bg); csld.insert(0, bg)
+    bgpr = etree.SubElement(bg, qn("p:bgPr"))
+    bf = etree.SubElement(bgpr, qn("a:blipFill"), {"dpi": "0", "rotWithShape": "1"})
+    etree.SubElement(bf, qn("a:blip"), {qn("r:embed"): rid})
+    etree.SubElement(etree.SubElement(bf, qn("a:stretch")), qn("a:fillRect"))
+    etree.SubElement(bgpr, qn("a:effectLst"))
+
 def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margin: float = 20,
                  parts: Path | None = None, sign_mm: float = 14, guard_mm: float = 10,
                  frame=(10.0, 14.0, 400.0, 205.0), tray: bool = False, sign_min: float = 0.0,
@@ -750,7 +774,6 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
     x0, x1 = max(x0, -hw), min(x1, hw); y0, y1 = max(y0, -hh), min(y1, hh)
     bg = Image.open(grid_dir / g["background"])
     crop = bg.crop((int((x0 + hw) / res), int((hh - y1) / res), int((x1 + hw) / res), int((hh - y0) / res)))
-    buf = io.BytesIO(); crop.convert("RGB").save(buf, "JPEG", quality=90); buf.seek(0)
     scale = min(fw / (x1 - x0), fh / (y1 - y0))           # mm / m
     mw, mh = (x1 - x0) * scale, (y1 - y0) * scale
     L, T = FL + (fw - mw) / 2, FT
@@ -776,7 +799,7 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
     if link:
         lk = text(330, 2, 78, 10, "Googleマップ ↗", 16, True, RGBColor(0x1A, 0x55, 0xC8), name="リンク_Googleマップ")
         lk.text_frame.paragraphs[0].runs[0].hyperlink.address = link
-    pic = sl.shapes.add_picture(buf, Mm(L), Mm(T), Mm(mw), Mm(mh)); pic.name = "背景_航空写真"
+    set_slide_background(sl, prs, crop, L, T, mw, mh)
     from shapely.geometry import Polygon, box as sbox
     win = sbox(x0, y0, x1, y1)
 
@@ -939,6 +962,20 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
             text(cx - 12.7, 281.5, 25.4, 7, f"{n}枚" if n else "－", 12, True, align=PP_ALIGN.CENTER, name=f"凡例枚数_{kind}")
     return {"x0": x0, "y0": y0, "x1": x1, "y1": y1, "scale": scale}
 
+
+
+def cmd_bg_to_slide(a) -> None:
+    """できている pptx の「背景_航空写真」の画像を、スライドの背景に移す（手で足した図形はそのまま）。
+    Google スライドで島の頂点を編集できるようにするため（set_slide_background 参照）"""
+    from pptx import Presentation
+    prs = Presentation(a.pptx); n = 0
+    for sl in prs.slides:
+        for sh in list(sl.shapes):
+            if sh.shape_type == 13 and sh.name.startswith("背景_航空写真"):
+                im = Image.open(io.BytesIO(sh.image.blob))
+                set_slide_background(sl, prs, im, sh.left / 36000, sh.top / 36000, sh.width / 36000, sh.height / 36000)
+                sh._element.getparent().remove(sh._element); n += 1
+    prs.save(a.out or a.pptx); print(f"背景に移した写真 {n} 枚 → {a.out or a.pptx}")
 
 def cmd_sheet(a) -> None:
     """ページの並びを書いた JSON（正本）から、規制図の pptx を作る。パスは JSON のある場所から見た相対"""
@@ -2191,6 +2228,8 @@ def main() -> None:
     x.add_argument("--window", type=float, nargs=4, help="x0 y0 x1 y1（m）"); x.add_argument("--margin", type=float, default=20)
     x.add_argument("--parts", help="部品の画像のフォルダ（誘導員.png・看板）"); x.add_argument("--guard-mm", type=float, default=10)
     sh = sp.add_parser("sheet", help="ページの並びを書いた JSON から規制図の pptx を作る"); sh.add_argument("spec")
+    bs = sp.add_parser("bg-to-slide", help="できている pptx の航空写真をスライドの背景に移す（Google スライドで島を選べるように）")
+    bs.add_argument("pptx"); bs.add_argument("--out")
     s = sp.add_parser("islands", help="現場の基準（site.json）から島・誘導員・基準線の配置表を作る")
     s.add_argument("site"); s.add_argument("out")
     o = sp.add_parser("opposite", help="片側交互の反対車線の回の site.json を作る（closure の向きを逆に）")
@@ -2205,7 +2244,7 @@ def main() -> None:
     v.add_argument("--no-islands", action="store_true", help="島と誘導員を描かない（基準線だけ確かめる）")
     a = ap.parse_args()
     {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
-     "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "preview": cmd_preview,
+     "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "bg-to-slide": cmd_bg_to_slide, "preview": cmd_preview,
      "rebuild-bg": cmd_rebuild_bg, "opposite": cmd_opposite,
      "share-signs": cmd_share_signs}[a.cmd](a)
 
