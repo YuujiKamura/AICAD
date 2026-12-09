@@ -1728,3 +1728,45 @@ def test_format_sourcesはGoogleマップ表記を著作権表記に統一する
     assert K.format_sources(["国土地理院 シームレス空中写真", "Google マップ"], year=2026) == "背景：国土地理院 シームレス空中写真、©2026 Google"
     assert K.format_sources(["国土地理院", "©2026 Google", "Google マップ"], year=2026) == "背景：国土地理院、©2026 Google"
     assert K.format_sources(["テスト"], year=2026) == "背景：テスト"
+
+
+def test_parse_google_maps_urlはz表記とm表記の両方からmppを算出する():
+    lat, lon, mpp_z = K.parse_google_maps_url("https://www.google.com/maps/@32.76452,130.7526,20z/data=!3m1!1e3", 0, 0, 18, 2160)
+    assert abs(lat - 32.76452) < 1e-6 and abs(lon - 130.7526) < 1e-6
+    assert abs(mpp_z - 0.1255) < 0.001
+    lat2, lon2, mpp_m = K.parse_google_maps_url("https://www.google.com/maps/@32.76452,130.7526,271m/data=!3m1!1e3", 0, 0, 18, 2160)
+    assert abs(lat2 - 32.76452) < 1e-6 and abs(lon2 - 130.7526) < 1e-6
+    assert abs(mpp_m - mpp_z) < 0.001
+
+
+def test_align_image_to_fgdは既知の平行移動シフトを復元できる():
+    import numpy as np
+    import cv2
+    # Create synthetic road edges at x=-5, x=+5, y=-4, y=+4 in [-40..40, -40..40]
+    W, H = 640, 640
+    xl, xr, yb, yt = -40.0, 40.0, -40.0, 40.0
+    true_dx, true_dy = -1.5, -2.25  # image must shift by (true_dx, true_dy) to match FGD
+    # So image features are currently drawn at (x - true_dx, y - true_dy)
+    img = np.full((H, W, 3), 80, dtype=np.uint8)
+    def m2px(x, y):
+        return (int(round((x - xl) / (xr - xl) * (W - 1))), int(round((yt - y) / (yt - yb) * (H - 1))))
+    # Draw bright road rectangle shifted by (-true_dx, -true_dy)
+    cv2.rectangle(img, m2px(-5.0 - true_dx, 30.0 - true_dy), m2px(5.0 - true_dx, -30.0 - true_dy), (200, 200, 200), -1)
+    cv2.rectangle(img, m2px(-30.0 - true_dx, 4.0 - true_dy), m2px(30.0 - true_dx, -4.0 - true_dy), (200, 200, 200), -1)
+    polylines = [
+        [(-5.0, -30.0), (-5.0, 30.0)],
+        [(5.0, -30.0), (5.0, 30.0)],
+        [(-30.0, -4.0), (30.0, -4.0)],
+        [(-30.0, 4.0), (30.0, 4.0)],
+    ]
+    dx, dy, sc = K.align_image_to_fgd(img, xl, xr, yb, yt, polylines, max_shift_m=4.0, grid_res=0.25)
+    assert abs(dx - true_dx) <= 0.25, f"dx={dx} != {true_dx}"
+    assert abs(dy - true_dy) <= 0.25, f"dy={dy} != {true_dy}"
+    assert sc > 0
+
+
+def test_resample_to_gridは指定解像度の画像を返す():
+    import numpy as np
+    img = np.full((200, 300, 3), 128, dtype=np.uint8)
+    out = K.resample_to_grid(img, -30, 30, -20, 20, 0.0, 0.0, 20.0, 10.0, 0.5)
+    assert out.size == (80, 40)

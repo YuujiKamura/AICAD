@@ -30,6 +30,7 @@ import datetime
 import io
 import json
 import math
+import re
 import socket
 import sys
 import time
@@ -528,6 +529,170 @@ def cmd_rebuild_bg(a) -> None:
     g["background_layers"] = layers
     (d / "grid.json").write_text(json.dumps(g, ensure_ascii=False, indent=1), encoding="utf-8")
     print("背景を作り直した（地理院の写真の上に）:\n  " + "\n  ".join(log or ["（画像なし）"]))
+
+
+# ---------------------------------------------------------------- fetch-google
+def parse_google_maps_url(url: str, fallback_lat: float, fallback_lon: float,
+                          fallback_zoom: float, viewport_h: int) -> tuple[float, float, float]:
+    """Google マップの最終 URL（@lat,lon,20z または @lat,lon,271m）から (lat, lon, mpp) を返す。"""
+    m_z = re.search(r"@([-\d.]+),([-\d.]+),([\d.]+)z", url)
+    if m_z:
+        lat, lon, z = float(m_z.group(1)), float(m_z.group(2)), float(m_z.group(3))
+        return lat, lon, 156543.03392 * math.cos(math.radians(lat)) / (2 ** z)
+    m_m = re.search(r"@([-\d.]+),([-\d.]+),([\d.]+)m", url)
+    if m_m:
+        lat, lon, h_m = float(m_m.group(1)), float(m_m.group(2)), float(m_m.group(3))
+        return lat, lon, h_m / float(viewport_h)
+    return fallback_lat, fallback_lon, 156543.03392 * math.cos(math.radians(fallback_lat)) / (2 ** fallback_zoom)
+
+
+def align_image_to_fgd(img_rgb: np.ndarray, x_left: float, x_right: float,
+                       y_bottom: float, y_top: float,
+                       polylines: list[list[tuple[float, float]]],
+                       max_shift_m: float = 5.0, grid_res: float = 0.25) -> tuple[float, float, float]:
+    """衛星写真の勾配エッジと基盤地図情報（道路縁・歩道）の折れ線の重なりが最大になる
+    平行移動 (dx_m, dy_m, score) を返す。東が +dx、北が +dy。"""
+    import cv2
+    if not polylines or max_shift_m <= 0:
+        return 0.0, 0.0, 0.0
+    H, W = img_rgb.shape[:2]
+    # 評価範囲は画像範囲と折れ線範囲の重なり（最大 ±120m × ±90m）
+    all_x = [p[0] for pl in polylines for p in pl]
+    all_y = [p[1] for pl in polylines for p in pl]
+    rx0 = max(x_left + max_shift_m, min(all_x), -120.0)
+    rx1 = min(x_right - max_shift_m, max(all_x), 120.0)
+    ry0 = max(y_bottom + max_shift_m, min(all_y), -90.0)
+    ry1 = min(y_top - max_shift_m, max(all_y), 90.0)
+    if rx1 - rx0 < 20.0 or ry1 - ry0 < 20.0:
+        return 0.0, 0.0, 0.0
+    GW = int(round((rx1 - rx0) / grid_res))
+    GH = int(round((ry1 - ry0) / grid_res))
+    xs = np.linspace(rx0, rx1, GW)
+    ys = np.linspace(ry1, ry0, GH)
+    cols = np.clip(((xs - x_left) / (x_right - x_left) * (W - 1)).astype(int), 0, W - 1)
+    rows = np.clip(((y_top - ys) / (y_top - y_bottom) * (H - 1)).astype(int), 0, H - 1)
+    sub_rgb = img_rgb[np.ix_(rows, cols)]
+    gray = cv2.cvtColor(sub_rgb, cv2.COLOR_RGB2GRAY)
+    edge_mag = np.hypot(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3),
+                        cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3))
+    edge_mag = cv2.GaussianBlur(edge_mag, (5, 5), 1.0)
+
+    vec_mask = np.zeros((GH, GW), dtype=np.float32)
+    for pl in polylines:
+        if len(pl) < 2:
+            continue
+        ip = np.array([[int(round((x - rx0) / grid_res)), int(round((ry1 - y) / grid_res))]
+                       for x, y in pl], dtype=np.int32)
+        cv2.polylines(vec_mask, [ip], False, 1.0, thickness=2)
+
+    max_sh = int(round(max_shift_m / grid_res))
+    best_score, best_dx, best_dy = -1.0, 0.0, 0.0
+    for sy in range(-max_sh, max_sh + 1):
+        y0_m, y1_m = max(0, sy), min(GH, GH + sy)
+        y0_e, y1_e = y0_m - sy, y1_m - sy
+        for sx in range(-max_sh, max_sh + 1):
+            x0_m, x1_m = max(0, sx), min(GW, GW + sx)
+            sc = float(np.sum(vec_mask[y0_m:y1_m, x0_m:x1_m] * edge_mag[y0_e:y1_e, x0_m - sx:x1_m - sx]))
+            if sc > best_score:
+                best_score, best_dx, best_dy = sc, sx * grid_res, -sy * grid_res
+    return round(best_dx, 3), round(best_dy, 3), best_score
+
+
+def resample_to_grid(img_rgb: np.ndarray, x_left: float, x_right: float,
+                     y_bottom: float, y_top: float, dx_m: float, dy_m: float,
+                     hw: float, hh: float, res: float) -> Image.Image:
+    """シフト補正済みの衛星画像を方眼範囲 [-hw..hw, -hh..hh]・解像度 res (m/px) にリサンプリングする。"""
+    import cv2
+    H, W = img_rgb.shape[:2]
+    out_w = int(round(2 * hw / res))
+    out_h = int(round(2 * hh / res))
+    xs = np.linspace(-hw, hw, out_w, dtype=np.float32)
+    ys = np.linspace(hh, -hh, out_h, dtype=np.float32)
+    map_x = ((xs - (x_left + dx_m)) / (x_right - x_left) * (W - 1))
+    map_y = (((y_top + dy_m) - ys) / (y_top - y_bottom) * (H - 1))
+    mx, my = np.meshgrid(map_x, map_y)
+    warped = cv2.remap(img_rgb, mx, my, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=(220, 220, 220))
+    return Image.fromarray(warped)
+
+
+def cmd_fetch_google(a) -> None:
+    """ヘッドレス Chrome で Google マップの仮想 4K 1発スクショを撮り、基盤地図情報（道路縁・歩道）で
+    エッジ自動補正して方眼の background.png を高解像度に置き換える（API キー不要・課金ゼロ）。"""
+    import ezdxf
+    from playwright.sync_api import sync_playwright
+
+    d = Path(a.grid)
+    g, fr = load_grid(d)
+    lat0, lon0 = g["lat0"], g["lon0"]
+    hw, hh = g["half_w"], g["half_h"]
+    W_VP, H_VP = a.width, a.height
+    url = f"https://www.google.com/maps/@{lat0:.6f},{lon0:.6f},{a.zoom}z/data=!3m1!1e3?hl=ja"
+    raw_path = d / "google_4k_raw.png"
+
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel=a.channel, headless=True)
+        ctx = browser.new_context(viewport={"width": W_VP, "height": H_VP}, device_scale_factor=1, locale="ja-JP")
+        page = ctx.new_page()
+        page.goto(url, wait_until="domcontentloaded", timeout=60000)
+        page.wait_for_timeout(int(a.wait * 1000))
+        final_url = page.url
+        canvas_box = page.evaluate("""() => {
+            const c = document.querySelector('canvas');
+            if (!c) return null;
+            const r = c.getBoundingClientRect();
+            return {x: r.x, y: r.y, w: r.width, h: r.height};
+        }""")
+        buf = page.screenshot(full_page=False)
+        browser.close()
+
+    if a.save_raw:
+        raw_path.write_bytes(buf)
+    img_rgb = np.asarray(Image.open(io.BytesIO(buf)).convert("RGB"))
+    lat_c, lon_c, mpp = parse_google_maps_url(final_url, lat0, lon0, a.zoom, H_VP)
+
+    cx_m, cy_m = fr.ll2m(lat_c, lon_c)
+    cx_px = (canvas_box["x"] + canvas_box["w"] / 2.0) if canvas_box else W_VP / 2.0
+    cy_px = (canvas_box["y"] + canvas_box["h"] / 2.0) if canvas_box else H_VP / 2.0
+    x_left = cx_m - cx_px * mpp
+    x_right = cx_m + (W_VP - cx_px) * mpp
+    y_top = cy_m + cy_px * mpp
+    y_bottom = cy_m - (H_VP - cy_px) * mpp
+
+    polylines = []
+    dxf_path = d / "grid.dxf"
+    if dxf_path.exists() and a.max_shift > 0:
+        doc = ezdxf.readfile(dxf_path)
+        for e in doc.modelspace().query("LWPOLYLINE"):
+            if e.dxf.layer in ("道路の端", "歩道の線"):
+                pts = [(x, y) for x, y, *_ in e.get_points()]
+                if len(pts) >= 2:
+                    polylines.append(pts)
+
+    dx_m, dy_m, score = align_image_to_fgd(img_rgb, x_left, x_right, y_bottom, y_top,
+                                           polylines, max_shift_m=a.max_shift)
+    out_res = a.res if a.res else round(mpp, 4)
+    bg = resample_to_grid(img_rgb, x_left, x_right, y_bottom, y_top, dx_m, dy_m, hw, hh, out_res)
+
+    bg_path = d / g["background"]
+    if bg_path.exists() and not a.no_backup:
+        old = d / (bg_path.stem + "_4k置換前.png")
+        bg_path.replace(old)
+        print(f"前の背景 → {old.name}")
+    bg.save(bg_path)
+
+    credit = f"©{datetime.date.today().year} Google"
+    sources = [s for s in g.get("sources", []) if not s.startswith("地理院タイル")]
+    if credit not in sources:
+        sources.append(credit)
+    g["res"] = out_res
+    g["sources"] = sources
+    g["google_4k"] = {
+        "zoom": a.zoom, "viewport": [W_VP, H_VP], "mpp": round(mpp, 5),
+        "dx_m": dx_m, "dy_m": dy_m, "url": final_url,
+    }
+    (d / "grid.json").write_text(json.dumps(g, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"→ 4K Google 背景へ置換完了: {bg.size[0]}×{bg.size[1]}px ({out_res*100:.1f}cm/px), "
+          f"自動補正 dx={dx_m:+.2f}m, dy={dy_m:+.2f}m")
 
 
 # ---------------------------------------------------------------- import-px
@@ -2330,6 +2495,16 @@ def main() -> None:
     rb.add_argument("--offset", type=int, nargs=2, metavar=("I", "J"), help="画像 I と J のずれを測るだけ")
     rb.add_argument("--offset-shift", type=float, nargs=2, metavar=("DX", "DY"), help="--offset の I をずらして測る（m）")
     rb.add_argument("--no-backup", action="store_true")
+    fg = sp.add_parser("fetch-google", help="仮想 4K 1発スクショ＋基盤地図情報エッジ自動補正で背景を Google 高解像度に置き換える（API 不要）")
+    fg.add_argument("grid")
+    fg.add_argument("--zoom", type=float, default=20.0, help="Google マップの z（20=約480×270m/12.6cm, 21=約240×135m/6.3cm）")
+    fg.add_argument("--width", type=int, default=3840); fg.add_argument("--height", type=int, default=2160)
+    fg.add_argument("--res", type=float, help="出力背景の m/px（省略時は取得解像度そのまま）")
+    fg.add_argument("--max-shift", type=float, default=5.0, help="基盤地図情報への自動補正の最大探索幅（m、0で補正なし）")
+    fg.add_argument("--wait", type=float, default=7.0, help="地図タイル読込待ち秒数")
+    fg.add_argument("--channel", default="chrome", help="Playwright のブラウザチャネル（chrome / msedge）")
+    fg.add_argument("--save-raw", action="store_true", help="元の 4K スクショを google_4k_raw.png として残す")
+    fg.add_argument("--no-backup", action="store_true")
     p = sp.add_parser("import-px"); p.add_argument("grid"); p.add_argument("src"); p.add_argument("out")
     p.add_argument("--origin", type=float, nargs=2, required=True, help="写真の左上の z18 世界 px")
     u = sp.add_parser("push"); u.add_argument("grid"); u.add_argument("plan")
@@ -2360,7 +2535,7 @@ def main() -> None:
     a = ap.parse_args()
     {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
      "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "bg-to-slide": cmd_bg_to_slide, "pull-slides": cmd_pull_slides, "preview": cmd_preview,
-     "rebuild-bg": cmd_rebuild_bg, "opposite": cmd_opposite,
+     "rebuild-bg": cmd_rebuild_bg, "fetch-google": cmd_fetch_google, "opposite": cmd_opposite,
      "share-signs": cmd_share_signs}[a.cmd](a)
 
 
