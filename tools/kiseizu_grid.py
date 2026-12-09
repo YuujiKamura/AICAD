@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import argparse
+import datetime
 import io
 import json
 import math
@@ -723,6 +724,17 @@ def _fit(path: Path, w_mm: float, h_mm: float):
 
 
 
+def format_sources(sources: list[str], year: int | None = None) -> str:
+    """背景の出典表記を整形する。Google マップ由来の表記は ©YYYY Google に統一する。"""
+    y = year or datetime.date.today().year
+    out = []
+    for s in sources:
+        item = f"©{y} Google" if s.strip() in ("Google マップ", "Googleマップ", "Google") else s
+        if item not in out:
+            out.append(item)
+    return "背景：" + "、".join(out)
+
+
 def set_slide_background(sl, prs, crop, L: float, T: float, mw: float, mh: float) -> None:
     """航空写真をスライドの背景（p:bg の画像塗り）として敷く。図形として置くと Google スライドで
     島や看板の上をクリックしても写真が選ばれ、島の頂点が編集できない（2026-12-08、ユーザー「Googleスライドに
@@ -955,7 +967,7 @@ def add_map_page(prs, grid_dir: Path, plan: dict, title: str, window=None, margi
     ln.line.color.rgb = RGBColor(0xFF, 0xFF, 0xFF); ln.name = "縮尺_線"
     text(bx, by - 10, bar * scale, 9, f"{bar}m", 16, True, RGBColor(0xFF, 0xFF, 0xFF), name="縮尺_文字")
     text(L + mw - 22, T + 2, 20, 10, "N↑", 24, True, RGBColor(0xFF, 0xFF, 0xFF), name="方位_N")
-    text(L + 1, T + mh - 6, mw - 2, 5, "背景：" + "、".join(g["sources"]), 9, color=RGBColor(0xFF, 0xFF, 0xFF), name="背景_出典")
+    text(L + 1, T + mh - 6, mw - 2, 5, format_sources(g["sources"]), 9, color=RGBColor(0xFF, 0xFF, 0xFF), name="背景_出典")
     if tray and parts:
         from pptx.enum.shapes import MSO_SHAPE
         def box(x, y, w, h, name):
@@ -2310,7 +2322,7 @@ def main() -> None:
                    help="突き合わせの後に、方眼で東へ DX・北へ DY（m）ずらす。地理院の写真の目印（橋の両端・交差点の角）に合わせる時に使う")
     i.add_argument("--motion", choices=ECC_MOTIONS + ("none",), default="translation",
                    help="突き合わせで許す動き。北が真上の地図写真は translation（既定）")
-    i.add_argument("--source", default="Google マップ")
+    i.add_argument("--source", default=f"©{datetime.date.today().year} Google")
     rb = sp.add_parser("rebuild-bg", help="背景を地理院の写真＋選んだ画像だけで作り直す（重ね位置は grid.json のまま）")
     rb.add_argument("grid")
     rb.add_argument("--layer", action="append",

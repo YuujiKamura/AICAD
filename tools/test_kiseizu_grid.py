@@ -1722,3 +1722,9 @@ def test_名前が消えて多角形の数が合わない時は読まない(tmp_
     K.cmd_pull_slides(types.SimpleNamespace(pptx=str(out), spec=str(tmp_path / "spec.json")))
     got = json.loads((tmp_path / "plan.json").read_text(encoding="utf-8"))["islands"][0]["pts"]
     assert (got == pts) == bool(extra)
+
+
+def test_format_sourcesはGoogleマップ表記を著作権表記に統一する():
+    assert K.format_sources(["国土地理院 シームレス空中写真", "Google マップ"], year=2026) == "背景：国土地理院 シームレス空中写真、©2026 Google"
+    assert K.format_sources(["国土地理院", "©2026 Google", "Google マップ"], year=2026) == "背景：国土地理院、©2026 Google"
+    assert K.format_sources(["テスト"], year=2026) == "背景：テスト"
