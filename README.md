@@ -47,6 +47,10 @@ Kotlin Compose Desktop で実装された、**AIエージェントとの協調�
 # 図面の切替（再起動不要）
 .\cad-cp.cmd "open C:/path/to/drawing.dxf"
 
+# 使用できる空間を表示し、紙面に切り替えて全体フィット
+.\cad-cp.cmd "layouts"
+.\cad-cp.cmd "layout Layout1"
+
 # 全景フィット
 .\cad-cp.cmd "fit"
 
@@ -59,6 +63,20 @@ Kotlin Compose Desktop で実装された、**AIエージェントとの協調�
 # スクリーンショット撮影
 .\cad-cp.cmd "capture C:/path/to/screenshot.png"
 ```
+
+### 4. Ghostty のタブ内に表示する
+
+Windows x64 の Visual Studio C++ Build Tools と Windows SDK を使って、D3D11 共有テクスチャ用の DLL をビルドします。Ghostty では、AICAD 用のタブを開いておきます。
+
+```powershell
+.\gradlew.bat :desktop:compileKotlin :desktop:dumpRuntimeClasspath :desktop:buildGhosttySurface
+Get-ChildItem \\.\pipe\ | Where-Object Name -Like 'ghostty-winui3-*'
+.\launch-aicad.cmd --ghostty-pipe '\\.\pipe\ghostty-winui3-<session>-<pid>' --ghostty-tab '0'
+.\cad-cp.cmd "open C:/path/to/drawing.dxf"
+.\cad-cp.cmd "layout Layout1"
+```
+
+AICAD は指定タブの右スロットに表示されます。タブの既定値は先頭（`0`）で、`id=t_001` の形式でも指定できます。スロット内でホイール拡大・縮小、ドラッグによるパン、クリックによる要素選択が使えます。CP は通常起動と同じポート `9876` を使い、埋め込み時の `capture` は CAD の描画バッファを PNG に保存します。
 
 ---
 

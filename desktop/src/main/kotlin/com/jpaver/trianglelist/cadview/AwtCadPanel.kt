@@ -401,31 +401,39 @@ class AwtCadPanel : JPanel() {
         addMouseMotionListener(object : MouseMotionAdapter() {
             override fun mouseDragged(e: MouseEvent) {
                 val last = lastDragPoint ?: return
-                offsetX += (e.x - last.x).toDouble()
-                offsetY += (e.y - last.y).toDouble()
+                panBy((e.x - last.x).toDouble(), (e.y - last.y).toDouble())
                 lastDragPoint = e.point
-                repaint()
             }
         })
 
         // ホイールでズーム（カーソル中心）
         addMouseWheelListener { e ->
             val zoomFactor = if (e.wheelRotation > 0) 0.9 else 1.1
-            val newScale = (scale * zoomFactor).coerceIn(0.0001, 1000.0)
-
-            // カーソル位置のワールド座標を保持してズーム
-            val mouseX = e.x.toDouble()
-            val mouseY = e.y.toDouble()
-            val worldX = (mouseX - offsetX) / scale
-            val worldY = (mouseY - offsetY) / scale
-
-            scale = newScale
-            offsetX = mouseX - worldX * newScale
-            offsetY = mouseY - worldY * newScale
-
-            repaint()
+            zoomAt(e.x.toDouble(), e.y.toDouble(), zoomFactor)
         }
     }
+
+    internal val view: CadPanelView get() = CadPanelView(scale, offsetX, offsetY)
+
+    internal fun resetView() {
+        isInitialized = false
+        repaint()
+    }
+
+    internal fun panBy(dx: Double, dy: Double) {
+        offsetX += dx
+        offsetY += dy
+        repaint()
+    }
+
+    internal fun zoomAt(x: Double, y: Double, factor: Double) {
+        val newScale = (scale * factor).coerceIn(0.0001, 1000.0)
+        val ratio = newScale / scale
+        setView(newScale, x - (x - offsetX) * ratio, y - (y - offsetY) * ratio)
+    }
+
+    internal var modelMarkers: List<Pair<Double, Double>> = emptyList()
+    internal var paperMarker: Pair<Double, Double>? = null
 
     private var activeLayout: com.jpaver.trianglelist.dxf.DxfLayout? = null
     private var flippedModel: DxfParseResult? = null
@@ -525,6 +533,7 @@ class AwtCadPanel : JPanel() {
                     view.rotate(Math.toRadians(-viewport.viewTwist))
                     viewportScale = viewport.scale
                     drawEntities(view, model)
+                    drawMarkers(view, modelMarkers)
                 } finally {
                     viewportScale = 1.0
                     view.dispose()
@@ -532,8 +541,20 @@ class AwtCadPanel : JPanel() {
             }
         }
         drawEntities(g2d, data)
+        drawMarkers(g2d, if (activeLayout == null) modelMarkers else listOfNotNull(paperMarker))
         if (showLabelBoxes) {
             parseResult?.let { drawLabelBoxes(g2d, it) }
+        }
+    }
+
+    private fun drawMarkers(g2d: Graphics2D, points: List<Pair<Double, Double>>) {
+        if (points.isEmpty()) return
+        val pixel = 1 / (scale * viewportScale)
+        val radius = pixel * 8
+        g2d.color = Color(0x1565C0)
+        g2d.stroke = BasicStroke((pixel * 2).toFloat())
+        for ((x, y) in points) {
+            g2d.draw(Ellipse2D.Double(x - radius, -y - radius, radius * 2, radius * 2))
         }
     }
 

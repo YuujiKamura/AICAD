@@ -17,6 +17,9 @@ import androidx.compose.ui.window.FrameWindowScope
 import androidx.compose.ui.window.rememberWindowState
 import com.jpaver.trianglelist.cadview.CADView
 import com.jpaver.trianglelist.cadview.CADViewAwt
+import com.jpaver.trianglelist.cadview.GhosttyCanvas
+import com.jpaver.trianglelist.cadview.GhosttyOptions
+import com.jpaver.trianglelist.cadview.GhosttyScene
 import com.jpaver.trianglelist.cadview.ViewStateManager
 import com.jpaver.trianglelist.cadview.RasterUnderlay
 import com.jpaver.trianglelist.cadview.RasterPlacement
@@ -42,6 +45,7 @@ import java.io.File
 import kotlinx.coroutines.delay
 
 fun main(args: Array<String>) = application {
+    val ghosttyOptions = remember { GhosttyOptions.from(args) }
     // コマンドライン引数を処理
     val isTestMode = args.contains("--test") || args.contains("-t")
     val isDebugMode = args.contains("--debug") || args.contains("-d")
@@ -55,6 +59,11 @@ fun main(args: Array<String>) = application {
     val dxfFilePath = args.firstOrNull { !it.startsWith("-") && (it.endsWith(".dxf", ignoreCase = true) || it.endsWith(".sfc", ignoreCase = true) || it.endsWith(".tfv", ignoreCase = true)) }
         ?: args.firstOrNull { !it.startsWith("-") && it.endsWith(".csv", ignoreCase = true) }
             ?.let { csvToDxfForViewer(it, dimTextPaperMm, escapeNumbers) }
+
+    if (ghosttyOptions != null) {
+        CADViewerApp(initialFilePath = dxfFilePath, ghosttyOptions = ghosttyOptions)
+        return@application
+    }
 
     // 前回起動時のウィンドウサイズ・位置を復元し、無ければデスクトップ左下1/4に配置
     val screenSize = Toolkit.getDefaultToolkit().screenSize
@@ -107,7 +116,7 @@ fun main(args: Array<String>) = application {
             // 通常のCADビューアモード
             // window (= ComposeWindow / extends JFrame) を CP の capture コマンドに渡す。
             // contentPane を BufferedImage に paintAll するための AWT 参照。
-            CADViewerApp(initialFilePath = dxfFilePath, initialDebugMode = isDebugMode, useAwtViewer = useAwtViewer, awtWindow = window, viewStateManager = viewStateManager)
+            CADViewerApp(windowScope = this, initialFilePath = dxfFilePath, initialDebugMode = isDebugMode, useAwtViewer = useAwtViewer, awtWindow = window, viewStateManager = viewStateManager)
         }
     }
 }
@@ -144,13 +153,16 @@ private fun csvToDxfForViewer(
 
 
 @Composable
-private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
+private fun CADViewerApp(
+    windowScope: FrameWindowScope? = null,
+    ghosttyOptions: GhosttyOptions? = null,
     initialFilePath: String? = null,
     initialDebugMode: Boolean = false,
     useAwtViewer: Boolean = false,
     awtWindow: java.awt.Window? = null,
     viewStateManager: ViewStateManager = remember { ViewStateManager() }
 ) {
+    val ghosttyCanvas = remember(ghosttyOptions) { ghosttyOptions?.let { GhosttyCanvas() } }
     var parseResult by remember { mutableStateOf<DxfParseResult?>(null) }
     // エージェント作図の下敷き (ファイル由来の解析結果)。part/clear の度にこれへ重ねて parseResult を作る。
     var baseParseResult by remember { mutableStateOf<DxfParseResult?>(null) }
@@ -293,7 +305,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
 
     // 現在のステートを保存する関数
     fun saveCurrentViewState() {
-        if (activeLayout() != null) return
+        if (ghosttyCanvas != null || activeLayout() != null) return
         currentFile?.let { file ->
             currentScale?.let { scale ->
                 currentOffset?.let { offset ->
@@ -305,7 +317,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
 
     // ズーム・パンが変化したら随時保存する(強制終了や再起動でも失われないように)
     LaunchedEffect(currentFile, currentScale, currentOffset, layoutName) {
-        if (activeLayout() != null) return@LaunchedEffect
+        if (ghosttyCanvas != null || activeLayout() != null) return@LaunchedEffect
         val file = currentFile ?: return@LaunchedEffect
         val scale = currentScale ?: return@LaunchedEffect
         val offset = currentOffset ?: return@LaunchedEffect
@@ -368,13 +380,13 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
 
     LaunchedEffect(initialFilePath) {
         // コマンドライン引数 or 最後に開いたファイル
-        val pathToOpen = initialFilePath ?: viewStateManager.getLastOpenedFile()
+        val pathToOpen = initialFilePath ?: if (ghosttyCanvas == null) viewStateManager.getLastOpenedFile() else null
 
         pathToOpen?.let { path ->
             val file = File(path)
             if (file.exists()) {
                 // 保存されたビューステートを読み込む
-                viewStateManager.loadViewState(path)?.let { (scale, offset) ->
+                if (ghosttyCanvas == null) viewStateManager.loadViewState(path)?.let { (scale, offset) ->
                     initialScale = scale
                     initialOffset = offset
                     currentScale = scale
@@ -387,7 +399,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                     currentFile = file
                     lastModified = file.lastModified()
                     // 最後に開いたファイルを保存
-                    viewStateManager.saveLastOpenedFile(file.absolutePath)
+                    if (ghosttyCanvas == null) viewStateManager.saveLastOpenedFile(file.absolutePath)
                 }
             } else {
                 println("File not found: $path")
@@ -423,15 +435,19 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
     // CP スレッド用の実測メトリクス (rev5): UI と同じ resolver/density から専用
     // TextMeasurer を作る ── フォントは描画と同一 (MS Gothic + cap 補正)、
     // cache は UI と共有しない (TextMeasurer の cache は thread-safe でないため)
-    val cpFontResolver = androidx.compose.ui.platform.LocalFontFamilyResolver.current
-    val cpDensity = androidx.compose.ui.platform.LocalDensity.current
-    val cpLabelMetrics = remember(cpFontResolver, cpDensity) {
-        com.jpaver.trianglelist.adapter.MeasuredLabelMetrics(
-            androidx.compose.ui.text.TextMeasurer(
-                cpFontResolver, cpDensity, androidx.compose.ui.unit.LayoutDirection.Ltr
-            ),
-            cpDensity
-        )
+    val cpLabelMetrics = if (ghosttyCanvas != null) {
+        com.jpaver.trianglelist.label.LabelMetrics.Approximate
+    } else {
+        val cpFontResolver = androidx.compose.ui.platform.LocalFontFamilyResolver.current
+        val cpDensity = androidx.compose.ui.platform.LocalDensity.current
+        remember(cpFontResolver, cpDensity) {
+            com.jpaver.trianglelist.adapter.MeasuredLabelMetrics(
+                androidx.compose.ui.text.TextMeasurer(
+                    cpFontResolver, cpDensity, androidx.compose.ui.unit.LayoutDirection.Ltr
+                ),
+                cpDensity
+            )
+        }
     }
 
 
@@ -528,12 +544,12 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                             // 別ファイルを開く ── 保存された view state を復元、
                                             // 無ければ null にして CADView の fit を再計算させる。
                                             // これをしないと前ファイルの scale/offset が残って枠が画面外にはみ出る。
-                                            val saved = viewStateManager.loadViewState(target.absolutePath)
+                                            val saved = if (ghosttyCanvas == null) viewStateManager.loadViewState(target.absolutePath) else null
                                             initialScale = saved?.first
                                             initialOffset = saved?.second
                                             currentScale = saved?.first
                                             currentOffset = saved?.second
-                                            viewStateManager.saveLastOpenedFile(target.absolutePath)
+                                            if (ghosttyCanvas == null) viewStateManager.saveLastOpenedFile(target.absolutePath)
                                         }
                                     }
                                     out.write("ok\n".toByteArray(Charsets.UTF_8))
@@ -628,6 +644,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                         val base = currentScale ?: initialScale ?: 1f
                                         val ns = base * factor
                                         initialScale = ns
+                                        if (ghosttyCanvas != null) initialOffset = currentOffset
                                         currentScale = ns
                                         saveCurrentViewState()
                                     }
@@ -644,6 +661,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                         val base = currentOffset ?: initialOffset ?: Offset.Zero
                                         val no = Offset(base.x + parts[0], base.y + parts[1])
                                         initialOffset = no
+                                        if (ghosttyCanvas != null) initialScale = currentScale
                                         currentOffset = no
                                         saveCurrentViewState()
                                     }
@@ -1088,7 +1106,16 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                 // AlwaysOnTop なら確実 (撮ったあとすぐ解除して user 作業に戻す)。
                                 val path = line.removePrefix("capture ").trim()
                                 val win = awtWindow
-                                if (win == null) {
+                                if (ghosttyCanvas != null) {
+                                    val response = try {
+                                        val img = ghosttyCanvas.capture() ?: error("Ghostty surface has no frame")
+                                        val outFile = File(path)
+                                        outFile.parentFile?.mkdirs()
+                                        javax.imageio.ImageIO.write(img, "png", outFile)
+                                        "ok " + outFile.absolutePath
+                                    } catch (e: Exception) { "error: " + e.message }
+                                    out.write((response + "\n").toByteArray(Charsets.UTF_8))
+                                } else if (win == null) {
                                     out.write("error: no awt window\n".toByteArray(Charsets.UTF_8))
                                 } else {
                                     try {
@@ -1272,6 +1299,38 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
         }
     }
 
+    if (ghosttyOptions != null && ghosttyCanvas != null) {
+        LaunchedEffect(ghosttyOptions) {
+            try {
+                ghosttyCanvas.run(
+                    ghosttyOptions,
+                    getScene = {
+                        GhosttyScene(parseResult, activeLayout(), currentFile, initialScale,
+                            initialOffset?.x, initialOffset?.y, fitRequest, selectedIndices,
+                            rasterUnderlay, showLabelBoxes)
+                    },
+                    onView = { view ->
+                        currentScale = view.scale.toFloat()
+                        currentOffset = Offset(view.x.toFloat(), view.y.toFloat())
+                    },
+                    onPick = { index ->
+                        selectedIndices = if (index == null) emptySet() else setOf(index)
+                        editText = index?.let(AgentEdit::textOf).orEmpty()
+                    }
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                System.err.println("Ghostty surface: " + e.message)
+                kotlin.system.exitProcess(1)
+            } catch (e: UnsatisfiedLinkError) {
+                System.err.println("Ghostty surface: " + e.message)
+                kotlin.system.exitProcess(1)
+            }
+        }
+        return
+    }
+
     if (showDialog) {
         LaunchedEffect(Unit) {
             val frame = Frame()
@@ -1312,7 +1371,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
     // ===== メニューバー (2026-08-30) =====
     // 画面上部に並べていたボタン群を、Windows 標準のメニューへ移した。
     // 図面を出す道具なので、描画領域を潰さないことを優先する。
-    MenuBar {
+    checkNotNull(windowScope).MenuBar {
         Menu("ファイル(F)", mnemonic = 'F') {
             Item("CADファイルを開く...", onClick = { showDialog = true })
             Item("背景画像を読み込む...", onClick = {

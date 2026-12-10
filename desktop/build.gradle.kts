@@ -89,3 +89,18 @@ tasks.test {
         events("passed", "skipped", "failed")
     }
 }
+
+tasks.register<Exec>("buildGhosttySurface") {
+    group = "application"
+    description = "Builds the Windows D3D11 bridge for --ghostty-pipe"
+    val nativeSource = layout.projectDirectory.dir("native")
+    val output = layout.buildDirectory.dir("native")
+    inputs.files(nativeSource.file("ghostty_surface.cpp"), nativeSource.file("build-ghostty-surface.ps1"))
+    outputs.file(output.map { it.file("aicad-ghostty-surface.dll") })
+    commandLine(
+        "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", nativeSource.file("build-ghostty-surface.ps1").asFile,
+        "-JavaHome", System.getProperty("java.home"),
+        "-OutputDirectory", output.get().asFile
+    )
+}

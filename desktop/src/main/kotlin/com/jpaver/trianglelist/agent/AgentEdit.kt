@@ -33,30 +33,32 @@ object AgentEdit {
         var best: Int? = null
         var bestD = tol
         AgentLayers.flat().forEachIndexed { i, (_, e) ->
-            val d: Double = when (e) {
-                is DxfLine -> distToSeg(mx, my, e.x1, e.y1, e.x2, e.y2)
-                is DxfCircle -> abs(hypot(mx - e.centerX, my - e.centerY) - e.radius)
-                is DxfLwPolyline -> {
-                    var m = Double.MAX_VALUE
-                    val v = e.vertices
-                    for (k in 0 until v.size - 1)
-                        m = minOf(m, distToSeg(mx, my, v[k].first, v[k].second, v[k + 1].first, v[k + 1].second))
-                    if (e.isClosed && v.size > 1)
-                        m = minOf(m, distToSeg(mx, my, v.last().first, v.last().second, v[0].first, v[0].second))
-                    m
-                }
-                is DxfText -> {
-                    val w = textWidth(e)
-                    val cx = e.x + w / 2.0; val cy = e.y + e.height / 2.0
-                    val ddx = maxOf(0.0, abs(mx - cx) - w / 2.0)
-                    val ddy = maxOf(0.0, abs(my - cy) - e.height / 2.0)
-                    hypot(ddx, ddy)
-                }
-                else -> Double.MAX_VALUE
-            }
+            val d = distanceTo(e, mx, my)
             if (d <= bestD) { bestD = d; best = i }
         }
         return best
+    }
+
+    internal fun distanceTo(e: Any, mx: Double, my: Double): Double = when (e) {
+        is DxfLine -> distToSeg(mx, my, e.x1, e.y1, e.x2, e.y2)
+        is DxfCircle -> abs(hypot(mx - e.centerX, my - e.centerY) - e.radius)
+        is DxfLwPolyline -> {
+            var m = Double.MAX_VALUE
+            val v = e.vertices
+            for (k in 0 until v.size - 1)
+                m = minOf(m, distToSeg(mx, my, v[k].first, v[k].second, v[k + 1].first, v[k + 1].second))
+            if (e.isClosed && v.size > 1)
+                m = minOf(m, distToSeg(mx, my, v.last().first, v.last().second, v[0].first, v[0].second))
+            m
+        }
+        is DxfText -> {
+            val w = textWidth(e)
+            val cx = e.x + w / 2.0; val cy = e.y + e.height / 2.0
+            val ddx = maxOf(0.0, abs(mx - cx) - w / 2.0)
+            val ddy = maxOf(0.0, abs(my - cy) - e.height / 2.0)
+            hypot(ddx, ddy)
+        }
+        else -> Double.MAX_VALUE
     }
 
     /** flat index の図形を (dx,dy) 平行移動する。 */
