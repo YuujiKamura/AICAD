@@ -8,6 +8,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.awt.BasicStroke
+import java.awt.Color
+import java.awt.Font
+import java.awt.Graphics2D
+import java.awt.RenderingHints
+import java.awt.geom.Rectangle2D
+import java.awt.geom.RoundRectangle2D
 import java.awt.image.BufferedImage
 import java.awt.image.DataBufferInt
 import java.io.File
@@ -68,7 +75,9 @@ internal data class GhosttyScene(
     val fitRequest: Int,
     val selection: Set<Int>,
     val raster: RasterUnderlay?,
-    val showLabelBoxes: Boolean
+    val showLabelBoxes: Boolean,
+    val layouts: List<String> = listOf("Model"),
+    val activeLayoutName: String = "Model"
 )
 
 /** Java's premultiplied ARGB ints have BGRA byte order on Windows x64. */
@@ -87,12 +96,15 @@ internal class GhosttyCanvas {
     private var primary = false
     private var dragged = false
     private var manuallyPositioned = false
+    private var layoutTabRects: List<Pair<String, Rectangle2D.Double>> = emptyList()
+    private var pressedLayoutTab: String? = null
 
     suspend fun run(
         options: GhosttyOptions,
         getScene: () -> GhosttyScene,
         onView: (CadPanelView) -> Unit,
-        onPick: (Int?) -> Unit
+        onPick: (Int?) -> Unit,
+        onSelectLayout: (String) -> Unit = {}
     ) {
         var handle = 0L
         try {
@@ -105,7 +117,7 @@ internal class GhosttyCanvas {
             while (true) {
                 dirty = update(getScene()) || dirty
                 for (line in GhosttyNative.drain(handle).lineSequence().filter { it.isNotEmpty() }) {
-                    dirty = handleEvent(line, onPick) || dirty
+                    dirty = handleEvent(line, onPick, onSelectLayout) || dirty
                 }
                 if (dirty) {
                     val pixels = paint(getScene())
@@ -176,13 +188,85 @@ internal class GhosttyCanvas {
         val frame = image?.takeIf { it.width == width && it.height == height }
             ?: BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE)
         val graphics = frame.createGraphics()
-        try { panel.paint(graphics) } finally { graphics.dispose() }
+        try {
+            panel.paint(graphics)
+            paintLayoutBar(graphics, state.layouts, state.activeLayoutName)
+        } finally {
+            graphics.dispose()
+        }
         image = frame
         return frame
     }
 
-    private fun handleEvent(line: String, onPick: (Int?) -> Unit): Boolean {
+    private fun paintLayoutBar(g: Graphics2D, layouts: List<String>, activeName: String) {
+        if (layouts.size <= 1) {
+            layoutTabRects = emptyList()
+            return
+        }
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        val scale = dpi.coerceIn(1.0, 3.0)
+        val fontSize = (13.0 * scale).toInt().coerceAtLeast(12)
+        val font = Font("Meiryo UI", Font.BOLD, fontSize)
+        g.font = font
+        val fm = g.fontMetrics
+        val padX = 12.0 * scale
+        val gap = 6.0 * scale
+        val barH = (fm.height + 10.0 * scale)
+        val margin = 12.0 * scale
+        val y = height - barH - margin
+        var x = margin
+        val rects = mutableListOf<Pair<String, Rectangle2D.Double>>()
+
+        // Translucent backdrop pill behind all tabs
+        val totalW = layouts.sumOf { fm.stringWidth(it) + padX * 2.0 } + gap * (layouts.size - 1) + 12.0 * scale
+        g.color = Color(241, 245, 249, 225)
+        g.fill(RoundRectangle2D.Double(x - 6.0 * scale, y - 5.0 * scale, totalW, barH + 10.0 * scale, 10.0 * scale, 10.0 * scale))
+        g.color = Color(148, 163, 184, 200)
+        g.stroke = BasicStroke((1.0 * scale).toFloat())
+        g.draw(RoundRectangle2D.Double(x - 6.0 * scale, y - 5.0 * scale, totalW, barH + 10.0 * scale, 10.0 * scale, 10.0 * scale))
+
+        for (name in layouts) {
+            val w = fm.stringWidth(name) + padX * 2.0
+            val rect = Rectangle2D.Double(x, y, w, barH)
+            val isActive = name == activeName
+            g.color = if (isActive) Color(37, 99, 235, 245) else Color(255, 255, 255, 240)
+            g.fill(RoundRectangle2D.Double(x, y, w, barH, 7.0 * scale, 7.0 * scale))
+            g.color = if (isActive) Color(29, 78, 216) else Color(203, 213, 225)
+            g.draw(RoundRectangle2D.Double(x, y, w, barH, 7.0 * scale, 7.0 * scale))
+            g.color = if (isActive) Color.WHITE else Color(30, 41, 59)
+            val textY = (y + (barH - fm.height) / 2.0 + fm.ascent).toFloat()
+            g.drawString(name, (x + padX).toFloat(), textY)
+            rects.add(name to rect)
+            x += w + gap
+        }
+        layoutTabRects = rects
+    }
+
+    private fun hitLayoutTab(x: Double, y: Double): String? =
+        layoutTabRects.firstOrNull { (_, r) -> r.contains(x, y) }?.first
+
+    private fun handleEvent(
+        line: String,
+        onPick: (Int?) -> Unit,
+        onSelectLayout: (String) -> Unit
+    ): Boolean {
         val args = line.split('|')
+        if (args.first() == "KEY" && args.size >= 3 && args[1] == "down") {
+            val vk = args[2].toIntOrNull() ?: return false
+            val current = scene ?: return false
+            if (current.layouts.size > 1 && (vk == 33 || vk == 34)) { // PageUp / PageDown
+                val idx = current.layouts.indexOf(current.activeLayoutName).coerceAtLeast(0)
+                val nextIdx = if (vk == 33) {
+                    (idx - 1 + current.layouts.size) % current.layouts.size
+                } else {
+                    (idx + 1) % current.layouts.size
+                }
+                onSelectLayout(current.layouts[nextIdx])
+                return true
+            }
+            return false
+        }
         if (args.first() == "RESIZE" && args.size == 4) {
             val w = args[1].toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(4096) ?: return false
             val h = args[2].toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(4096) ?: return false
@@ -209,12 +293,20 @@ internal class GhosttyCanvas {
                 return true
             }
             "press" -> {
+                val tab = if (buttons and 1 != 0) hitLayoutTab(x, y) else null
+                if (tab != null) {
+                    pressedLayoutTab = tab
+                    press = null
+                    return false
+                }
+                pressedLayoutTab = null
                 press = x to y
                 last = press
                 primary = buttons and 1 != 0
                 dragged = false
             }
             "move" -> {
+                if (pressedLayoutTab != null) return false
                 val origin = press ?: return false
                 if (buttons and 7 == 0) {
                     press = null
@@ -229,12 +321,24 @@ internal class GhosttyCanvas {
                 return true
             }
             "release" -> {
+                val tab = pressedLayoutTab
+                pressedLayoutTab = null
+                if (tab != null) {
+                    if (hitLayoutTab(x, y) == tab) {
+                        onSelectLayout(tab)
+                        return true
+                    }
+                    return false
+                }
                 val clicked = press != null && primary && !dragged
                 press = null
                 if (clicked) pick(x, y, onPick)
                 return clicked
             }
-            "cancel" -> press = null
+            "cancel" -> {
+                press = null
+                pressedLayoutTab = null
+            }
         }
         return false
     }

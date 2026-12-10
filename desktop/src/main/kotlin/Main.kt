@@ -1305,9 +1305,11 @@ private fun CADViewerApp(
                 ghosttyCanvas.run(
                     ghosttyOptions,
                     getScene = {
-                        GhosttyScene(parseResult, activeLayout(), currentFile, initialScale,
+                        val active = activeLayout()
+                        val allLayouts = listOf("Model") + parseResult?.paperLayouts?.map { it.name }.orEmpty()
+                        GhosttyScene(parseResult, active, currentFile, initialScale,
                             initialOffset?.x, initialOffset?.y, fitRequest, selectedIndices,
-                            rasterUnderlay, showLabelBoxes)
+                            rasterUnderlay, showLabelBoxes, allLayouts, active?.name ?: "Model")
                     },
                     onView = { view ->
                         currentScale = view.scale.toFloat()
@@ -1316,6 +1318,9 @@ private fun CADViewerApp(
                     onPick = { index ->
                         selectedIndices = if (index == null) emptySet() else setOf(index)
                         editText = index?.let(AgentEdit::textOf).orEmpty()
+                    },
+                    onSelectLayout = { name ->
+                        selectLayout(name)
                     }
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
