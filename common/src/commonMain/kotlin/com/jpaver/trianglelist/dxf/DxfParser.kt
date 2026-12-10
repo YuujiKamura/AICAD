@@ -6,21 +6,13 @@ package com.jpaver.trianglelist.dxf
  */
 class DxfParser {
 
-    // スキップ対象のエンティティタイプ（巨大なバイナリデータを含むもの）
-    private val skipEntityTypes = setOf(
-        "OLE2FRAME",  // 埋め込みOLEオブジェクト（画像など）
-        "IMAGE",      // 埋め込み画像
-        "WIPEOUT"     // ワイプアウト領域
-    )
-
     /**
      * DXFテキストを解析してDxfParseResultを返す
      */
     fun parse(dxfText: String): DxfParseResult {
         try {
             // 巨大エンティティを事前除去してから解析
-            val filteredText = removeHeavyEntities(dxfText)
-            val lines = filteredText.lines()
+            val lines = dxfText.lineSequence()
             val iterator = lines.iterator()
 
             val baseResult = parseDxfContent(iterator)
@@ -51,58 +43,6 @@ class DxfParser {
         return null
     }
 
-    /**
-     * OLE2FRAMEなど巨大なエンティティを事前除去
-     * パース前に除去することで大幅な高速化を実現
-     */
-    private fun removeHeavyEntities(dxfText: String): String {
-        val lines = dxfText.lines()
-        val result = StringBuilder()
-        var removedCount = 0
-        var removedBytes = 0L
-        var skipMode = false
-
-        var i = 0
-        while (i < lines.size) {
-            val line = lines[i]
-            val trimmedLine = line.trim()
-
-            // グループコード0を検出（エンティティの区切り）
-            if (trimmedLine == "0" && i + 1 < lines.size) {
-                val nextLine = lines[i + 1].trim()
-                // エンティティタイプは大文字アルファベットで構成される（数字のみは除外）
-                val isEntityType = nextLine.matches(Regex("^[A-Z][A-Z0-9_]*$"))
-
-                if (nextLine in skipEntityTypes) {
-                    // スキップ対象エンティティの開始
-                    skipMode = true
-                    removedCount++
-                    // "0" と エンティティタイプ の分も加算
-                    removedBytes += lines[i].length + 1 + lines[i + 1].length + 1
-                    i += 2  // "0" と エンティティタイプ をスキップ
-                    continue
-                } else if (skipMode && isEntityType) {
-                    // スキップ終了（次の有効なエンティティ開始）
-                    skipMode = false
-                }
-            }
-
-            if (skipMode) {
-                // スキップ中は何も出力しない
-                removedBytes += line.length + 1  // +1 for newline
-            } else {
-                result.appendLine(line)
-            }
-            i++
-        }
-
-        if (removedCount > 0) {
-            println("DxfParser: Skipped $removedCount heavy entities (${removedBytes / 1024} KB)")
-        }
-
-        return result.toString()
-    }
-    
     /**
      * 先読み可能なイテレータ
      */
@@ -143,54 +83,47 @@ class DxfParser {
         val lwPolylines = mutableListOf<DxfLwPolyline>()
         val texts = mutableListOf<DxfText>()
         val hatches = mutableListOf<DxfHatch>()
-        
+
+        val layouts = mutableListOf<DxfLayout>()
+        val viewports = mutableListOf<DxfViewport>()
+        var paperBlock: Boolean = false
+
         while (peekableIterator.hasNext()) {
             val (code, value) = readGroupCodePair(peekableIterator) ?: continue
-            
             when (code) {
-                0 -> {
-                    when (value) {
-                        "SECTION" -> {
-                            currentSection = readSectionName(peekableIterator)
+                0 -> when {
+                    value == "SECTION" -> currentSection = readSectionName(peekableIterator)
+                    value == "ENDSEC" -> {
+                        currentSection = null
+                        paperBlock = false
+                    }
+                    currentSection == "BLOCKS" && value == "BLOCK" -> {
+                        paperBlock = readRecord(peekableIterator).any { (key, field) ->
+                            key == 2 && field.startsWith("*Paper_Space", ignoreCase = true)
                         }
-                        "ENDSEC" -> {
-                            currentSection = null
+                    }
+                    currentSection == "BLOCKS" && value == "ENDBLK" -> paperBlock = false
+                    currentSection == "OBJECTS" && value == "LAYOUT" ->
+                        parseDxfLayout(readRecord(peekableIterator))?.let(layouts::add)
+                    currentSection == "ENTITIES" || paperBlock -> {
+                        if (value !in entityTypes) {
+                            skipEntity(peekableIterator)
+                            continue
                         }
-                        "TEXT" -> {
-                            if (currentSection == "ENTITIES") {
-                                parseTextEntity(peekableIterator)?.let { texts.add(it) }
-                            }
+                        val fields = readRecord(peekableIterator)
+                        val common = fields.takeWhile { (key, field) ->
+                            key != 100 || field == "AcDbEntity"
                         }
-                        "LINE" -> {
-                            if (currentSection == "ENTITIES") {
-                                parseLineEntity(peekableIterator)?.let { lines.add(it) }
-                            }
-                        }
-                        "CIRCLE" -> {
-                            if (currentSection == "ENTITIES") {
-                                parseCircleEntity(peekableIterator)?.let { circles.add(it) }
-                            }
-                        }
-                        "ARC" -> {
-                            if (currentSection == "ENTITIES") {
-                                parseArcEntity(peekableIterator)?.let { arcs.add(it) }
-                            }
-                        }
-                        "LWPOLYLINE" -> {
-                            if (currentSection == "ENTITIES") {
-                                parseLwPolylineEntity(peekableIterator)?.let { lwPolylines.add(it) }
-                            }
-                        }
-                        "HATCH" -> {
-                            if (currentSection == "ENTITIES") {
-                                parseHatchEntity(peekableIterator)?.let { hatches.add(it) }
-                            }
-                        }
-                        else -> {
-                            // 未対応エンティティは読み飛ばす
-                            if (currentSection == "ENTITIES") {
-                                skipEntity(peekableIterator)
-                            }
+                        val paper = common.firstOrNull { it.first == 67 }?.second == "1" || paperBlock
+                        val owner = entityOwner(common)
+                        when (value) {
+                            "TEXT" -> parseTextEntity(fields)?.let { texts.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
+                            "LINE" -> parseLineEntity(fields)?.let { lines.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
+                            "CIRCLE" -> parseCircleEntity(fields)?.let { circles.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
+                            "ARC" -> parseArcEntity(fields)?.let { arcs.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
+                            "LWPOLYLINE" -> parseLwPolylineEntity(fields)?.let { lwPolylines.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
+                            "HATCH" -> parseHatchEntity(fields)?.let { hatches.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
+                            "VIEWPORT" -> parseDxfViewport(fields.toMap(), paper, owner)?.let(viewports::add)
                         }
                     }
                 }
@@ -211,7 +144,9 @@ class DxfParser {
             lwPolylines = lwPolylines,
             texts = texts,
             hatches = hatches,
-            header = header
+            header = header,
+            layouts = layouts.sortedBy { it.tabOrder },
+            viewports = viewports
         )
     }
     
@@ -226,7 +161,7 @@ class DxfParser {
     /**
      * TEXTエンティティの解析
      */
-    private fun parseTextEntity(iterator: PeekableIterator<String>): DxfText? {
+    private fun parseTextEntity(fields: List<Pair<Int, String>>): DxfText? {
         var x: Double? = null
         var y: Double? = null
         var x2: Double? = null
@@ -239,12 +174,7 @@ class DxfParser {
         var alignH = 0 // 水平アライメント
         var alignV = 0 // 垂直アライメント
         
-        while (iterator.hasNext()) {
-            // 次のエンティティの開始をチェック
-            val nextCode = iterator.peek()?.trim()
-            if (nextCode == "0") break
-            
-            val (code, value) = readGroupCodePair(iterator) ?: continue
+        for ((code, value) in fields) {
             
             when (code) {
                 8 -> layer = value
@@ -274,7 +204,7 @@ class DxfParser {
     /**
      * LINEエンティティの解析
      */
-    private fun parseLineEntity(iterator: PeekableIterator<String>): DxfLine? {
+    private fun parseLineEntity(fields: List<Pair<Int, String>>): DxfLine? {
         var x1: Double? = null
         var y1: Double? = null
         var x2: Double? = null
@@ -283,12 +213,7 @@ class DxfParser {
         var layer = "0" // レイヤー
         
         var width = 0 // SXF 線幅番号。370(lineweight)から
-        while (iterator.hasNext()) {
-            // 次のエンティティの開始をチェック
-            val nextCode = iterator.peek()?.trim()
-            if (nextCode == "0") break
-            
-            val (code, value) = readGroupCodePair(iterator) ?: continue
+        for ((code, value) in fields) {
             
             when (code) {
                 8 -> layer = value
@@ -309,7 +234,7 @@ class DxfParser {
     /**
      * CIRCLEエンティティの解析
      */
-    private fun parseCircleEntity(iterator: PeekableIterator<String>): DxfCircle? {
+    private fun parseCircleEntity(fields: List<Pair<Int, String>>): DxfCircle? {
         var centerX: Double? = null
         var centerY: Double? = null
         var radius: Double? = null
@@ -317,12 +242,7 @@ class DxfParser {
         var layer = "0" // レイヤー
         
         var width = 0 // SXF 線幅番号。370(lineweight)から
-        while (iterator.hasNext()) {
-            // 次のエンティティの開始をチェック
-            val nextCode = iterator.peek()?.trim()
-            if (nextCode == "0") break
-            
-            val (code, value) = readGroupCodePair(iterator) ?: continue
+        for ((code, value) in fields) {
             
             when (code) {
                 8 -> layer = value
@@ -342,7 +262,7 @@ class DxfParser {
     /**
      * ARCエンティティの解析
      */
-    private fun parseArcEntity(iterator: PeekableIterator<String>): DxfArc? {
+    private fun parseArcEntity(fields: List<Pair<Int, String>>): DxfArc? {
         var centerX: Double? = null
         var centerY: Double? = null
         var radius: Double? = null
@@ -352,11 +272,7 @@ class DxfParser {
         var layer = "0"
 
         var width = 0 // SXF 線幅番号。370(lineweight)から
-        while (iterator.hasNext()) {
-            val nextCode = iterator.peek()?.trim()
-            if (nextCode == "0") break
-
-            val (code, value) = readGroupCodePair(iterator) ?: continue
+        for ((code, value) in fields) {
 
             when (code) {
                 8 -> layer = value
@@ -378,7 +294,7 @@ class DxfParser {
     /**
      * LWPOLYLINEエンティティの解析
      */
-    private fun parseLwPolylineEntity(iterator: PeekableIterator<String>): DxfLwPolyline? {
+    private fun parseLwPolylineEntity(fields: List<Pair<Int, String>>): DxfLwPolyline? {
         val vertices = mutableListOf<Pair<Double, Double>>()
         var isClosed = false
         var color = 7 // デフォルト色（白/黒）
@@ -386,12 +302,7 @@ class DxfParser {
         var currentX: Double? = null
         
         var width = 0 // SXF 線幅番号。370(lineweight)から
-        while (iterator.hasNext()) {
-            // 次のエンティティの開始をチェック
-            val nextCode = iterator.peek()?.trim()
-            if (nextCode == "0") break
-            
-            val (code, value) = readGroupCodePair(iterator) ?: continue
+        for ((code, value) in fields) {
             
             when (code) {
                 8 -> layer = value
@@ -414,6 +325,24 @@ class DxfParser {
         } else null
     }
     
+    private val entityTypes = setOf("TEXT", "LINE", "CIRCLE", "ARC", "LWPOLYLINE", "HATCH", "VIEWPORT")
+
+    private fun readRecord(iterator: PeekableIterator<String>): List<Pair<Int, String>> = buildList {
+        while (iterator.hasNext() && iterator.peek()?.trim() != "0") {
+            readGroupCodePair(iterator)?.let(::add)
+        }
+    }
+
+    private fun entityOwner(fields: List<Pair<Int, String>>): String? {
+        var depth = 0
+        for ((code, value) in fields) {
+            if (code == 102 && value.startsWith("{")) depth++
+            if (code == 102 && value == "}") depth--
+            if (code == 330 && depth == 0) return value
+        }
+        return null
+    }
+
     /**
      * 未対応エンティティの読み飛ばし
      */
@@ -501,7 +430,7 @@ class DxfParser {
         }
     }
 
-    private fun parseHatchEntity(iterator: PeekableIterator<String>): DxfHatch? {
+    private fun parseHatchEntity(fields: List<Pair<Int, String>>): DxfHatch? {
         var layer = "0"
         var color = 7
         var trueColor: Int? = null
@@ -511,14 +440,7 @@ class DxfParser {
         var currentY = 0.0
         var insideBoundaryLoop = false
 
-        while (iterator.hasNext()) {
-            val groupCodeStr = iterator.peek() ?: break
-            val groupCode = groupCodeStr.trim().toIntOrNull() ?: break
-            if (groupCode == 0) break
-
-            iterator.next()
-            val value = iterator.next()
-
+        for ((groupCode, value) in fields) {
             when (groupCode) {
                 8 -> layer = value
                 62 -> color = value.trim().toIntOrNull() ?: 7

@@ -427,7 +427,18 @@ class AwtCadPanel : JPanel() {
         }
     }
 
-    fun setParseResult(result: DxfParseResult?) {
+    private var activeLayout: com.jpaver.trianglelist.dxf.DxfLayout? = null
+    private var flippedModel: DxfParseResult? = null
+    private var viewportScale = 1.0
+
+    fun setParseResult(
+        result: DxfParseResult?,
+        layout: com.jpaver.trianglelist.dxf.DxfLayout? = null,
+        model: DxfParseResult? = null
+    ) {
+        if (activeLayout != layout) isInitialized = false
+        activeLayout = layout
+        flippedModel = model?.let { CanvasUtil.flipYAxis(it) }
         parseResult = result
         flippedData = result?.let { CanvasUtil.flipYAxis(it) }
         if (result != null && !isInitialized) {
@@ -487,28 +498,57 @@ class AwtCadPanel : JPanel() {
         }
 
         // グリッド描画
-        if (showGuides) drawGrid(g2d)
+        if (showGuides && activeLayout == null) drawGrid(g2d)
 
         // 原点十字
-        if (showGuides) drawOriginCross(g2d)
+        if (showGuides && activeLayout == null) drawOriginCross(g2d)
 
-        // エンティティ描画
+        activeLayout?.sheetBounds()?.let { (left, right, top, bottom) ->
+            g2d.color = Color(222, 225, 229)
+            val outside = java.awt.geom.Area(g2d.clip ?: Rectangle2D.Double(
+                -offsetX / scale, -offsetY / scale, width / scale, height / scale
+            ))
+            outside.subtract(java.awt.geom.Area(Rectangle2D.Double(left, top, right - left, bottom - top)))
+            g2d.fill(outside)
+        }
+
+        textRecorder?.clear()
+        worldBase = AffineTransform(g2d.transform)
+        flippedModel?.let { model ->
+            for (viewport in data.viewports.filter { it.displaysModel }) {
+                val (left, right, top, bottom) = viewport.clipBounds()
+                val view = g2d.create() as Graphics2D
+                try {
+                    view.clip(Rectangle2D.Double(left, top, right - left, bottom - top))
+                    view.translate(viewport.screenX, viewport.screenY)
+                    view.scale(viewport.scale, viewport.scale)
+                    view.rotate(Math.toRadians(-viewport.viewTwist))
+                    viewportScale = viewport.scale
+                    drawEntities(view, model)
+                } finally {
+                    viewportScale = 1.0
+                    view.dispose()
+                }
+            }
+        }
+        drawEntities(g2d, data)
+        if (showLabelBoxes) {
+            parseResult?.let { drawLabelBoxes(g2d, it) }
+        }
+    }
+
+    private fun drawEntities(g2d: Graphics2D, data: DxfParseResult) {
         drawHatches(g2d, data.hatches)
         drawLines(g2d, data.lines)
         drawCircles(g2d, data.circles)
         drawArcs(g2d, data.arcs)
         drawPolylines(g2d, data.lwPolylines)
         drawEllipses(g2d, data.ellipses)
-        textRecorder?.clear()
-        worldBase = AffineTransform(g2d.transform)
         drawTexts(g2d, data.texts, data.monospaceAdvance)
-        if (showLabelBoxes) {
-            parseResult?.let { drawLabelBoxes(g2d, it) }
-        }
     }
 
     private fun fitToView(data: DxfParseResult) {
-        val bounds = calculateBounds(data) ?: return
+        val bounds = activeLayout?.sheetBounds() ?: calculateBounds(data) ?: return
         val (minX, maxX, minY, maxY) = bounds
         val drawingWidth = maxX - minX
         val drawingHeight = maxY - minY
@@ -631,7 +671,7 @@ class AwtCadPanel : JPanel() {
 
     /** 線 1 本の筆。[paperUnitsPerMm] が無ければ画面の px で描く実線（太さは [screenPx]） */
     private fun strokeFor(lineType: Int, lineWidth: Int, lengthWorld: Double? = null): Stroke {
-        val k = paperUnitsPerMm ?: return BasicStroke((PaperStroke.screenPx(lineWidth) / scale).toFloat())
+        val k = paperUnitsPerMm ?: return BasicStroke((PaperStroke.screenPx(lineWidth) / (scale * viewportScale)).toFloat())
         return PaperStroke.stroke(lineType, lineWidth, k, lineWidthDpi, lengthWorld?.let { it / k })
     }
 

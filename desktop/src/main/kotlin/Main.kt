@@ -1,5 +1,7 @@
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -33,6 +35,9 @@ import com.jpaver.trianglelist.test.TextGeometryTestWidget
 import java.awt.FileDialog
 import java.awt.Frame
 import java.awt.Toolkit
+import com.jpaver.trianglelist.dxf.DxfLayout
+import com.jpaver.trianglelist.dxf.entitiesIn
+import com.jpaver.trianglelist.dxf.paperLayouts
 import java.io.File
 import kotlinx.coroutines.delay
 
@@ -261,8 +266,34 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
     var currentScale by remember { mutableStateOf<Float?>(null) }
     var currentOffset by remember { mutableStateOf<Offset?>(null) }
 
+    var layoutName by remember { mutableStateOf("Model") }
+    var layoutFile by remember { mutableStateOf<File?>(null) }
+
+    fun activeLayout(): DxfLayout? = if (layoutFile == currentFile) {
+        parseResult?.paperLayouts?.firstOrNull { it.name == layoutName }
+    } else null
+
+    fun requestFit() {
+        initialScale = null
+        initialOffset = null
+        currentScale = null
+        currentOffset = null
+        fitRequest++
+    }
+
+    fun selectLayout(name: String): String? {
+        val resolved = if (name.equals("Model", ignoreCase = true)) "Model" else
+            parseResult?.paperLayouts?.firstOrNull { it.name.equals(name, ignoreCase = true) }?.name
+                ?: return null
+        layoutFile = currentFile
+        layoutName = resolved
+        requestFit()
+        return resolved
+    }
+
     // 現在のステートを保存する関数
     fun saveCurrentViewState() {
+        if (activeLayout() != null) return
         currentFile?.let { file ->
             currentScale?.let { scale ->
                 currentOffset?.let { offset ->
@@ -273,7 +304,8 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
     }
 
     // ズーム・パンが変化したら随時保存する(強制終了や再起動でも失われないように)
-    LaunchedEffect(currentFile, currentScale, currentOffset) {
+    LaunchedEffect(currentFile, currentScale, currentOffset, layoutName) {
+        if (activeLayout() != null) return@LaunchedEffect
         val file = currentFile ?: return@LaunchedEffect
         val scale = currentScale ?: return@LaunchedEffect
         val offset = currentOffset ?: return@LaunchedEffect
@@ -472,12 +504,23 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                     out.write("ok background loaded\n".toByteArray(Charsets.UTF_8))
                                 } catch (e: Exception) { out.write("error: ${e.message}\n".toByteArray(Charsets.UTF_8)) }
                             }
+                            line == "layouts" -> {
+                                val names = listOf("Model") + parseResult?.paperLayouts.orEmpty().map { it.name }
+                                out.write((names.joinToString(",") + "\n").toByteArray(Charsets.UTF_8))
+                            }
+                            line.startsWith("layout ") -> {
+                                val name = line.removePrefix("layout ").trim()
+                                val layout = selectLayout(name)
+                                val response = layout?.let { "ok layout $it" } ?: "error: unknown layout $name"
+                                out.write((response + "\n").toByteArray(Charsets.UTF_8))
+                            }
                             line.startsWith("open ") -> {
                                 val path = line.removePrefix("open ").trim()
                                 val target = File(path)
                                 if (target.exists()) {
                                     run {
                                         loadCadFile(target)?.let { result ->
+                                            layoutName = "Model"
                                             parseResult = result
                                             baseParseResult = result
                                             currentFile = target
@@ -970,14 +1013,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                 }
                             }
                             line == "fit" -> {
-                                // 全体フィットに戻す (CADView が initial が null の時に再計算する)
-                                run {
-                                    initialScale = null
-                                    initialOffset = null
-                                    currentScale = null
-                                    currentOffset = null
-                                    fitRequest++
-                                }
+                                requestFit()
                                 out.write("ok fit\n".toByteArray(Charsets.UTF_8))
                             }
                             line == "state" -> {
@@ -1110,6 +1146,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                 val w = args.getOrNull(1)?.toIntOrNull() ?: 1600
                                 val h = args.getOrNull(2)?.toIntOrNull() ?: 1200
                                 val r = parseResult
+                                val layout = activeLayout()
                                 if (path == null) {
                                     out.write("error: renderbuffer needs <path> [w] [h]\n".toByteArray(Charsets.UTF_8))
                                 } else if (r == null) {
@@ -1118,12 +1155,13 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                     try {
                                         // AWT の TextLayout は空文字で例外を投げる (図枠の空欄セル由来)。
                                         // AwtCadPanelImageGoldenTest と同じ除外を適用する。
-                                        val rFiltered = r.copy(texts = r.texts.filter { it.text.isNotEmpty() })
+                                        val nonempty = r.copy(texts = r.texts.filter { it.text.isNotEmpty() })
+                                        val entities = nonempty.entitiesIn(layout)
                                         val panel = com.jpaver.trianglelist.cadview.AwtCadPanel()
                                         panel.setBounds(0, 0, w, h)
                                         panel.showLabelBoxes = showLabelBoxes
                                         panel.labelMetrics = cpLabelMetrics
-                                        panel.setParseResult(rFiltered)
+                                        panel.setParseResult(entities, layout, layout?.let { nonempty.entitiesIn() })
                                         val customScale = args.getOrNull(3)?.toDoubleOrNull()
                                         val customOx = args.getOrNull(4)?.toDoubleOrNull()
                                         val customOy = args.getOrNull(5)?.toDoubleOrNull()
@@ -1176,7 +1214,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                                 }
                             }
                             else -> {
-                                out.write("error: unknown command (open|samples|sample|zoom|pan|view|fit|state|overlaps|boxes|capture|renderbuffer|sendto)\n".toByteArray(Charsets.UTF_8))
+                                out.write("error: unknown command (open|layouts|layout|samples|sample|zoom|pan|view|fit|state|overlaps|boxes|capture|renderbuffer|sendto)\n".toByteArray(Charsets.UTF_8))
                             }
                         }
                     } catch (e: Exception) {
@@ -1483,27 +1521,49 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
             }
         }
 
+        val layout = activeLayout()
+        val paperLayouts = parseResult?.paperLayouts.orEmpty()
+        if (paperLayouts.isNotEmpty()) {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                for (name in listOf("Model") + paperLayouts.map { it.name }) {
+                    TextButton(onClick = { selectLayout(name) }, enabled = name != (layout?.name ?: "Model")) {
+                        Text(name)
+                    }
+                }
+            }
+        }
+
         // 図面領域は残り全部を取る (weight)。こうしないと下のステータスバーが画面外へ出る。
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
         parseResult?.let { result ->
             // ファイル名を key にして CADView を再生成。
             // CADView 内部の isInitialized が remember に抱えられているため、
             // 別ファイルを CP 越しに open しても fit が再計算されないバグへの対処。
-            androidx.compose.runtime.key(currentFile?.absolutePath) {
+            val model = remember(result) { result.entitiesIn() }
+            val entities = remember(result, layout) { layout?.let { result.entitiesIn(it) } ?: model }
+            androidx.compose.runtime.key(currentFile?.absolutePath, layout?.name) {
                 // tfv/SFC の字幅・字間・縦書きは AWT 描画で実装されている。
                 // 通常表示では CLI の PNG/PDF/layout_report と同じ描画器を使う。
                 // 編集モードは選択・移動操作を持つ Compose 表示に戻す。
                 if (useAwtViewer || (!editMode && currentFile?.extension?.lowercase() in setOf("tfv", "sfc"))) {
                     CADViewAwt(
-                        parseResult = result,
-                        rasterUnderlay = rasterUnderlay,
-                        modifier = Modifier.fillMaxSize()
+                        parseResult = entities,
+                        layout = layout,
+                        model = model,
+                        rasterUnderlay = rasterUnderlay.takeIf { layout == null },
+                        modifier = Modifier.fillMaxSize(),
+                        fitRequest = fitRequest
                     )
                 } else {
                     CADView(
-                        parseResult = result,
-                        rasterUnderlay = rasterUnderlay,
-                        placingRaster = placingRaster,
+                        parseResult = entities,
+                        layout = layout,
+                        model = model,
+                        rasterUnderlay = rasterUnderlay.takeIf { layout == null },
+                        placingRaster = placingRaster && layout == null,
                         onRasterPoint = { x, y ->
                             val first = firstRasterPoint
                             if (first == null) firstRasterPoint = x to y
@@ -1525,7 +1585,7 @@ private fun androidx.compose.ui.window.FrameWindowScope.CADViewerApp(
                             currentScale = scale
                             currentOffset = offset
                         },
-                        editable = editMode,
+                        editable = editMode && layout == null,
                         selectedIndices = selectedIndices,
                         rubberBand = rubberBand,
                         rev = agentRev,

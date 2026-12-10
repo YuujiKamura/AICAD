@@ -1,5 +1,8 @@
 package com.jpaver.trianglelist.cadview
 
+import com.jpaver.trianglelist.dxf.DxfLayout
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -54,7 +57,9 @@ fun CADView(
     rev: Int = 0,
     // 全体フィットの要求カウンタ。増えるたびに fitToView() を呼ぶ。
     // key での作り直しに頼らず、明示的に発火させるための経路。
-    fitRequest: Int = 0
+    fitRequest: Int = 0,
+    layout: DxfLayout? = null,
+    model: DxfParseResult = parseResult
 ) {
     var scale by remember { mutableStateOf(initialScale ?: 1f) }
     var offset by remember { mutableStateOf(initialOffset ?: Offset.Zero) }
@@ -62,6 +67,7 @@ fun CADView(
     // 範囲選択の帯 (画面座標)
     var bandStart by remember { mutableStateOf<Offset?>(null) }
     var bandNow by remember { mutableStateOf<Offset?>(null) }
+    val viewports = remember(parseResult) { parseResult.viewports.filter { it.displaysModel } }
     val textMeasurer = rememberTextMeasurer()
     val renderer = remember { CADViewRenderer() }
     val overlayDensity = LocalDensity.current
@@ -149,7 +155,7 @@ fun CADView(
         // 以前は初回 LaunchedEffect の中に埋まっていて、CP fit が「ok」を返すだけで
         // 画面が動かなかった (isInitialized が立ったままなので再計算されない)
         fun fitToView() {
-            if (parseResult.lines.isEmpty() && parseResult.circles.isEmpty() &&
+            if (layout == null && parseResult.lines.isEmpty() && parseResult.circles.isEmpty() &&
                 parseResult.arcs.isEmpty() && parseResult.lwPolylines.isEmpty() && parseResult.texts.isEmpty()) return
 
             val canvasW = with(density) { maxWidth.toPx() }
@@ -162,7 +168,9 @@ fun CADView(
             println("======================")
 
             // 新しい境界計算クラスを使用
-            val (minX, maxX, minY, maxY) = renderer.calculateDrawingBounds(parseResult, textMeasurer, scale, density)
+            val sheet = layout?.sheetBounds()
+            val (minX, maxX, minY, maxY) = sheet?.map { it.toFloat() }
+                ?: renderer.calculateDrawingBounds(parseResult, textMeasurer, scale, density)
 
             val width = maxX - minX
             val height = maxY - minY
@@ -312,39 +320,69 @@ fun CADView(
                 drawContext.canvas.restore()
             }
 
-            // 1000mm固定グリッド（ワールド座標）
-            val gridSpacing = 1000f  // 1000mm = 1m
-            val gridColor = Color.LightGray.copy(alpha = 0.3f)
-            // 可視範囲をワールド座標で計算
-            val worldMinX = -offset.x / scale
-            val worldMinY = -offset.y / scale
-            val worldMaxX = (size.width - offset.x) / scale
-            val worldMaxY = (size.height - offset.y) / scale
-            // グリッド線の範囲
-            val startX = (worldMinX / gridSpacing).toInt() * gridSpacing
-            val startY = (worldMinY / gridSpacing).toInt() * gridSpacing
-            var gx = startX
-            while (gx <= worldMaxX) {
-                drawLine(gridColor, Offset(gx, worldMinY), Offset(gx, worldMaxY), 1f / scale)
-                gx += gridSpacing
-            }
-            var gy = startY
-            while (gy <= worldMaxY) {
-                drawLine(gridColor, Offset(worldMinX, gy), Offset(worldMaxX, gy), 1f / scale)
-                gy += gridSpacing
-            }
+            if (layout == null) {
+                // 1000mm固定グリッド（ワールド座標）
+                val gridSpacing = 1000f  // 1000mm = 1m
+                val gridColor = Color.LightGray.copy(alpha = 0.3f)
+                // 可視範囲をワールド座標で計算
+                val worldMinX = -offset.x / scale
+                val worldMinY = -offset.y / scale
+                val worldMaxX = (size.width - offset.x) / scale
+                val worldMaxY = (size.height - offset.y) / scale
+                // グリッド線の範囲
+                val startX = (worldMinX / gridSpacing).toInt() * gridSpacing
+                val startY = (worldMinY / gridSpacing).toInt() * gridSpacing
+                var gx = startX
+                while (gx <= worldMaxX) {
+                    drawLine(gridColor, Offset(gx, worldMinY), Offset(gx, worldMaxY), 1f / scale)
+                    gx += gridSpacing
+                }
+                var gy = startY
+                while (gy <= worldMaxY) {
+                    drawLine(gridColor, Offset(worldMinX, gy), Offset(worldMaxX, gy), 1f / scale)
+                    gy += gridSpacing
+                }
 
-            // 選択中の図形にマーカーを出す (モデル座標系。canvas は Y 反転で描いている)
-            if (editable) {
-                for (si in selectedIndices) {
-                    val anc = com.jpaver.trianglelist.agent.AgentEdit.anchorOf(si) ?: continue
-                    drawCircle(
-                        color = Color(0xFF1565C0),
-                        radius = 8f / scale,
-                        center = Offset(anc.first.toFloat(), (-anc.second).toFloat()),
-                        style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f / scale)
+                val crossSize = 100f / scale
+                drawLine(
+                    color = Color.Red,
+                    start = Offset(-crossSize, 0f),
+                    end = Offset(crossSize, 0f),
+                    strokeWidth = 2f / scale
+                )
+                drawLine(
+                    color = Color.Red,
+                    start = Offset(0f, -crossSize),
+                    end = Offset(0f, crossSize),
+                    strokeWidth = 2f / scale
+                )
+
+            } else {
+                layout.sheetBounds()?.let { (left, right, top, bottom) ->
+                    drawRect(
+                        Color.White,
+                        topLeft = Offset(left.toFloat(), top.toFloat()),
+                        size = androidx.compose.ui.geometry.Size((right - left).toFloat(), (bottom - top).toFloat())
                     )
                 }
+                for (viewport in viewports) {
+                    val bounds = viewport.clipBounds()
+                    val k = viewport.scale.toFloat()
+                    clipRect(bounds[0].toFloat(), bounds[2].toFloat(), bounds[1].toFloat(), bounds[3].toFloat()) {
+                        withTransform({
+                            translate(viewport.screenX.toFloat(), viewport.screenY.toFloat())
+                            scale(k, k, Offset.Zero)
+                            rotate(-viewport.viewTwist.toFloat(), Offset.Zero)
+                        }) {
+                            renderer.drawAllEntities(this, model, scale * k, textMeasurer, debugMode)
+                            drawSelectionMarkers(selectedIndices, scale * k)
+                        }
+                    }
+                }
+            }
+
+            if (layout == null) drawSelectionMarkers(selectedIndices, scale)
+            if (editable) {
                 val s = bandStart; val e = bandNow
                 if (s != null && e != null) {
                     // 帯は画面座標なのでモデル座標へ戻して描く
@@ -359,20 +397,6 @@ fun CADView(
                     )
                 }
             }
-
-            val crossSize = 100f / scale
-            drawLine(
-                color = Color.Red,
-                start = Offset(-crossSize, 0f),
-                end = Offset(crossSize, 0f),
-                strokeWidth = 2f / scale
-            )
-            drawLine(
-                color = Color.Red,
-                start = Offset(0f, -crossSize),
-                end = Offset(0f, crossSize),
-                strokeWidth = 2f / scale
-            )
 
             renderer.drawAllEntities(this, parseResult, scale, textMeasurer, debugMode)
 
@@ -438,4 +462,19 @@ private fun collisionColor(kind: com.jpaver.trianglelist.label.ObstacleKind?): C
     com.jpaver.trianglelist.label.ObstacleKind.CIRCLE -> Color(0xFF8E24AA)
     com.jpaver.trianglelist.label.ObstacleKind.EDGE -> Color(0xFFFB8C00) // 線が文字の中を通る
     else -> Color.Blue
+}
+
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawSelectionMarkers(
+    selectedIndices: Set<Int>, scale: Float
+) {
+    for (index in selectedIndices) {
+        val anchor = com.jpaver.trianglelist.agent.AgentEdit.anchorOf(index) ?: continue
+        drawCircle(
+            color = Color(0xFF1565C0),
+            radius = 8f / scale,
+            center = Offset(anchor.first.toFloat(), -anchor.second.toFloat()),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2f / scale)
+        )
+    }
 }

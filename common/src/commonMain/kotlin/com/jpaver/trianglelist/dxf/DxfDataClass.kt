@@ -28,7 +28,9 @@ data class DxfParseResult(
     val pointMarkers: List<DxfPointMarker> = emptyList(),
     val ellipses: List<DxfEllipse> = emptyList(),
     val preservedSfcFeatures: List<DxfSfcFeature> = emptyList(),
-    val unsupportedSfcFeatureCounts: Map<String, Int> = emptyMap()
+    val unsupportedSfcFeatureCounts: Map<String, Int> = emptyMap(),
+    val layouts: List<DxfLayout> = emptyList(),
+    val viewports: List<DxfViewport> = emptyList()
 )
 
 /**
@@ -45,7 +47,9 @@ data class DxfLine(
     val lineType: Int = 1,
     /** SXF の線幅番号(1..9 = 0.13 0.18 0.25 0.35 0.5 0.7 1.0 1.4 2.0mm)。0 = 指定なし(レイヤの既定に従う) */
     val lineWidth: Int = 0,
-    val sourceId: Int? = null
+    val sourceId: Int? = null,
+    val paperSpace: Boolean = false,
+    val ownerHandle: String? = null
 )
 
 /**
@@ -59,7 +63,9 @@ data class DxfCircle(
     val layer: String = "0",
     val lineType: Int = 1,
     val lineWidth: Int = 0,
-    val sourceId: Int? = null
+    val sourceId: Int? = null,
+    val paperSpace: Boolean = false,
+    val ownerHandle: String? = null
 )
 
 /**
@@ -77,7 +83,9 @@ data class DxfArc(
     val layer: String = "0",
     val lineType: Int = 1,
     val lineWidth: Int = 0,
-    val sourceId: Int? = null
+    val sourceId: Int? = null,
+    val paperSpace: Boolean = false,
+    val ownerHandle: String? = null
 )
 
 /**
@@ -90,7 +98,9 @@ data class DxfLwPolyline(
     val layer: String = "0",
     val lineType: Int = 1,
     val lineWidth: Int = 0,
-    val sourceId: Int? = null
+    val sourceId: Int? = null,
+    val paperSpace: Boolean = false,
+    val ownerHandle: String? = null
 )
 
 /**
@@ -122,6 +132,8 @@ data class DxfText(
      * (2026-11-16 完成図面_第1号_平面図の「白線(実線）」3 件、漢字が横倒し・括弧は正立)。
      */
     val verticalSideways: Boolean = false,
+    val paperSpace: Boolean = false,
+    val ownerHandle: String? = null
 )
 
 /**
@@ -156,6 +168,8 @@ data class DxfHatch(
     val lineType: Int = 1,
     val lineWidth: Int = 0,
     val sourceId: Int? = null,
+    val paperSpace: Boolean = false,
+    val ownerHandle: String? = null
 )
 
 
