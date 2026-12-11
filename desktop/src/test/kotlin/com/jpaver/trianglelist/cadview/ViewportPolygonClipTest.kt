@@ -25,7 +25,10 @@ class ViewportPolygonClipTest {
         assertTrue(viewport.hasNonRectangularClip)
         assertEquals("2a", viewport.clipBoundaryHandle)
         assertEquals(6, viewport.clipPolygon?.size)
-        assertEquals(paper.lwPolylines.single().vertices, viewport.clipPolygon)
+        // The boundary polyline is the viewport's edge: it clips, but is not drawn as content.
+        assertTrue(paper.lwPolylines.isEmpty())
+        val unclipped = DxfParser().parse(dxf.replace("90\n98304", "90\n32768"))
+        assertEquals(unclipped.entitiesIn(layout).lwPolylines.single().vertices, viewport.clipPolygon)
 
         val output = File("build/viewport-polygon-clip").apply { mkdirs() }
         for ((input, filename) in listOf(

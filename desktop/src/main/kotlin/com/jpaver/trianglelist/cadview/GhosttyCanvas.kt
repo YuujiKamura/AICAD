@@ -246,7 +246,7 @@ internal class GhosttyCanvas {
     private fun hitLayoutTab(x: Double, y: Double): String? =
         layoutTabRects.firstOrNull { (_, r) -> r.contains(x, y) }?.first
 
-    private fun handleEvent(
+    internal fun handleEvent(
         line: String,
         onPick: (Int?) -> Unit,
         onSelectLayout: (String) -> Unit
@@ -284,6 +284,7 @@ internal class GhosttyCanvas {
         val x = args[2].toDoubleOrNull()?.takeIf { it.isFinite() }?.times(width) ?: return false
         val y = args[3].toDoubleOrNull()?.takeIf { it.isFinite() }?.times(height) ?: return false
         val buttons = args[5].toIntOrNull() ?: return false
+        if (args[1] != "move" && System.getenv("AICAD_PTR_LOG") != null) System.err.println("PTR ${args[1]} x=$x y=$y buttons=$buttons size=${width}x$height tab=${hitLayoutTab(x, y)} rects=${layoutTabRects.map { it.second.bounds }}")
         when (args[1]) {
             "wheel" -> {
                 val delta = args[4].toIntOrNull()?.coerceIn(-2400, 2400) ?: return false
@@ -336,8 +337,9 @@ internal class GhosttyCanvas {
                 return clicked
             }
             "cancel" -> {
+                // Ghostty sends cancel between press and release on a tap; keep the pressed layout tab
+                // so the release still selects it (release checks that it lands on the same tab).
                 press = null
-                pressedLayoutTab = null
             }
         }
         return false

@@ -146,24 +146,28 @@ class DxfParser {
             }
         }
         
+        val resolvedViewports = viewports.map { viewport ->
+            if (!viewport.paperSpace || !viewport.hasNonRectangularClip) return@map viewport
+            val boundary = paperPolylinesByHandle[viewport.clipBoundaryHandle?.uppercase()]
+            if (boundary == null || !boundary.isClosed || boundary.vertices.size < 3 ||
+                boundary.vertices.any { (x, y) -> !x.isFinite() || !y.isFinite() } ||
+                !viewport.ownerHandle.equals(boundary.ownerHandle, ignoreCase = true)
+            ) return@map viewport
+            viewport.copy(clipPolygon = boundary.vertices)
+        }
+        // The clip boundary is the viewport's edge, not drawing content.
+        val clipBoundaries = resolvedViewports.filter { it.clipPolygon != null }
+            .mapNotNull { paperPolylinesByHandle[it.clipBoundaryHandle?.uppercase()] }.toSet()
         return DxfParseResult(
             lines = lines,
             circles = circles,
             arcs = arcs,
-            lwPolylines = lwPolylines,
+            lwPolylines = lwPolylines.filterNot { it in clipBoundaries },
             texts = texts,
             hatches = hatches,
             header = header,
             layouts = layouts.sortedBy { it.tabOrder },
-            viewports = viewports.map { viewport ->
-                if (!viewport.paperSpace || !viewport.hasNonRectangularClip) return@map viewport
-                val boundary = paperPolylinesByHandle[viewport.clipBoundaryHandle?.uppercase()]
-                if (boundary == null || !boundary.isClosed || boundary.vertices.size < 3 ||
-                    boundary.vertices.any { (x, y) -> !x.isFinite() || !y.isFinite() } ||
-                    !viewport.ownerHandle.equals(boundary.ownerHandle, ignoreCase = true)
-                ) return@map viewport
-                viewport.copy(clipPolygon = boundary.vertices)
-            }
+            viewports = resolvedViewports
         )
     }
     
