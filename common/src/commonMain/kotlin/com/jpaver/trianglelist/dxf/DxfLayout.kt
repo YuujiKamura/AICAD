@@ -23,12 +23,29 @@ data class DxfViewport(
     val ownerHandle: String?,
     val statusFlags: Int = 0,
     val clipBoundaryHandle: String? = null,
-    val clipPolygon: List<Pair<Double, Double>>? = null
+    val clipPolygon: List<Pair<Double, Double>>? = null,
+    val frozenLayers: Set<String> = emptySet()
 ) {
     val hasNonRectangularClip: Boolean get() = statusFlags and 0x10000 != 0
     val scale: Double get() = height / viewHeight
     val displaysModel: Boolean
         get() = id >= 2 && status > 0 && width > 0 && height > 0 && viewHeight > 0
+}
+
+fun DxfParseResult.visibleInViewport(viewport: DxfViewport): DxfParseResult {
+    if (viewport.frozenLayers.isEmpty()) return this
+    val frozen = viewport.frozenLayers.map { it.uppercase() }.toSet()
+    fun visible(layer: String): Boolean = layer.uppercase() !in frozen
+    return copy(
+        lines = lines.filter { visible(it.layer) },
+        circles = circles.filter { visible(it.layer) },
+        arcs = arcs.filter { visible(it.layer) },
+        lwPolylines = lwPolylines.filter { visible(it.layer) },
+        texts = texts.filter { visible(it.layer) },
+        hatches = hatches.filter { visible(it.layer) },
+        pointMarkers = pointMarkers.filter { visible(it.layer) },
+        ellipses = ellipses.filter { visible(it.layer) }
+    )
 }
 
 val DxfParseResult.paperLayouts: List<DxfLayout>

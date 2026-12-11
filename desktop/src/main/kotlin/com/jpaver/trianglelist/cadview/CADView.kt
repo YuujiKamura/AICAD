@@ -1,6 +1,7 @@
 package com.jpaver.trianglelist.cadview
 
 import com.jpaver.trianglelist.dxf.DxfLayout
+import com.jpaver.trianglelist.dxf.visibleInViewport
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.foundation.Canvas
@@ -67,7 +68,10 @@ fun CADView(
     // 範囲選択の帯 (画面座標)
     var bandStart by remember { mutableStateOf<Offset?>(null) }
     var bandNow by remember { mutableStateOf<Offset?>(null) }
-    val viewports = remember(parseResult) { parseResult.viewports.filter { it.displaysModel } }
+    val viewportModels = remember(parseResult, model) {
+        parseResult.viewports.filter { it.displaysModel }
+            .map { viewport -> viewport to model.visibleInViewport(viewport) }
+    }
     val textMeasurer = rememberTextMeasurer()
     val renderer = remember { CADViewRenderer() }
     val overlayDensity = LocalDensity.current
@@ -365,7 +369,7 @@ fun CADView(
                         size = androidx.compose.ui.geometry.Size((right - left).toFloat(), (bottom - top).toFloat())
                     )
                 }
-                for (viewport in viewports) {
+                for ((viewport, viewportModel) in viewportModels) {
                     val k = viewport.scale.toFloat()
                     withTransform({
                         if (viewport.clipPolygon != null) {
@@ -387,7 +391,7 @@ fun CADView(
                             scale(k, k, Offset.Zero)
                             rotate(-viewport.viewTwist.toFloat(), Offset.Zero)
                         }) {
-                            renderer.drawAllEntities(this, model, scale * k, textMeasurer, debugMode)
+                            renderer.drawAllEntities(this, viewportModel, scale * k, textMeasurer, debugMode)
                             drawSelectionMarkers(selectedIndices, scale * k)
                         }
                     }

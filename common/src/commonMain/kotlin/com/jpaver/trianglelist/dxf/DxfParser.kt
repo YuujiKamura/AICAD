@@ -86,7 +86,8 @@ class DxfParser {
         val hatches = mutableListOf<DxfHatch>()
 
         val layouts = mutableListOf<DxfLayout>()
-        val viewports = mutableListOf<DxfViewport>()
+        val layerNamesByHandle = mutableMapOf<String, String>()
+        val viewports = mutableListOf<Pair<DxfViewport, List<String>>>()
         var paperBlock: Boolean = false
 
         while (peekableIterator.hasNext()) {
@@ -106,6 +107,12 @@ class DxfParser {
                     currentSection == "BLOCKS" && value == "ENDBLK" -> paperBlock = false
                     currentSection == "OBJECTS" && value == "LAYOUT" ->
                         parseDxfLayout(readRecord(peekableIterator))?.let(layouts::add)
+                    currentSection == "TABLES" && value == "LAYER" -> {
+                        val layer = readRecord(peekableIterator).toMap()
+                        val handle = layer[5]
+                        val name = layer[2]
+                        if (handle != null && name != null) layerNamesByHandle[handle.uppercase()] = name
+                    }
                     currentSection == "ENTITIES" || paperBlock -> {
                         if (value !in entityTypes) {
                             skipEntity(peekableIterator)
@@ -132,7 +139,10 @@ class DxfParser {
                                 }
                             }
                             "HATCH" -> parseHatchEntity(fields)?.let { hatches.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
-                            "VIEWPORT" -> parseDxfViewport(fields.toMap(), paper, owner)?.let(viewports::add)
+                            "VIEWPORT" -> parseDxfViewport(fields.toMap(), paper, owner)?.let { viewport ->
+                                val frozenHandles = fields.filter { it.first == 331 }.map { it.second }
+                                viewports.add(viewport to frozenHandles)
+                            }
                         }
                     }
                 }
@@ -146,7 +156,10 @@ class DxfParser {
             }
         }
         
-        val resolvedViewports = viewports.map { viewport ->
+        val resolvedViewports = viewports.map { (parsedViewport, frozenHandles) ->
+            val viewport = parsedViewport.copy(
+                frozenLayers = frozenHandles.mapNotNull { layerNamesByHandle[it.uppercase()] }.toSet()
+            )
             if (!viewport.paperSpace || !viewport.hasNonRectangularClip) return@map viewport
             val boundary = paperPolylinesByHandle[viewport.clipBoundaryHandle?.uppercase()]
             if (boundary == null || !boundary.isClosed || boundary.vertices.size < 3 ||

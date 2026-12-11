@@ -436,7 +436,7 @@ class AwtCadPanel : JPanel() {
     internal var paperMarker: Pair<Double, Double>? = null
 
     private var activeLayout: com.jpaver.trianglelist.dxf.DxfLayout? = null
-    private var flippedModel: DxfParseResult? = null
+    private var viewportModels = emptyList<Pair<DxfViewport, DxfParseResult>>()
     private var viewportScale = 1.0
 
     fun setParseResult(
@@ -446,7 +446,11 @@ class AwtCadPanel : JPanel() {
     ) {
         if (activeLayout != layout) isInitialized = false
         activeLayout = layout
-        flippedModel = model?.let { CanvasUtil.flipYAxis(it) }
+        viewportModels = model?.let {
+            val flippedModel = CanvasUtil.flipYAxis(it)
+            result?.viewports.orEmpty().filter { viewport -> viewport.displaysModel }
+                .map { viewport -> viewport to flippedModel.visibleInViewport(viewport) }
+        }.orEmpty()
         parseResult = result
         flippedData = result?.let { CanvasUtil.flipYAxis(it) }
         if (result != null && !isInitialized) {
@@ -522,21 +526,19 @@ class AwtCadPanel : JPanel() {
 
         textRecorder?.clear()
         worldBase = AffineTransform(g2d.transform)
-        flippedModel?.let { model ->
-            for (viewport in data.viewports.filter { it.displaysModel }) {
-                val view = g2d.create() as Graphics2D
-                try {
-                    view.clip(viewport.clipShape())
-                    view.translate(viewport.screenX, viewport.screenY)
-                    view.scale(viewport.scale, viewport.scale)
-                    view.rotate(Math.toRadians(-viewport.viewTwist))
-                    viewportScale = viewport.scale
-                    drawEntities(view, model)
-                    drawMarkers(view, modelMarkers)
-                } finally {
-                    viewportScale = 1.0
-                    view.dispose()
-                }
+        for ((viewport, model) in viewportModels) {
+            val view = g2d.create() as Graphics2D
+            try {
+                view.clip(viewport.clipShape())
+                view.translate(viewport.screenX, viewport.screenY)
+                view.scale(viewport.scale, viewport.scale)
+                view.rotate(Math.toRadians(-viewport.viewTwist))
+                viewportScale = viewport.scale
+                drawEntities(view, model)
+                drawMarkers(view, modelMarkers)
+            } finally {
+                viewportScale = 1.0
+                view.dispose()
             }
         }
         drawEntities(g2d, data)
