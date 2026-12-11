@@ -81,6 +81,7 @@ class DxfParser {
         val circles = mutableListOf<DxfCircle>()
         val arcs = mutableListOf<DxfArc>()
         val lwPolylines = mutableListOf<DxfLwPolyline>()
+        val paperPolylinesByHandle = mutableMapOf<String, DxfLwPolyline>()
         val texts = mutableListOf<DxfText>()
         val hatches = mutableListOf<DxfHatch>()
 
@@ -121,7 +122,15 @@ class DxfParser {
                             "LINE" -> parseLineEntity(fields)?.let { lines.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                             "CIRCLE" -> parseCircleEntity(fields)?.let { circles.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                             "ARC" -> parseArcEntity(fields)?.let { arcs.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
-                            "LWPOLYLINE" -> parseLwPolylineEntity(fields)?.let { lwPolylines.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
+                            "LWPOLYLINE" -> parseLwPolylineEntity(fields)?.let {
+                                val polyline = it.copy(paperSpace = paper, ownerHandle = owner)
+                                lwPolylines.add(polyline)
+                                if (paper) {
+                                    common.firstOrNull { it.first == 5 }?.second?.uppercase()?.let { handle ->
+                                        paperPolylinesByHandle[handle] = polyline
+                                    }
+                                }
+                            }
                             "HATCH" -> parseHatchEntity(fields)?.let { hatches.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                             "VIEWPORT" -> parseDxfViewport(fields.toMap(), paper, owner)?.let(viewports::add)
                         }
@@ -146,7 +155,15 @@ class DxfParser {
             hatches = hatches,
             header = header,
             layouts = layouts.sortedBy { it.tabOrder },
-            viewports = viewports
+            viewports = viewports.map { viewport ->
+                if (!viewport.paperSpace || !viewport.hasNonRectangularClip) return@map viewport
+                val boundary = paperPolylinesByHandle[viewport.clipBoundaryHandle?.uppercase()]
+                if (boundary == null || !boundary.isClosed || boundary.vertices.size < 3 ||
+                    boundary.vertices.any { (x, y) -> !x.isFinite() || !y.isFinite() } ||
+                    !viewport.ownerHandle.equals(boundary.ownerHandle, ignoreCase = true)
+                ) return@map viewport
+                viewport.copy(clipPolygon = boundary.vertices)
+            }
         )
     }
     

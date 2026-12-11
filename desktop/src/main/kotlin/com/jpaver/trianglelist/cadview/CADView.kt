@@ -1,7 +1,7 @@
 package com.jpaver.trianglelist.cadview
 
 import com.jpaver.trianglelist.dxf.DxfLayout
-import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -366,9 +366,22 @@ fun CADView(
                     )
                 }
                 for (viewport in viewports) {
-                    val bounds = viewport.clipBounds()
                     val k = viewport.scale.toFloat()
-                    clipRect(bounds[0].toFloat(), bounds[2].toFloat(), bounds[1].toFloat(), bounds[3].toFloat()) {
+                    withTransform({
+                        if (viewport.clipPolygon != null) {
+                            val path = Path().apply {
+                                viewport.traceClipPolygon(
+                                    { x, y -> moveTo(x.toFloat(), y.toFloat()) },
+                                    { x, y -> lineTo(x.toFloat(), y.toFloat()) },
+                                    ::close
+                                )
+                            }
+                            clipPath(path)
+                        } else {
+                            val (left, right, top, bottom) = viewport.clipBounds()
+                            clipRect(left.toFloat(), top.toFloat(), right.toFloat(), bottom.toFloat())
+                        }
+                    }) {
                         withTransform({
                             translate(viewport.screenX.toFloat(), viewport.screenY.toFloat())
                             scale(k, k, Offset.Zero)

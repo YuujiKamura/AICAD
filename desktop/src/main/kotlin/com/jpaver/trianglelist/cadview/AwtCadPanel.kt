@@ -524,10 +524,9 @@ class AwtCadPanel : JPanel() {
         worldBase = AffineTransform(g2d.transform)
         flippedModel?.let { model ->
             for (viewport in data.viewports.filter { it.displaysModel }) {
-                val (left, right, top, bottom) = viewport.clipBounds()
                 val view = g2d.create() as Graphics2D
                 try {
-                    view.clip(Rectangle2D.Double(left, top, right - left, bottom - top))
+                    view.clip(viewport.clipShape())
                     view.translate(viewport.screenX, viewport.screenY)
                     view.scale(viewport.scale, viewport.scale)
                     view.rotate(Math.toRadians(-viewport.viewTwist))

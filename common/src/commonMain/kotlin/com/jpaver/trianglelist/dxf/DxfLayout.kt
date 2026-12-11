@@ -20,8 +20,12 @@ data class DxfViewport(
     val viewHeight: Double,
     val viewTwist: Double,
     val paperSpace: Boolean,
-    val ownerHandle: String?
+    val ownerHandle: String?,
+    val statusFlags: Int = 0,
+    val clipBoundaryHandle: String? = null,
+    val clipPolygon: List<Pair<Double, Double>>? = null
 ) {
+    val hasNonRectangularClip: Boolean get() = statusFlags and 0x10000 != 0
     val scale: Double get() = height / viewHeight
     val displaysModel: Boolean
         get() = id >= 2 && status > 0 && width > 0 && height > 0 && viewHeight > 0
@@ -80,7 +84,7 @@ internal fun parseDxfViewport(
         fields.number(10), fields.number(20), fields.number(40), fields.number(41),
         fields[68]?.toIntOrNull() ?: 0, id,
         fields.number(12), fields.number(22), fields.number(45), fields.number(51),
-        paperSpace, owner
+        paperSpace, owner, fields[90]?.toIntOrNull() ?: 0, fields[340]
     )
 }
 

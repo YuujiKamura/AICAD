@@ -120,7 +120,7 @@ internal class GhosttyCanvas {
                     dirty = handleEvent(line, onPick, onSelectLayout) || dirty
                 }
                 if (dirty) {
-                    val pixels = paint(getScene())
+                    val pixels = renderFrame(getScene())
                     onView(panel.view)
                     dirty = !withContext(Dispatchers.IO) {
                         GhosttyNative.publish(handle, pixels.width, pixels.height,
@@ -181,7 +181,7 @@ internal class GhosttyCanvas {
         return true
     }
 
-    private fun paint(state: GhosttyScene): BufferedImage {
+    internal fun renderFrame(state: GhosttyScene): BufferedImage {
         update(state)
         panel.modelMarkers = state.selection.mapNotNull(AgentEdit::anchorOf) + listOfNotNull(fileModelMarker)
         panel.setBounds(0, 0, width, height)
@@ -356,8 +356,11 @@ internal class GhosttyCanvas {
 
         if (scene?.layout != null) {
             val viewport = entities?.viewports?.lastOrNull {
-                it.displaysModel && abs(paperX - it.centerX) <= it.width / 2 &&
-                    abs(screenY + it.centerY) <= it.height / 2
+                it.displaysModel && if (it.clipPolygon != null) {
+                    it.clipShape().contains(paperX, screenY)
+                } else {
+                    abs(paperX - it.centerX) <= it.width / 2 && abs(screenY + it.centerY) <= it.height / 2
+                }
             }
             panel.paperMarker = entities?.hitAnchor(paperX, -screenY, tolerance)
             if (panel.paperMarker != null || viewport == null) {
