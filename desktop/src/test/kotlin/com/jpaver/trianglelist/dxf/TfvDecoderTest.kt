@@ -358,4 +358,34 @@ class TfvDecoderTest {
     fun `実 tfv が無ければ何もしない`() {
         assertNotNull(TfvDecoder())
     }
+
+    /** 塗りの色の塊: `04 00 05 00 16 01 00 00 RR GG BB 00 01 00 00 00`(実図面で塗りの組の直前に付く) */
+    private fun fillRgb(rgb: Int): ByteArray = byteArrayOf(0x04, 0x00, 0x05, 0x00, 0x16, 0x01, 0x00, 0x00,
+        (rgb shr 16).toByte(), (rgb shr 8).toByte(), rgb.toByte(), 0x00, 0x01, 0x00, 0x00, 0x00)
+
+    /**
+     * CADWe'll の塗りは「白(色コード 1)」の図形の前に RGB の塊が付き、画面はその RGB で塗る
+     * (実図面: 塊 → 組 0x40000039 → 塗り 0x40000038 → 輪郭 0x38。CADWe'll 土木 11 で RGB(164,255,255) の水色を確認)。
+     * 塊の有無 × 塗りの形(3頂点・5頂点) × RGB の全組合せで、塗りだけがその RGB を持ち、輪郭と後続の塗りには漏れない。
+     */
+    @Test
+    fun `塗りの前の RGB の塊はその塗りの色になり 後の図形には漏れない`() {
+        val L = id("D-BGD")
+        val frame = record(0x40000039, L, 1, 1, 9, dbl(0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0))
+        val shapes = mapOf(
+            "3" to (le(3, 4) + le(0, 4) + dbl(0.0, 0.0, 100.0, 0.0, 100.0, 100.0)),
+            "5" to (le(5, 4) + le(0, 4) + dbl(*DoubleArray(10) { (it * 10).toDouble() })),
+        )
+        for (withBlock in listOf(true, false)) for ((shape, data) in shapes) for (rgb in listOf(0xA4FFFF, 0xFF0000, 0x000000)) {
+            val tag = "block=$withBlock shape=$shape rgb=${rgb.toString(16)}"
+            val fill = record(TfvCodes.FILL_FLAG or 56, L, 1, 1, 9, data)
+            val outline = record(56, L, 1, 1, 9, data)
+            val head = if (withBlock) fillRgb(rgb) + frame else frame
+            val r = decode(head + fill + outline + fill).parse
+            assertEquals(2, r.hatches.size, tag)
+            assertEquals(if (withBlock) rgb else null, r.hatches[0].trueColor, tag)
+            assertEquals(null, r.hatches[1].trueColor, "$tag: the colour leaked to the next fill")
+            assertTrue(r.lwPolylines.isNotEmpty(), tag)
+        }
+    }
 }

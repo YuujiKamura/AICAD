@@ -171,7 +171,16 @@ class TfvDecoder(
                     dimension!!.lines += line
                 }
             }
+            // 塗りの色の塊(`04 00 05 00 16 01 00 00 RR GG BB 00`)。次の塗り 1 件の画面色になる。
+            // CADWe'll は塗りを「白(コード 1)」で書き、この塊の RGB で描く(2026-12-11 CADWe'll 土木 11 の画面で RGB(164,255,255) を確認)
+            var pendingFillRgb: Int? = null
             while (p <= buf.size - 14) {
+                if (p + 12 <= buf.size && buf[p] == 0x04.toByte() && buf[p + 1] == 0.toByte() && buf[p + 2] == 0x05.toByte() && buf[p + 3] == 0.toByte() &&
+                    buf[p + 4] == 0x16.toByte() && buf[p + 5] == 0x01.toByte() && buf[p + 6] == 0.toByte() && buf[p + 7] == 0.toByte() && buf[p + 11] == 0.toByte()
+                ) {
+                    pendingFillRgb = ((buf[p + 8].toInt() and 0xFF) shl 16) or ((buf[p + 9].toInt() and 0xFF) shl 8) or (buf[p + 10].toInt() and 0xFF)
+                    p += 12; continue
+                }
                 val rec = recordAt(buf, p)
                 if (rec == null) { p++; continue }
                 val recLen = rec
@@ -183,6 +192,10 @@ class TfvDecoder(
                 val wCode = buf[p + 28].toInt() and 0xFF
                 val layer = byId[layerId]
                 val layerName = if (layerIdAsName) "#$layerId" else layer?.name ?: "?$layerId"
+                val isFill = tval and TfvCodes.FILL_FLAG != 0 &&
+                    ((recLen == 72 && tvalType == TfvCodes.TYPE_POLY3) || (recLen > 72 && (recLen - 24) % 16 == 0 && tvalType != 112))
+                val fillRgb = if (isFill) pendingFillRgb else null
+                if (isFill || tvalType != TfvCodes.TYPE_LOCAL_FRAME) pendingFillRgb = null
 
                 fun colour(): Int {
                     val sxf = TfvCodes.COLOUR_TO_SXF[colourCode]
@@ -224,7 +237,7 @@ class TfvDecoder(
                             val closed = i32(buf, p + 34) == 0
                             val pts = vertices(buf, p + 38, 3)
                             if (pts.isNotEmpty() && keep()) {
-                                if (tval and TfvCodes.FILL_FLAG != 0) hatches += DxfHatch(pts, colour(), layerName, solid = true, lineType = lineType(), lineWidth = width())
+                                if (tval and TfvCodes.FILL_FLAG != 0) hatches += DxfHatch(pts, colour(), layerName, trueColor = fillRgb, solid = true, lineType = lineType(), lineWidth = width())
                                 else polys += DxfLwPolyline(pts, closed, colour(), layerName, lineType(), width())
                             }
                         }
@@ -254,7 +267,7 @@ class TfvDecoder(
                         if (n == (recLen - 24) / 16 && n in 2..10000) {
                             val pts = vertices(buf, p + 38, n)
                             if (pts.isNotEmpty() && keep()) {
-                                if (tval and TfvCodes.FILL_FLAG != 0 && n >= 3) hatches += DxfHatch(pts, colour(), layerName, solid = true, lineType = lineType(), lineWidth = width())
+                                if (tval and TfvCodes.FILL_FLAG != 0 && n >= 3) hatches += DxfHatch(pts, colour(), layerName, trueColor = fillRgb, solid = true, lineType = lineType(), lineWidth = width())
                                 else polys += DxfLwPolyline(pts, closed, colour(), layerName, lineType(), width())
                             }
                         }
