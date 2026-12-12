@@ -96,7 +96,8 @@ internal class GhosttyCanvas {
     private var primary = false
     private var dragged = false
     private var manuallyPositioned = false
-    private var layoutTabRects: List<Pair<String, Rectangle2D.Double>> = emptyList()
+    internal var layoutTabRects: List<Pair<String, Rectangle2D.Double>> = emptyList()
+        private set
     private var pressedLayoutTab: String? = null
 
     suspend fun run(
@@ -181,7 +182,7 @@ internal class GhosttyCanvas {
         return true
     }
 
-    private fun paint(state: GhosttyScene): BufferedImage {
+    internal fun paint(state: GhosttyScene): BufferedImage {
         update(state)
         panel.modelMarkers = state.selection.mapNotNull(AgentEdit::anchorOf) + listOfNotNull(fileModelMarker)
         panel.setBounds(0, 0, width, height)
@@ -246,7 +247,7 @@ internal class GhosttyCanvas {
     private fun hitLayoutTab(x: Double, y: Double): String? =
         layoutTabRects.firstOrNull { (_, r) -> r.contains(x, y) }?.first
 
-    private fun handleEvent(
+    internal fun handleEvent(
         line: String,
         onPick: (Int?) -> Unit,
         onSelectLayout: (String) -> Unit
@@ -255,9 +256,14 @@ internal class GhosttyCanvas {
         if (args.first() == "KEY" && args.size >= 3 && args[1] == "down") {
             val vk = args[2].toIntOrNull() ?: return false
             val current = scene ?: return false
-            if (current.layouts.size > 1 && (vk == 33 || vk == 34)) { // PageUp / PageDown
+            val step = when (vk) {
+                33, 37, 38 -> -1 // PageUp, Left, Up
+                34, 39, 40 -> 1 // PageDown, Right, Down
+                else -> 0
+            }
+            if (current.layouts.size > 1 && step != 0) {
                 val idx = current.layouts.indexOf(current.activeLayoutName).coerceAtLeast(0)
-                val nextIdx = if (vk == 33) {
+                val nextIdx = if (step < 0) {
                     (idx - 1 + current.layouts.size) % current.layouts.size
                 } else {
                     (idx + 1) % current.layouts.size
@@ -335,9 +341,12 @@ internal class GhosttyCanvas {
                 if (clicked) pick(x, y, onPick)
                 return clicked
             }
+            // Ghostty sends PointerCaptureLost as "cancel". It releases capture before it queues
+            // the release, and WinUI does not order the two events, so a click can arrive as
+            // press, cancel, release. Keep the pending click; only a drag ends here.
+            // The next press clears whatever is still pending.
             "cancel" -> {
-                press = null
-                pressedLayoutTab = null
+                if (dragged) press = null
             }
         }
         return false
