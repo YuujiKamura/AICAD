@@ -162,6 +162,7 @@ private fun CADViewerApp(
     awtWindow: java.awt.Window? = null,
     viewStateManager: ViewStateManager = remember { ViewStateManager() }
 ) {
+    val drawingCommands = remember { com.jpaver.trianglelist.cadview.DrawingCommands() }
     val ghosttyCanvas = remember(ghosttyOptions) { ghosttyOptions?.let { GhosttyCanvas() } }
     var parseResult by remember { mutableStateOf<DxfParseResult?>(null) }
     // エージェント作図の下敷き (ファイル由来の解析結果)。part/clear の度にこれへ重ねて parseResult を作る。
@@ -530,32 +531,27 @@ private fun CADViewerApp(
                                 val response = layout?.let { "ok layout $it" } ?: "error: unknown layout $name"
                                 out.write((response + "\n").toByteArray(Charsets.UTF_8))
                             }
-                            line.startsWith("open ") -> {
-                                val path = line.removePrefix("open ").trim()
-                                val target = File(path)
-                                if (target.exists()) {
-                                    run {
-                                        loadCadFile(target)?.let { result ->
-                                            layoutName = "Model"
-                                            parseResult = result
-                                            baseParseResult = result
-                                            currentFile = target
-                                            lastModified = target.lastModified()
-                                            // 別ファイルを開く ── 保存された view state を復元、
-                                            // 無ければ null にして CADView の fit を再計算させる。
-                                            // これをしないと前ファイルの scale/offset が残って枠が画面外にはみ出る。
-                                            val saved = if (ghosttyCanvas == null) viewStateManager.loadViewState(target.absolutePath) else null
-                                            initialScale = saved?.first
-                                            initialOffset = saved?.second
-                                            currentScale = saved?.first
-                                            currentOffset = saved?.second
-                                            if (ghosttyCanvas == null) viewStateManager.saveLastOpenedFile(target.absolutePath)
-                                        }
-                                    }
-                                    out.write("ok\n".toByteArray(Charsets.UTF_8))
-                                } else {
-                                    out.write("error: file not found\n".toByteArray(Charsets.UTF_8))
+                            line == "label" || line.startsWith("label ") || line.startsWith("open ") -> {
+                                val response = drawingCommands.handle(line) { target ->
+                                    if (!target.exists()) return@handle false
+                                    val result = loadCadFile(target) ?: return@handle false
+                                    layoutName = "Model"
+                                    parseResult = result
+                                    baseParseResult = result
+                                    currentFile = target
+                                    lastModified = target.lastModified()
+                                    // 別ファイルを開く ── 保存された view state を復元、
+                                    // 無ければ null にして CADView の fit を再計算させる。
+                                    // これをしないと前ファイルの scale/offset が残って枠が画面外にはみ出る。
+                                    val saved = if (ghosttyCanvas == null) viewStateManager.loadViewState(target.absolutePath) else null
+                                    initialScale = saved?.first
+                                    initialOffset = saved?.second
+                                    currentScale = saved?.first
+                                    currentOffset = saved?.second
+                                    if (ghosttyCanvas == null) viewStateManager.saveLastOpenedFile(target.absolutePath)
+                                    true
                                 }
+                                out.write((response + "\n").toByteArray(Charsets.UTF_8))
                             }
                             line.startsWith("movetext ") || line.startsWith("undotext ") || line.startsWith("settextat ") || line.startsWith("deltext ") || line.startsWith("cleartext ") || line.startsWith("centertext ") || line.startsWith("stationrow ") -> {
                                 // 文字を 1 つ動かして tfv をその場で書き直し、表示範囲を保ったまま描き直す(JVM を起動し直さない軽い経路)
@@ -1309,7 +1305,8 @@ private fun CADViewerApp(
                         val allLayouts = listOf("Model") + parseResult?.paperLayouts?.map { it.name }.orEmpty()
                         GhosttyScene(parseResult, active, currentFile, initialScale,
                             initialOffset?.x, initialOffset?.y, fitRequest, selectedIndices,
-                            rasterUnderlay, showLabelBoxes, allLayouts, active?.name ?: "Model")
+                            rasterUnderlay, showLabelBoxes, allLayouts, active?.name ?: "Model",
+                            drawingCommands.label, lastModified)
                     },
                     onView = { view ->
                         currentScale = view.scale.toFloat()

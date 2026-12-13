@@ -77,7 +77,9 @@ internal data class GhosttyScene(
     val raster: RasterUnderlay?,
     val showLabelBoxes: Boolean,
     val layouts: List<String> = listOf("Model"),
-    val activeLayoutName: String = "Model"
+    val activeLayoutName: String = "Model",
+    val label: String = "",
+    val modified: Long = 0L
 )
 
 /** Java's premultiplied ARGB ints have BGRA byte order on Windows x64. */
@@ -90,7 +92,13 @@ internal class GhosttyCanvas {
     private var width = 1200
     private var height = 900
     private var dpi = 1.0
+    internal val infoHeight get() = (32 * dpi.coerceIn(1.0, 3.0)).toInt().coerceAtMost(height)
+    internal val drawingHeight get() = (height - infoHeight).coerceAtLeast(1)
     private var image: BufferedImage? = null
+    private var profile = emptyList<Pair<String, String>>()
+    private var details = false
+    private var firstRow = 0
+    private var pageSize = 1
     private var press: Pair<Double, Double>? = null
     private var last: Pair<Double, Double>? = null
     private var primary = false
@@ -151,6 +159,11 @@ internal class GhosttyCanvas {
     private fun update(next: GhosttyScene): Boolean {
         val previous = scene
         if (previous == next) return false
+        if (previous?.file != next.file || previous?.modified != next.modified || previous?.drawing !== next.drawing) {
+            profile = readProfile(next.file)
+            firstRow = 0
+            details = false
+        }
         val changedSpace = previous?.layout != next.layout || previous?.file != next.file
         if (previous?.drawing !== next.drawing || changedSpace) {
             model = next.drawing?.entitiesIn()
@@ -185,18 +198,83 @@ internal class GhosttyCanvas {
     internal fun paint(state: GhosttyScene): BufferedImage {
         update(state)
         panel.modelMarkers = state.selection.mapNotNull(AgentEdit::anchorOf) + listOfNotNull(fileModelMarker)
-        panel.setBounds(0, 0, width, height)
+        panel.setBounds(0, 0, width, drawingHeight)
         val frame = image?.takeIf { it.width == width && it.height == height }
             ?: BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB_PRE)
         val graphics = frame.createGraphics()
         try {
-            panel.paint(graphics)
+            val drawing = graphics.create(0, 0, width, drawingHeight)
+            try {
+                panel.paint(drawing)
+            } finally {
+                drawing.dispose()
+            }
             paintLayoutBar(graphics, state.layouts, state.activeLayoutName)
+            paintInfo(graphics, state)
+            if (details) paintProfile(graphics)
         } finally {
             graphics.dispose()
         }
         image = frame
         return frame
+    }
+
+    private fun paintInfo(g: Graphics2D, state: GhosttyScene) {
+        val top = height - infoHeight
+        val factor = dpi.coerceIn(1.0, 3.0)
+        g.color = Color(30, 41, 59)
+        g.fillRect(0, top, width, infoHeight)
+        g.color = Color.WHITE
+        g.font = Font("Meiryo UI", Font.PLAIN, (13 * factor).toInt())
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+        val scales = if (state.layout == null) emptyList() else
+            entities?.viewports.orEmpty().filter { it.displaysModel }.map { it.scale }
+        val text = (if (profile.isEmpty()) "" else "[F2 詳細]   ") + state.infoLine(panel.view.scale, scales, java.time.ZoneId.systemDefault())
+        val fm = g.fontMetrics
+        val pad = (12 * factor).toInt()
+        val available = (width - 2 * pad).coerceAtLeast(1)
+        val line = g.create() as Graphics2D
+        try {
+            line.translate(pad, top)
+            val length = fm.stringWidth(text)
+            if (length > available) line.scale(available.toDouble() / length, 1.0)
+            line.drawString(text, 0, (infoHeight - fm.height) / 2 + fm.ascent)
+        } finally {
+            line.dispose()
+        }
+    }
+
+    private fun paintProfile(g: Graphics2D) {
+        val fm = g.fontMetrics
+        val row = fm.height + 6
+        val bottom = layoutTabRects.firstOrNull()?.second?.y?.toInt() ?: drawingHeight
+        pageSize = ((bottom - 24) / row - 1).coerceAtLeast(1)
+        firstRow = firstRow.coerceIn(0, (profile.size - pageSize).coerceAtLeast(0))
+        val end = minOf(profile.size, firstRow + pageSize)
+        val split = width * 2 / 3
+        g.color = Color(30, 41, 59)
+        g.fillRect(0, 0, width, row)
+        g.color = Color.WHITE
+        g.drawString("Profile   ${firstRow + 1}–$end / ${profile.size}     PgUp / PgDn     F2 閉じる", 12, fm.ascent + 3)
+        for (i in firstRow until end) {
+            val y = (i - firstRow + 1) * row
+            g.color = if (i % 2 == 0) Color.WHITE else Color(235, 241, 248)
+            g.fillRect(0, y, width, row)
+            g.color = Color(30, 41, 59)
+            val (key, value) = profile[i]
+            fun cell(text: String, x: Int, span: Int) {
+                val cell = g.create(x, y, span, row) as Graphics2D
+                try {
+                    val length = fm.stringWidth(text)
+                    if (length > span - 24) cell.scale((span - 24).coerceAtLeast(1).toDouble() / length, 1.0)
+                    cell.drawString(text, 12, fm.ascent + 3)
+                } finally {
+                    cell.dispose()
+                }
+            }
+            cell(key, 0, split)
+            cell(value, split, width - split)
+        }
     }
 
     private fun paintLayoutBar(g: Graphics2D, layouts: List<String>, activeName: String) {
@@ -215,7 +293,7 @@ internal class GhosttyCanvas {
         val gap = 6.0 * scale
         val barH = (fm.height + 10.0 * scale)
         val margin = 12.0 * scale
-        val y = height - barH - margin
+        val y = drawingHeight - barH - margin
         var x = margin
         val rects = mutableListOf<Pair<String, Rectangle2D.Double>>()
 
@@ -256,6 +334,16 @@ internal class GhosttyCanvas {
         if (args.first() == "KEY" && args.size >= 3 && args[1] == "down") {
             val vk = args[2].toIntOrNull() ?: return false
             val current = scene ?: return false
+            if (vk == 113) { // F2
+                if (!details) profile = readProfile(current.file)
+                details = !details && profile.isNotEmpty()
+                firstRow = 0
+                return true
+            }
+            if (details && (vk == 33 || vk == 34)) {
+                firstRow += if (vk == 33) -pageSize else pageSize
+                return true
+            }
             val step = when (vk) {
                 33, 37, 38 -> -1 // PageUp, Left, Up
                 34, 39, 40 -> 1 // PageDown, Right, Down
@@ -276,12 +364,14 @@ internal class GhosttyCanvas {
         if (args.first() == "RESIZE" && args.size == 4) {
             val w = args[1].toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(4096) ?: return false
             val h = args[2].toIntOrNull()?.takeIf { it > 0 }?.coerceAtMost(4096) ?: return false
+            val oldHeight = drawingHeight
+            val oldDpi = dpi
             dpi = args[3].toDoubleOrNull()?.takeIf { it in 0.25..8.0 } ?: dpi
-            if (width == w && height == h) return false
-            if (manuallyPositioned) panel.panBy((w - width) / 2.0, (h - height) / 2.0)
+            if (width == w && height == h && dpi == oldDpi) return false
+            height = h
+            if (manuallyPositioned) panel.panBy((w - width) / 2.0, (drawingHeight - oldHeight) / 2.0)
             else panel.resetView()
             width = w
-            height = h
             press = null
             return true
         }
@@ -289,7 +379,15 @@ internal class GhosttyCanvas {
         if (args.first() != "PTR" || args.size != 6) return false
         val x = args[2].toDoubleOrNull()?.takeIf { it.isFinite() }?.times(width) ?: return false
         val y = args[3].toDoubleOrNull()?.takeIf { it.isFinite() }?.times(height) ?: return false
+        if (details && y < (layoutTabRects.firstOrNull()?.second?.y ?: drawingHeight.toDouble())) {
+            if (args[1] == "wheel") {
+                firstRow -= (args[4].toIntOrNull() ?: 0).compareTo(0) * 3
+                return true
+            }
+            if (args[1] == "press") return false
+        }
         val buttons = args[5].toIntOrNull() ?: return false
+        if (y >= drawingHeight && (args[1] == "press" || args[1] == "wheel")) return false
         when (args[1]) {
             "wheel" -> {
                 val delta = args[4].toIntOrNull()?.coerceIn(-2400, 2400) ?: return false
