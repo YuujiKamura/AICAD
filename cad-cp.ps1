@@ -1,4 +1,4 @@
-# CAD viewer の control plane (127.0.0.1:9876) に 1 行コマンドを送る汎用クライアント。
+﻿# CAD viewer の control plane (127.0.0.1:9876) に 1 行コマンドを送る汎用クライアント。
 #
 # プロトコル (Main.kt LaunchedEffect 内):
 #   open  <abs-path>            ── DXF を再起動なしで差し替え
@@ -19,10 +19,26 @@
 param(
     [Parameter(Mandatory=$true, Position=0, ValueFromRemainingArguments=$true)][string[]]$Args,
     [string]$CpHost = "127.0.0.1",
-    [int]$CpPort = 9876
+    [int]$CpPort = 0,
+    [string]$Tab = ""
 )
 
 $ErrorActionPreference = "Stop"
+
+if ($CpPort -le 0) {
+    if ($Tab) {
+        $safeTab = ($Tab.Trim() -replace '^id=', '') -replace '[^A-Za-z0-9_-]', '_'
+        if (-not $safeTab) { $safeTab = "default" }
+        $surfFile = Join-Path $env:USERPROFILE ".aicad\surfaces\$safeTab.json"
+        if (-not (Test-Path $surfFile)) {
+            throw "Surface registration not found for tab '$Tab': $surfFile"
+        }
+        $info = Get-Content $surfFile -Raw | ConvertFrom-Json
+        $CpPort = [int]$info.port
+    } else {
+        $CpPort = 9876
+    }
+}
 $message = ($Args -join " ").Trim()
 
 $client = New-Object System.Net.Sockets.TcpClient

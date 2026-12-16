@@ -19,6 +19,7 @@ import com.jpaver.trianglelist.cadview.CADView
 import com.jpaver.trianglelist.cadview.CADViewAwt
 import com.jpaver.trianglelist.cadview.GhosttyCanvas
 import com.jpaver.trianglelist.cadview.GhosttyOptions
+import com.jpaver.trianglelist.cadview.SurfaceRegistry
 import com.jpaver.trianglelist.cadview.GhosttyScene
 import com.jpaver.trianglelist.cadview.ViewStateManager
 import com.jpaver.trianglelist.cadview.RasterUnderlay
@@ -46,6 +47,7 @@ import kotlinx.coroutines.delay
 
 fun main(args: Array<String>) = application {
     val ghosttyOptions = remember { GhosttyOptions.from(args) }
+    val cpPort = remember { SurfaceRegistry.resolveCpPort(args, isGhosttyMode = ghosttyOptions != null) }
     // コマンドライン引数を処理
     val isTestMode = args.contains("--test") || args.contains("-t")
     val isDebugMode = args.contains("--debug") || args.contains("-d")
@@ -61,7 +63,7 @@ fun main(args: Array<String>) = application {
             ?.let { csvToDxfForViewer(it, dimTextPaperMm, escapeNumbers) }
 
     if (ghosttyOptions != null) {
-        CADViewerApp(initialFilePath = dxfFilePath, ghosttyOptions = ghosttyOptions)
+        CADViewerApp(initialFilePath = dxfFilePath, ghosttyOptions = ghosttyOptions, cpPort = cpPort)
         return@application
     }
 
@@ -116,7 +118,7 @@ fun main(args: Array<String>) = application {
             // 通常のCADビューアモード
             // window (= ComposeWindow / extends JFrame) を CP の capture コマンドに渡す。
             // contentPane を BufferedImage に paintAll するための AWT 参照。
-            CADViewerApp(windowScope = this, initialFilePath = dxfFilePath, initialDebugMode = isDebugMode, useAwtViewer = useAwtViewer, awtWindow = window, viewStateManager = viewStateManager)
+            CADViewerApp(windowScope = this, initialFilePath = dxfFilePath, initialDebugMode = isDebugMode, useAwtViewer = useAwtViewer, awtWindow = window, viewStateManager = viewStateManager, cpPort = cpPort)
         }
     }
 }
@@ -160,7 +162,8 @@ private fun CADViewerApp(
     initialDebugMode: Boolean = false,
     useAwtViewer: Boolean = false,
     awtWindow: java.awt.Window? = null,
-    viewStateManager: ViewStateManager = remember { ViewStateManager() }
+    viewStateManager: ViewStateManager = remember { ViewStateManager() },
+    cpPort: Int = 9876
 ) {
     val drawingCommands = remember { com.jpaver.trianglelist.cadview.DrawingCommands() }
     val ghosttyCanvas = remember(ghosttyOptions) { ghosttyOptions?.let { GhosttyCanvas() } }
@@ -457,10 +460,17 @@ private fun CADViewerApp(
     // CLI 側は desktop/scripts/cad-open.ps1 で送信する。
     LaunchedEffect(Unit) {
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            var surfaceFile: File? = null
             try {
-                val cpPort = System.getenv("AICAD_CP_PORT")?.toIntOrNull()?.takeIf { it in 1..65535 } ?: 9876
                 val server = java.net.ServerSocket(cpPort, 50, java.net.InetAddress.getByName("127.0.0.1"))
-                println("CP listening on 127.0.0.1:$cpPort")
+                val boundPort = server.localPort
+                println("CP listening on 127.0.0.1:$boundPort")
+                if (ghosttyOptions != null) {
+                    surfaceFile = SurfaceRegistry.registerSurface(ghosttyOptions.tab, boundPort, ghosttyOptions.pipe)
+                    val registered = surfaceFile
+                    Runtime.getRuntime().addShutdownHook(Thread { SurfaceRegistry.unregisterSurface(registered) })
+                    println("Surface registered: ${surfaceFile.absolutePath}")
+                }
                 while (true) {
                     val socket = server.accept()
                     try {
@@ -1248,6 +1258,8 @@ private fun CADViewerApp(
                 }
             } catch (e: Exception) {
                 println("CP fatal: ${e.message}")
+            } finally {
+                SurfaceRegistry.unregisterSurface(surfaceFile)
             }
         }
     }
