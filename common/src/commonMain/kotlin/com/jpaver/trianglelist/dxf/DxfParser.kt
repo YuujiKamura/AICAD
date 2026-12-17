@@ -84,6 +84,8 @@ class DxfParser {
         val texts = mutableListOf<DxfText>()
         val hatches = mutableListOf<DxfHatch>()
 
+        val layersByHandle = mutableMapOf<String, String>()
+        val frozenHandles = mutableMapOf<Int, List<String>>()
         val layouts = mutableListOf<DxfLayout>()
         val viewports = mutableListOf<DxfViewport>()
         val images = mutableListOf<DxfImage>()
@@ -98,6 +100,12 @@ class DxfParser {
                     value == "ENDSEC" -> {
                         currentSection = null
                         paperBlock = false
+                    }
+                    currentSection == "TABLES" && value == "LAYER" -> {
+                        val layer = readRecord(peekableIterator).toMap()
+                        val handle = layer[5]
+                        val name = layer[2]
+                        if (handle != null && name != null) layersByHandle[handle.uppercase()] = name.lowercase()
                     }
                     currentSection == "BLOCKS" && value == "BLOCK" -> {
                         paperBlock = readRecord(peekableIterator).any { (key, field) ->
@@ -127,7 +135,10 @@ class DxfParser {
                             "ARC" -> parseArcEntity(fields)?.let { arcs.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                             "LWPOLYLINE" -> parseLwPolylineEntity(fields)?.let { lwPolylines.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                             "HATCH" -> parseHatchEntity(fields)?.let { hatches.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
-                            "VIEWPORT" -> parseDxfViewport(fields.toMap(), paper, owner)?.let(viewports::add)
+                            "VIEWPORT" -> parseDxfViewport(fields.toMap(), paper, owner)?.let { viewport ->
+                                frozenHandles[viewports.size] = fields.filter { it.first == 331 }.map { it.second }
+                                viewports.add(viewport)
+                            }
                             "IMAGE" -> parseImageEntity(fields)?.let { images.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                         }
                     }
@@ -156,7 +167,10 @@ class DxfParser {
             hatches = hatches,
             header = header,
             layouts = layouts.sortedBy { it.tabOrder },
-            viewports = viewports,
+            viewports = viewports.mapIndexed { index, viewport ->
+                viewport.copy(frozenLayers = frozenHandles[index].orEmpty()
+                    .mapNotNull { layersByHandle[it.uppercase()] }.toSet())
+            },
             images = resolvedImages
         )
     }

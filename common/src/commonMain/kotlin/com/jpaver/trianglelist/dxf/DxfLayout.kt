@@ -20,7 +20,8 @@ data class DxfViewport(
     val viewHeight: Double,
     val viewTwist: Double,
     val paperSpace: Boolean,
-    val ownerHandle: String?
+    val ownerHandle: String?,
+    val frozenLayers: Set<String> = emptySet(),
 ) {
     val scale: Double get() = height / viewHeight
     val displaysModel: Boolean

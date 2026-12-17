@@ -542,7 +542,7 @@ class AwtCadPanel : JPanel() {
                     view.scale(viewport.scale, viewport.scale)
                     view.rotate(Math.toRadians(-viewport.viewTwist))
                     viewportScale = viewport.scale
-                    drawEntities(view, model)
+                    drawEntities(view, model.visibleIn(viewport))
                     drawMarkers(view, modelMarkers)
                 } finally {
                     viewportScale = 1.0

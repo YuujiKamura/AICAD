@@ -374,7 +374,7 @@ fun CADView(
                             scale(k, k, Offset.Zero)
                             rotate(-viewport.viewTwist.toFloat(), Offset.Zero)
                         }) {
-                            renderer.drawAllEntities(this, model, scale * k, textMeasurer, debugMode)
+                            renderer.drawAllEntities(this, model.visibleIn(viewport), scale * k, textMeasurer, debugMode)
                             drawSelectionMarkers(selectedIndices, scale * k)
                         }
                     }
