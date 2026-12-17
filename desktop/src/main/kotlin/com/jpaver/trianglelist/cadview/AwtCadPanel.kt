@@ -568,14 +568,18 @@ class AwtCadPanel : JPanel() {
         }
     }
 
+    private fun isWhiteMaskHatch(hatch: DxfHatch): Boolean =
+        hatch.trueColor == 0xFFFFFF
+
     private fun drawEntities(g2d: Graphics2D, data: DxfParseResult) {
         drawImages(g2d, data.images)
-        drawHatches(g2d, data.hatches)
+        drawHatches(g2d, data.hatches.filterNot(::isWhiteMaskHatch))
         drawLines(g2d, data.lines)
         drawCircles(g2d, data.circles)
         drawArcs(g2d, data.arcs)
         drawPolylines(g2d, data.lwPolylines)
         drawEllipses(g2d, data.ellipses)
+        drawHatches(g2d, data.hatches.filter(::isWhiteMaskHatch))
         drawTexts(g2d, data.texts, data.monospaceAdvance)
     }
 
