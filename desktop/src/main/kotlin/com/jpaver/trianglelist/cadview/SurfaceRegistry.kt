@@ -29,6 +29,20 @@ internal object SurfaceRegistry {
         return stripped.replace(Regex("[^A-Za-z0-9_-]"), "_").ifBlank { "default" }
     }
 
+    fun extractSessionKey(pipe: String?): String? {
+        val raw = pipe?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val leaf = raw.substringAfterLast('\\').substringAfterLast('/')
+        val match = Regex("""(ghostty-\d+)""").find(leaf)
+        val key = match?.groupValues?.get(1) ?: leaf
+        return key.replace(Regex("[^A-Za-z0-9_-]"), "_").takeIf { it.isNotEmpty() }
+    }
+
+    fun surfaceFileName(tab: String, pipe: String?): String {
+        val tabKey = sanitizeTabKey(tab)
+        val sessionKey = extractSessionKey(pipe)
+        return if (sessionKey != null) "${sessionKey}__${tabKey}.json" else "${tabKey}.json"
+    }
+
     fun surfacesDir(homeDir: File = File(System.getProperty("user.home"))): File =
         File(File(homeDir, ".aicad"), "surfaces")
 
@@ -41,10 +55,12 @@ internal object SurfaceRegistry {
     ): File {
         val dir = surfacesDir(homeDir)
         dir.mkdirs()
-        val file = File(dir, "${sanitizeTabKey(tab)}.json")
+        val file = File(dir, surfaceFileName(tab, pipe))
+        val sessionKey = extractSessionKey(pipe)
         val escapedPipe = (pipe ?: "").replace("\\", "\\\\").replace("\"", "\\\"")
         val escapedTab = tab.replace("\\", "\\\\").replace("\"", "\\\"")
-        val json = """{"tab":"$escapedTab","pid":$pid,"port":$port,"pipe":"$escapedPipe"}"""
+        val sessionField = if (sessionKey != null) ""","session":"$sessionKey"""" else ""
+        val json = """{"tab":"$escapedTab","pid":$pid,"port":$port,"pipe":"$escapedPipe"$sessionField}"""
         file.writeText(json, Charsets.UTF_8)
         return file
     }

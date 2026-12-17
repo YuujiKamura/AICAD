@@ -22,29 +22,40 @@ class SurfaceRegistryTest {
     }
 
     @Test
-    fun `register and unregister surface by tab and pid`() {
+    fun `register and unregister surface by session, tab and pid`() {
         val tempHome = Files.createTempDirectory("aicad-surf-test").toFile()
         try {
-            val file = SurfaceRegistry.registerSurface(
-                tab = "id=t_002",
+            val file1 = SurfaceRegistry.registerSurface(
+                tab = "id=t_001",
                 port = 54321,
-                pipe = """\\.\pipe\ghostty-test""",
+                pipe = """\\.\pipe\ghostty-winui3-ghostty-1000-1000""",
                 pid = 99999L,
                 homeDir = tempHome
             )
-            assertTrue(file.isFile)
-            assertEquals("t_002.json", file.name)
-            val text = file.readText()
+            val file2 = SurfaceRegistry.registerSurface(
+                tab = "id=t_001",
+                port = 54322,
+                pipe = """\\.\pipe\ghostty-winui3-ghostty-2000-2000""",
+                pid = 88888L,
+                homeDir = tempHome
+            )
+            assertTrue(file1.isFile)
+            assertTrue(file2.isFile)
+            assertEquals("ghostty-1000__t_001.json", file1.name)
+            assertEquals("ghostty-2000__t_001.json", file2.name)
+            val text = file1.readText()
             assertTrue(text.contains(""""port":54321"""))
             assertTrue(text.contains(""""pid":99999"""))
+            assertTrue(text.contains(""""session":"ghostty-1000""""))
 
             // Different PID must not delete another process's registration
-            SurfaceRegistry.unregisterSurface(file, expectedPid = 11111L)
-            assertTrue(file.isFile)
+            SurfaceRegistry.unregisterSurface(file1, expectedPid = 11111L)
+            assertTrue(file1.isFile)
 
-            // Matching PID deletes it
-            SurfaceRegistry.unregisterSurface(file, expectedPid = 99999L)
-            assertFalse(file.isFile)
+            // Matching PID deletes it without touching other window's t_001
+            SurfaceRegistry.unregisterSurface(file1, expectedPid = 99999L)
+            assertFalse(file1.isFile)
+            assertTrue(file2.isFile)
         } finally {
             tempHome.deleteRecursively()
         }
