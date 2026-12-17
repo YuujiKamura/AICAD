@@ -1,6 +1,7 @@
 package com.jpaver.trianglelist.agent
 
 import com.jpaver.trianglelist.dxf.DxfCircle
+import com.jpaver.trianglelist.dxf.DxfHatch
 import com.jpaver.trianglelist.dxf.DxfLine
 import com.jpaver.trianglelist.dxf.DxfLwPolyline
 import com.jpaver.trianglelist.dxf.DxfText
@@ -68,6 +69,7 @@ object AgentEdit {
                 is DxfLine -> e.copy(x1 = e.x1 + dx, y1 = e.y1 + dy, x2 = e.x2 + dx, y2 = e.y2 + dy)
                 is DxfCircle -> e.copy(centerX = e.centerX + dx, centerY = e.centerY + dy)
                 is DxfLwPolyline -> e.copy(vertices = e.vertices.map { it.first + dx to it.second + dy })
+                is DxfHatch -> e.copy(vertices = e.vertices.map { it.first + dx to it.second + dy })
                 is DxfText -> e.copy(x = e.x + dx, y = e.y + dy)
                 else -> e
             }

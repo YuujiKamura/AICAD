@@ -17,10 +17,16 @@ package com.jpaver.trianglelist.agent
  */
 import com.jpaver.trianglelist.cadview.PaperStroke
 import com.jpaver.trianglelist.dxf.DxfCircle
+import com.jpaver.trianglelist.dxf.DxfHatch
 import com.jpaver.trianglelist.dxf.DxfLine
 import com.jpaver.trianglelist.dxf.DxfLwPolyline
 import com.jpaver.trianglelist.dxf.DxfParseResult
 import com.jpaver.trianglelist.dxf.DxfText
+import kotlin.math.PI
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /** エージェントが書き込んだ図形を、レイヤ名をキーに保持する。 */
 object AgentLayers {
@@ -62,7 +68,8 @@ object AgentLayers {
             lines = b.lines + all.filterIsInstance<DxfLine>(),
             circles = b.circles + all.filterIsInstance<DxfCircle>(),
             lwPolylines = b.lwPolylines + all.filterIsInstance<DxfLwPolyline>(),
-            texts = b.texts + all.filterIsInstance<DxfText>()
+            texts = b.texts + all.filterIsInstance<DxfText>(),
+            hatches = b.hatches + all.filterIsInstance<DxfHatch>()
         )
     }
 
@@ -204,10 +211,157 @@ object Parts {
             val m = a.d("m", 10.0); val w = a.d("w", 420.0); val h = a.d("h", 297.0)
             listOf(DxfLwPolyline(listOf(m to m, w - m to m, w - m to h - m, m to h - m), true, a.i("color", 7), layer))
         }
+        "label_box" -> {
+            // 白抜き背景 (0xFFFFFF SOLID HATCH) + 枠線 + 回転・アライメント対応テキスト
+            buildLabelBox(
+                text = a["t"] ?: "",
+                x = a.d("x"),
+                y = a.d("y"),
+                height = a.d("h", 1.25),
+                rotationDeg = a.d("rot", 0.0),
+                align = a["align"] ?: "center",
+                padX = a.d("pad_x", 0.45),
+                padY = a.d("pad_y", 0.30),
+                color = a.i("color", 7),
+                border = a.i("border", 1) != 0,
+                layer = layer,
+            )
+        }
+        "station_callout" -> {
+            // 測点横断線 + 引出線 (du!=0 で前後逃がし膝折れ) + 横断線方向揃えの白抜きラベル
+            val x1 = a.d("x1"); val y1 = a.d("y1")
+            val x2 = a.d("x2"); val y2 = a.d("y2")
+            val dx = x2 - x1; val dy = y2 - y1
+            val len = hypot(dx, dy)
+            require(len > 1e-9) { "station_callout の2点は異なる座標が必要" }
+            val nx = dx / len; val ny = dy / len
+            // 路線軸方向ベクトル (横断線の右側向き)
+            val ux = ny; val uy = -nx
+            val dn = a.d("dn", 2.2)
+            val du = a.d("du", 0.0)
+            val c = a.i("color", 7)
+            val h = a.d("h", 1.25)
+            val rot = a["rot"]?.toDoubleOrNull() ?: normalizeReadableDeg(atan2(-ny, -nx) * 180.0 / PI)
+            val lx = x2 + ux * du + nx * dn
+            val ly = y2 + uy * du + ny * dn
+            val out = mutableListOf<Any>(DxfLine(x1, y1, x2, y2, c, layer))
+            if (kotlin.math.abs(du) > 1e-6) {
+                val kneeDist = kotlin.math.min(0.9, dn * 0.5)
+                out += DxfLwPolyline(
+                    listOf(x2 to y2, (x2 + nx * kneeDist) to (y2 + ny * kneeDist), lx to ly),
+                    false, c, layer
+                )
+            } else {
+                out += DxfLine(x2, y2, lx, ly, c, layer)
+            }
+            out.addAll(buildLabelBox(
+                text = a["t"] ?: "",
+                x = lx, y = ly,
+                height = h,
+                rotationDeg = rot,
+                align = a["align"] ?: "right",
+                color = c,
+                border = a.i("border", 1) != 0,
+                layer = layer,
+            ))
+            out
+        }
+        "span_dim" -> {
+            // 任意角度2点間の延長旗揚げ: 法線方向 off (side=+1/-1) に引出線・寸法線・45度ティック・白抜きラベル
+            val x1 = a.d("x1"); val y1 = a.d("y1")
+            val x2 = a.d("x2"); val y2 = a.d("y2")
+            val dx = x2 - x1; val dy = y2 - y1
+            val len = hypot(dx, dy)
+            require(len > 1e-9) { "span_dim の2点は異なる座標が必要" }
+            val ux = dx / len; val uy = dy / len
+            val side = if (a.d("side", 1.0) >= 0.0) 1.0 else -1.0
+            val nx = -uy * side; val ny = ux * side
+            val off = a.d("off", 5.0)
+            val extOver = a.d("over", 0.7)
+            val tick = a.d("tick", 0.45)
+            val c = a.i("color", 7)
+            val h = a.d("h", 1.25)
+            val perp = a.i("perp", 1) != 0
+            val d1x = x1 + nx * off; val d1y = y1 + ny * off
+            val d2x = x2 + nx * off; val d2y = y2 + ny * off
+            val out = mutableListOf<Any>(
+                DxfLine(x1, y1, d1x + nx * extOver, d1y + ny * extOver, c, layer),
+                DxfLine(x2, y2, d2x + nx * extOver, d2y + ny * extOver, c, layer),
+                DxfLine(d1x, d1y, d2x, d2y, c, layer),
+                DxfLine(d1x - tick, d1y - tick, d1x + tick, d1y + tick, c, layer),
+                DxfLine(d2x - tick, d2y - tick, d2x + tick, d2y + tick, c, layer),
+            )
+            val mx = 0.5 * (d1x + d2x); val my = 0.5 * (d1y + d2y)
+            val gap = a.d("gap", 1.4)
+            val lx = mx + nx * gap; val ly = my + ny * gap
+            val rot = if (perp) normalizeReadableDeg(atan2(ny, nx) * 180.0 / PI)
+                else normalizeReadableDeg(atan2(uy, ux) * 180.0 / PI)
+            val align = a["align"] ?: if (perp) "left" else "center"
+            if (gap > 0.3) out += DxfLine(mx, my, lx, ly, c, layer)
+            out.addAll(buildLabelBox(
+                text = a["t"] ?: "",
+                x = lx, y = ly,
+                height = h,
+                rotationDeg = rot,
+                align = align,
+                color = c,
+                border = a.i("border", 1) != 0,
+                layer = layer,
+            ))
+            out
+        }
         else -> null
     }
 
-    val kinds = listOf("line", "rect", "text", "circle", "cone_line", "island", "guard", "sign", "dim", "frame")
+    private fun normalizeReadableDeg(deg: Double): Double {
+        var d = ((deg % 360.0) + 360.0) % 360.0
+        if (d > 180.0) d -= 360.0
+        if (d > 90.0) d -= 180.0
+        if (d < -90.0) d += 180.0
+        return d
+    }
+
+    private fun textBoxWidth(txt: String, h: Double): Double =
+        txt.sumOf { ch -> (if (ch.code > 127) 1.02 else 0.58) * h }
+
+    fun buildLabelBox(
+        text: String,
+        x: Double,
+        y: Double,
+        height: Double = 1.25,
+        rotationDeg: Double = 0.0,
+        align: String = "center",
+        padX: Double = 0.45,
+        padY: Double = 0.30,
+        color: Int = 7,
+        border: Boolean = true,
+        layer: String = "0",
+    ): List<Any> {
+        val tw = textBoxWidth(text, height)
+        val (alignH, lx0, lx1) = when (align.lowercase()) {
+            "right" -> Triple(2, -tw - padX, padX)
+            "left" -> Triple(0, -padX, tw + padX)
+            else -> Triple(1, -tw / 2.0 - padX, tw / 2.0 + padX)
+        }
+        val ly0 = -height / 2.0 - padY
+        val ly1 = height / 2.0 + padY
+        val rad = rotationDeg * PI / 180.0
+        val ca = cos(rad); val sa = sin(rad)
+        val rect = listOf(lx0 to ly0, lx1 to ly0, lx1 to ly1, lx0 to ly1).map { (dx, dy) ->
+            (x + dx * ca - dy * sa) to (y + dx * sa + dy * ca)
+        }
+        val out = mutableListOf<Any>(
+            DxfHatch(vertices = rect, color = color, layer = layer, trueColor = 0xFFFFFF, solid = true)
+        )
+        if (border) out += DxfLwPolyline(rect, true, color, layer)
+        out += DxfText(x = x, y = y, text = text, height = height, rotation = rotationDeg, color = color, alignH = alignH, alignV = 2, layer = layer)
+        return out
+    }
+
+    val kinds = listOf(
+        "line", "rect", "text", "circle", "cone_line", "island", "guard", "sign", "dim", "frame",
+        "label_box", "station_callout", "span_dim"
+    )
 }
 
 /**
@@ -245,6 +399,17 @@ fun exportDxf(r: DxfParseResult): String {
         head("LWPOLYLINE", e.layer, e.color, "AcDbPolyline", e.lineWidth)
         g(90, e.vertices.size); g(70, if (e.isClosed) 1 else 0)
         for (v in e.vertices) { g(10, v.first); g(20, v.second) }
+    }
+    for (e in r.hatches) {
+        if (e.vertices.size < 3) continue
+        head("HATCH", e.layer, e.color, "AcDbHatch")
+        e.trueColor?.let { g(420, it) }
+        g(10, 0.0); g(20, 0.0); g(30, 0.0)
+        g(210, 0.0); g(220, 0.0); g(230, 1.0)
+        g(2, "SOLID"); g(70, 1); g(71, 0)
+        g(91, 1); g(92, 2); g(72, 0); g(73, 1); g(93, e.vertices.size)
+        for (v in e.vertices) { g(10, v.first); g(20, v.second) }
+        g(97, 0); g(75, 0); g(76, 1)
     }
     for (e in r.texts) {
         head("TEXT", e.layer, e.color, "AcDbText")

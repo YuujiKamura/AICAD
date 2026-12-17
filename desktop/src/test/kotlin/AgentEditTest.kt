@@ -180,4 +180,47 @@ class AgentEditTest {
         assertEquals(2.2, d.radius, 1e-9)
         for (bad in listOf("0", "-1")) assertFailsWith<IllegalArgumentException> { Parts.build("guard", mapOf("x" to "0", "y" to "0", "r" to bad), "L") }
     }
+
+    @Test fun labelBoxGeneratesWhiteHatchAndSurvivesDxfRoundTrip() {
+        reset()
+        AgentLayers.claim("STATIONS", "a")
+        val ents = Parts.build("label_box", mapOf("x" to "10", "y" to "20", "t" to "No.1 (W=3.25m)", "h" to "1.25", "rot" to "-48.5", "align" to "right"), "STATIONS")!!
+        val hatch = ents.filterIsInstance<com.jpaver.trianglelist.dxf.DxfHatch>().single()
+        assertEquals(0xFFFFFF, hatch.trueColor)
+        assertEquals(4, hatch.vertices.size)
+        val txt = ents.filterIsInstance<DxfText>().single()
+        assertEquals(-48.5, txt.rotation, 1e-9)
+        assertEquals(2, txt.alignH)
+        assertEquals(2, txt.alignV)
+
+        AgentLayers.add("STATIONS", ents)
+        val merged = AgentLayers.merge(null)
+        assertEquals(1, merged.hatches.size)
+        val back = com.jpaver.trianglelist.dxf.DxfParser().parse(com.jpaver.trianglelist.agent.exportDxf(merged))
+        assertEquals(1, back.hatches.size)
+        assertEquals(0xFFFFFF, back.hatches.single().trueColor)
+        assertEquals(4, back.hatches.single().vertices.size)
+        assertEquals("No.1 (W=3.25m)", back.texts.single().text)
+    }
+
+    @Test fun stationCalloutAndSpanDimAlignAlongCrossSection() {
+        // 斜め45度の道路上の測点・延長旗揚げ
+        val st = Parts.build("station_callout", mapOf(
+            "x1" to "10", "y1" to "0", "x2" to "0", "y2" to "10",
+            "t" to "No.3+8.9 (W=3.25m)", "dn" to "2.2", "du" to "-0.6"
+        ), "STATIONS")!!
+        assertTrue(st.any { it is DxfLine })
+        assertTrue(st.any { it is DxfLwPolyline && !it.isClosed }) // knee leader
+        val stText = st.filterIsInstance<DxfText>().single()
+        assertEquals(-45.0, stText.rotation, 1e-6)
+
+        val dim = Parts.build("span_dim", mapOf(
+            "x1" to "0", "y1" to "0", "x2" to "10", "y2" to "10",
+            "t" to "L=14.1m 平均W=3.25m", "off" to "5.0", "side" to "-1", "perp" to "1"
+        ), "DIM_WIDTH")!!
+        assertEquals(6, dim.filterIsInstance<DxfLine>().size) // 2 ext + 1 dim + 2 ticks + 1 callout
+        val dimText = dim.filterIsInstance<DxfText>().single()
+        assertEquals(-45.0, dimText.rotation, 1e-6)
+        assertEquals(0, dimText.alignH)
+    }
 }
