@@ -442,7 +442,7 @@ class AwtCadPanel : JPanel() {
     private var flippedModel: DxfParseResult? = null
     private var viewportScale = 1.0
     private var baseDir: File? = null
-    private val dxfImageCache = mutableMapOf<String, BufferedImage?>()
+    private val dxfImageCache = mutableMapOf<String, Pair<Long, BufferedImage?>>()
 
     fun setParseResult(
         result: DxfParseResult?,
@@ -597,8 +597,14 @@ class AwtCadPanel : JPanel() {
             val rawPath = img.imagePath ?: continue
             val file = resolveImageFile(rawPath) ?: continue
             val key = file.absolutePath
-            val bmp = dxfImageCache.getOrPut(key) {
-                try { ImageIO.read(file) } catch (_: Exception) { null }
+            val mtime = file.lastModified()
+            val cached = dxfImageCache[key]
+            val bmp = if (cached != null && cached.first == mtime) {
+                cached.second
+            } else {
+                val loaded = try { ImageIO.read(file) } catch (_: Exception) { null }
+                dxfImageCache[key] = mtime to loaded
+                loaded
             } ?: continue
             if (bmp.width <= 0 || bmp.height <= 0) continue
 
