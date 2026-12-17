@@ -168,7 +168,7 @@ internal class GhosttyCanvas {
         if (previous?.drawing !== next.drawing || changedSpace) {
             model = next.drawing?.entitiesIn()
             entities = next.layout?.let { next.drawing?.entitiesIn(it) } ?: model
-            panel.setParseResult(entities, next.layout, model.takeIf { next.layout != null })
+            panel.setParseResult(entities, next.layout, model.takeIf { next.layout != null }, next.file?.parentFile)
         }
         if (changedSpace || previous?.fitRequest != next.fitRequest) {
             panel.resetView()

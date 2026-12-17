@@ -30,7 +30,8 @@ data class DxfParseResult(
     val preservedSfcFeatures: List<DxfSfcFeature> = emptyList(),
     val unsupportedSfcFeatureCounts: Map<String, Int> = emptyMap(),
     val layouts: List<DxfLayout> = emptyList(),
-    val viewports: List<DxfViewport> = emptyList()
+    val viewports: List<DxfViewport> = emptyList(),
+    val images: List<DxfImage> = emptyList()
 )
 
 /**
@@ -215,4 +216,24 @@ data class DxfSfcFeatureMember(
     val rawArguments: String,
     val layer: String? = null,
     val color: Int? = null,
+)
+
+/**
+ * DXF IMAGE エンティティ (IMAGEDEF 参照)
+ */
+data class DxfImage(
+    val insertionX: Double,
+    val insertionY: Double,
+    val uX: Double,
+    val uY: Double,
+    val vX: Double,
+    val vY: Double,
+    val sizeU: Double,
+    val sizeV: Double,
+    val imageDefHandle: String,
+    val imagePath: String? = null,
+    val color: Int = 7,
+    val layer: String = "0",
+    val paperSpace: Boolean = false,
+    val ownerHandle: String? = null
 )

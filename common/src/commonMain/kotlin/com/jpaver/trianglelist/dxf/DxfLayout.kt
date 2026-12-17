@@ -45,6 +45,7 @@ fun DxfParseResult.entitiesIn(layout: DxfLayout? = null): DxfParseResult {
         texts = texts.filter { matches(it.paperSpace, it.ownerHandle) },
         hatches = hatches.filter { matches(it.paperSpace, it.ownerHandle) },
         viewports = viewports.filter { matches(it.paperSpace, it.ownerHandle) },
+        images = images.filter { matches(it.paperSpace, it.ownerHandle) },
         header = if (layout == null) header else null,
         pointMarkers = if (layout == null) pointMarkers else emptyList(),
         ellipses = if (layout == null) ellipses else emptyList()

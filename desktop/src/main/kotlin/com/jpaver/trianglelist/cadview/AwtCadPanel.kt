@@ -6,6 +6,9 @@ import java.awt.*
 import java.awt.event.*
 import java.awt.font.TextLayout
 import java.awt.geom.*
+import java.awt.image.BufferedImage
+import java.io.File
+import javax.imageio.ImageIO
 import javax.swing.JPanel
 
 /**
@@ -438,14 +441,21 @@ class AwtCadPanel : JPanel() {
     private var activeLayout: com.jpaver.trianglelist.dxf.DxfLayout? = null
     private var flippedModel: DxfParseResult? = null
     private var viewportScale = 1.0
+    private var baseDir: File? = null
+    private val dxfImageCache = mutableMapOf<String, BufferedImage?>()
 
     fun setParseResult(
         result: DxfParseResult?,
         layout: com.jpaver.trianglelist.dxf.DxfLayout? = null,
-        model: DxfParseResult? = null
+        model: DxfParseResult? = null,
+        baseDir: File? = null
     ) {
         if (activeLayout != layout) isInitialized = false
         activeLayout = layout
+        if (baseDir != null && this.baseDir != baseDir) {
+            dxfImageCache.clear()
+        }
+        if (baseDir != null) this.baseDir = baseDir
         flippedModel = model?.let { CanvasUtil.flipYAxis(it) }
         parseResult = result
         flippedData = result?.let { CanvasUtil.flipYAxis(it) }
@@ -559,6 +569,7 @@ class AwtCadPanel : JPanel() {
     }
 
     private fun drawEntities(g2d: Graphics2D, data: DxfParseResult) {
+        drawImages(g2d, data.images)
         drawHatches(g2d, data.hatches)
         drawLines(g2d, data.lines)
         drawCircles(g2d, data.circles)
@@ -566,6 +577,42 @@ class AwtCadPanel : JPanel() {
         drawPolylines(g2d, data.lwPolylines)
         drawEllipses(g2d, data.ellipses)
         drawTexts(g2d, data.texts, data.monospaceAdvance)
+    }
+
+    private fun resolveImageFile(rawPath: String): File? {
+        val direct = File(rawPath)
+        if (direct.isFile) return direct
+        baseDir?.let { dir ->
+            val rel = File(dir, rawPath)
+            if (rel.isFile) return rel
+            val byName = File(dir, direct.name)
+            if (byName.isFile) return byName
+        }
+        return null
+    }
+
+    private fun drawImages(g2d: Graphics2D, images: List<DxfImage>) {
+        if (images.isEmpty()) return
+        for (img in images) {
+            val rawPath = img.imagePath ?: continue
+            val file = resolveImageFile(rawPath) ?: continue
+            val key = file.absolutePath
+            val bmp = dxfImageCache.getOrPut(key) {
+                try { ImageIO.read(file) } catch (_: Exception) { null }
+            } ?: continue
+            if (bmp.width <= 0 || bmp.height <= 0) continue
+
+            val sx = img.sizeU / bmp.width
+            val sy = img.sizeV / bmp.height
+            val m00 = sx * img.uX
+            val m10 = -sx * img.uY
+            val m01 = -sy * img.vX
+            val m11 = sy * img.vY
+            val tx = img.insertionX + img.sizeV * img.vX
+            val ty = -(img.insertionY + img.sizeV * img.vY)
+            val txForm = AffineTransform(m00, m10, m01, m11, tx, ty)
+            g2d.drawImage(bmp, txForm, null)
+        }
     }
 
     private fun fitToView(data: DxfParseResult) {
@@ -626,6 +673,18 @@ class AwtCadPanel : JPanel() {
         }
         data.hatches.forEach { hatch ->
             hatch.vertices.forEach { (x, y) -> xs += x; ys += y }
+        }
+        data.images.forEach { img ->
+            val corners = listOf(
+                0.0 to 0.0,
+                img.sizeU to 0.0,
+                0.0 to img.sizeV,
+                img.sizeU to img.sizeV
+            )
+            corners.forEach { (u, v) ->
+                xs += img.insertionX + u * img.uX + v * img.vX
+                ys += -(img.insertionY + u * img.uY + v * img.vY)
+            }
         }
 
         if (xs.isEmpty() || ys.isEmpty()) return null

@@ -86,6 +86,8 @@ class DxfParser {
 
         val layouts = mutableListOf<DxfLayout>()
         val viewports = mutableListOf<DxfViewport>()
+        val images = mutableListOf<DxfImage>()
+        val imageDefs = mutableMapOf<String, String>()
         var paperBlock: Boolean = false
 
         while (peekableIterator.hasNext()) {
@@ -105,6 +107,8 @@ class DxfParser {
                     currentSection == "BLOCKS" && value == "ENDBLK" -> paperBlock = false
                     currentSection == "OBJECTS" && value == "LAYOUT" ->
                         parseDxfLayout(readRecord(peekableIterator))?.let(layouts::add)
+                    currentSection == "OBJECTS" && value == "IMAGEDEF" ->
+                        parseImageDef(readRecord(peekableIterator))?.let { (h, p) -> imageDefs[h] = p }
                     currentSection == "ENTITIES" || paperBlock -> {
                         if (value !in entityTypes) {
                             skipEntity(peekableIterator)
@@ -124,6 +128,7 @@ class DxfParser {
                             "LWPOLYLINE" -> parseLwPolylineEntity(fields)?.let { lwPolylines.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                             "HATCH" -> parseHatchEntity(fields)?.let { hatches.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                             "VIEWPORT" -> parseDxfViewport(fields.toMap(), paper, owner)?.let(viewports::add)
+                            "IMAGE" -> parseImageEntity(fields)?.let { images.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                         }
                     }
                 }
@@ -137,6 +142,11 @@ class DxfParser {
             }
         }
         
+        val resolvedImages = images.map { img ->
+            val path = imageDefs[img.imageDefHandle]
+            if (path != null) img.copy(imagePath = path) else img
+        }
+
         return DxfParseResult(
             lines = lines,
             circles = circles,
@@ -146,7 +156,8 @@ class DxfParser {
             hatches = hatches,
             header = header,
             layouts = layouts.sortedBy { it.tabOrder },
-            viewports = viewports
+            viewports = viewports,
+            images = resolvedImages
         )
     }
     
@@ -325,7 +336,41 @@ class DxfParser {
         } else null
     }
     
-    private val entityTypes = setOf("TEXT", "LINE", "CIRCLE", "ARC", "LWPOLYLINE", "HATCH", "VIEWPORT")
+    private val entityTypes = setOf("TEXT", "LINE", "CIRCLE", "ARC", "LWPOLYLINE", "HATCH", "VIEWPORT", "IMAGE")
+
+    private fun parseImageDef(fields: List<Pair<Int, String>>): Pair<String, String>? {
+        val handle = fields.firstOrNull { it.first == 5 }?.second?.takeIf { it.isNotBlank() } ?: return null
+        val path = fields.firstOrNull { it.first == 1 }?.second?.takeIf { it.isNotBlank() } ?: return null
+        return handle to path
+    }
+
+    private fun parseImageEntity(fields: List<Pair<Int, String>>): DxfImage? {
+        var insX = 0.0; var insY = 0.0
+        var uX = 0.0; var uY = 0.0
+        var vX = 0.0; var vY = 0.0
+        var sizeU = 0.0; var sizeV = 0.0
+        var defHandle: String? = null
+        var layer = "0"
+        var color = 7
+        for ((code, value) in fields) {
+            when (code) {
+                8 -> layer = value
+                62 -> color = value.toIntOrNull() ?: 7
+                10 -> insX = value.toDoubleOrNull() ?: 0.0
+                20 -> insY = value.toDoubleOrNull() ?: 0.0
+                11 -> uX = value.toDoubleOrNull() ?: 0.0
+                21 -> uY = value.toDoubleOrNull() ?: 0.0
+                12 -> vX = value.toDoubleOrNull() ?: 0.0
+                22 -> vY = value.toDoubleOrNull() ?: 0.0
+                13 -> sizeU = value.toDoubleOrNull() ?: 0.0
+                23 -> sizeV = value.toDoubleOrNull() ?: 0.0
+                340 -> defHandle = value
+            }
+        }
+        val handle = defHandle?.takeIf { it.isNotBlank() } ?: return null
+        if (sizeU <= 0.0 || sizeV <= 0.0) return null
+        return DxfImage(insX, insY, uX, uY, vX, vY, sizeU, sizeV, handle, null, color, layer)
+    }
 
     private fun readRecord(iterator: PeekableIterator<String>): List<Pair<Int, String>> = buildList {
         while (iterator.hasNext() && iterator.peek()?.trim() != "0") {
