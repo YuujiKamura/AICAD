@@ -305,13 +305,13 @@ def _mark_header(code: str, item: str) -> str:
     w = re.search(r"(\d+)\s*(?:cm|ｃｍ|ｃm)", item)
     w_str = f"{w.group(1)}cm" if w else ""
     if "破線" in item:
-        label = f"破線 {w_str}".strip()
+        label = f"区画線 破線{w_str}".strip()
     elif "実線" in item:
-        label = f"実線 {w_str}".strip()
+        label = f"区画線 実線{w_str}".strip()
     elif "カラー" in item:
-        label = f"路面カラー {w_str}".strip()
+        label = f"路面カラー塗装 {w_str}".strip()
     elif "ゼブラ" in item:
-        label = f"ゼブラ {w_str}".strip()
+        label = f"区画線 ゼブラ{w_str}".strip()
     else:
         return code
     return f"{label}\n({code})"
