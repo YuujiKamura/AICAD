@@ -472,7 +472,14 @@ def layouts_to_pdf(dxf: Path, out: Path, names: list | None = None) -> list[str]
                     return False
             return super().resolve_visible(entity, resolved_layer=resolved_layer)
 
+    dxf = Path(dxf).resolve()
+    out = Path(out).resolve()
     doc = ezdxf.readfile(dxf)
+    for obj in doc.objects:
+        if obj.dxftype() == "IMAGEDEF":
+            fn = Path(obj.dxf.filename)
+            if not fn.is_absolute() and (dxf.parent / fn).is_file():
+                obj.dxf.filename = str(dxf.parent / fn)
     for st in doc.styles:
         st.dxf.font = "msgothic.ttc"
     names = names or [l.name for l in doc.layouts if l.name != "Model"]
