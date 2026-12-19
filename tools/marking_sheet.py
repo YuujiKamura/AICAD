@@ -426,7 +426,7 @@ def draw_cuts(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
             nx, ny = -math.sin(rad), math.cos(rad)
             off = th * 1.6
             idx += 1
-            lab = c.get("label") or f"切断 L={length:.2f}"
+            lab = c.get("label") or f"舗装版切断 L={length:.2f}"
             w = text_width_drawn(lab, th)
             add_label_block(
                 msp, f"CUT_LABEL_{idx}", mx + nx * off, my + ny * off,
