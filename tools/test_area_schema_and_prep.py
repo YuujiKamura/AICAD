@@ -192,7 +192,15 @@ def test_cmd_route_prep_local_grid_to_dxf_and_pdf(tmp_path: Path):
     assert out_dxf.is_file()
     assert out_dxf.with_suffix(".pdf").is_file()
     saved = ezdxf.readfile(out_dxf)
-    assert len(list(saved.modelspace().query("LWPOLYLINE[layer=='AREA']"))) == 1
+    msp = saved.modelspace()
+    assert len(list(msp.query("LWPOLYLINE[layer=='AREA']"))) == 1
+    # CADWe'll 互換: ラベルの白塗り HATCH は背景反転 color=7 ではなく固定白 color=255、線幅は 25 (0.25mm) 以下
+    for ht in msp.query("HATCH[layer=='SITE_LABEL']"):
+        assert ht.dxf.color == 255
+    for e in msp:
+        lw = getattr(e.dxf, "lineweight", 0)
+        if lw and lw > 0:
+            assert lw <= 25
 
 
 def test_cli_validate_areas(tmp_path: Path):

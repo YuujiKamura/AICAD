@@ -22,7 +22,7 @@ def text_width(t: str, h: float) -> float:
 def white_box(msp, x: float, y: float, w: float, h: float, pad: float, layer: str) -> None:
     """文字の背面の白い矩形（AICAD は 0xFFFFFF の SOLID ハッチを線より上・文字より下に描く）＋枠。"""
     q = [(x - pad, y - pad), (x + w + pad, y - pad), (x + w + pad, y + h + pad), (x - pad, y + h + pad)]
-    ht = msp.add_hatch(color=7, dxfattribs={"layer": layer})
+    ht = msp.add_hatch(color=255, dxfattribs={"layer": layer})
     ht.rgb = (255, 255, 255)
     ht.paths.add_polyline_path(q, is_closed=True)
     msp.add_lwpolyline(q, close=True, dxfattribs={"layer": layer})
@@ -155,7 +155,7 @@ def white_box_rot(msp, cx: float, cy: float, w: float, h: float, pad: float, ang
     c, s_ = math.cos(math.radians(ang)), math.sin(math.radians(ang))
     hw, hh = w / 2 + pad, h / 2 + pad
     q = [(cx + dx * c - dy * s_, cy + dx * s_ + dy * c) for dx, dy in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh))]
-    ht = msp.add_hatch(color=7, dxfattribs={"layer": layer})
+    ht = msp.add_hatch(color=255, dxfattribs={"layer": layer})
     ht.rgb = (255, 255, 255)
     ht.paths.add_polyline_path(q, is_closed=True)
     msp.add_lwpolyline(q, close=True, dxfattribs={"layer": layer})
