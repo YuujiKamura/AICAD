@@ -1949,11 +1949,11 @@ _POS = {"中": (1.5, -5, 15), "またぐ": (1.5, 5, 15), "外": (5.0, -5, 15), "
 def _mark(kind, pos):
     t, a, b = _POS[pos]
     if kind == "実線":
-        return {"kind": "線", "code": "701", "item": "実線15", "w": 0.15, "pts": [[a, t], [b, t]]}
+        return {"kind": "線", "code": "701", "item": "区画線 溶融式 実線15cm", "w": 0.15, "pts": [[a, t], [b, t]]}
     if kind == "破線":
         ds = [[-3, -2], [1, 2], [4, 5], [9.5, 10.5], [12, 13]] if pos != "またぐ" else [[-0.5, 0.5], [12, 13]]
-        return {"kind": "破線", "code": "705", "item": "破線15", "w": 0.15, "t": t, "unit": 1.0, "dashes": ds}
-    return {"kind": "記号", "code": "703", "item": "実線30", "w": 0.30, "length": 2.3,
+        return {"kind": "破線", "code": "705", "item": "区画線 溶融式 破線15cm", "w": 0.15, "t": t, "unit": 1.0, "dashes": ds}
+    return {"kind": "記号", "code": "703", "item": "区画線 溶融式 実線30cm", "w": 0.30, "length": 2.3,
             "pts": [[a if pos == "またぐ" else 3, t], [a + 2 if pos == "またぐ" else 5, t]] if pos != "またぐ" else [[9, t], [11, t]]}
 
 
@@ -1992,11 +1992,14 @@ def test_区画線は範囲ごとのA3レイアウトに図と表で出す(tmp_p
     vps = [v for v in lay.query("VIEWPORT") if v.dxf.id != 1 and v.dxf.view_height < 1000]
     assert len(vps) == 1 and {"ROUTE", "SITE_LABEL", "SITE"} <= set(vps[0].frozen_layers)
     texts = [e.dxf.text for e in lay.query("TEXT")]
-    for t in ("701", "705", "10.0", "3.0", "※ 数え方", "有限会社 三雄建設"):
+    for t in ("実線 W15", "破線 W15", "10.0", "3.0", "※ 数え方", "有限会社 三雄建設"):
         assert any(t in x for x in texts), t
+    uchi = [x for x in texts if x[:1].isdigit() and ". " in x[:4]]
+    assert uchi and not any(c in x for x in uchi for c in ("701", "705"))   # 内訳（線種ごと）には単価表の番号を書かない
+    assert any(x.startswith("701 ") for x in texts)                          # 計上（項目ごと）には書く
     assert len(doc.modelspace().query('LWPOLYLINE[layer=="MARK"]')) >= 2
     texts2 = [e.dxf.text for e in doc.layouts.get("田んぼ②").query("TEXT")]
-    assert any("703" in x for x in texts2) and any("2.3" in x for x in texts2)
+    assert any("実線 W30" in x for x in texts2) and any("2.3" in x for x in texts2)
 
 
 @pytest.mark.parametrize("w,h,want", [(8.7, 3.1, 50), (23.0, 10.2, 100), (38.0, 18.0, 150), (60.0, 30.0, 250)])
@@ -2051,3 +2054,10 @@ def test_内訳は線種ごとにまとめる():
                     {"kind": "破線(南)", "code": "705", "item": "破線15", "t": -2.5, "dashes": [[1, 2]]}]}
     got = [(t["type"], t["code"], t["qty"], t["count"]) for t in K.mark_by_type(K.mark_quantities(ar))]
     assert got == [("外側線", "701", 20.0, 2), ("中央線", "701", 4.0, 1), ("破線", "705", 3.0, 3)]
+
+
+@pytest.mark.parametrize("item,want", [("区画線 溶融式 実線15cm", "実線 W15"), ("区画線 溶融式 破線15cm", "破線 W15"),
+                                       ("区画線 溶融式 実線30cm", "実線 W30"), ("区画線 溶融式 実線45cm", "実線 W45"),
+                                       ("路面カラー 高耐久性溶融式 30cm幅 50m未満", "カラー W30")])
+def test_線種には単価表の番号でなく規格を添える(item, want):
+    assert K.mark_spec(item) == want

@@ -2996,10 +2996,18 @@ def mark_by_type(rows: list[dict]) -> list[dict]:
     """線種ごとの内訳（出てきた順）。破線は本数、ほかは長さ。"""
     out: dict = {}
     for r in rows:
-        t = out.setdefault(r["type"], {"type": r["type"], "code": r["code"], "qty": 0.0, "count": 0, "dash": r["dash"]})
+        t = out.setdefault(r["type"], {"type": r["type"], "code": r["code"], "item": r["item"], "qty": 0.0, "count": 0, "dash": r["dash"]})
         t["qty"] = round(t["qty"] + r["qty"], 2)
         t["count"] += r["count"]
     return list(out.values())
+
+
+def mark_spec(item: str) -> str:
+    """図面の線種に添える規格：「区画線 溶融式 実線15cm」→「実線 W15」、「路面カラー 高耐久性溶融式 30cm幅 …」→「カラー W30」。"""
+    import re
+    w = re.search(r"(\d+)\s*(?:cm|ｃｍ|ｃm)", item)
+    kind = next((k for k in ("破線", "実線", "ゼブラ", "矢印") if k in item), "カラー" if "カラー" in item else "")
+    return f"{kind} W{w.group(1)}" if w else kind
 
 
 def mark_totals(rows: list[dict]) -> list[dict]:
@@ -3069,36 +3077,37 @@ def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
         lay.add_lwpolyline([(nx - 3, ny), (nx, ny + 11), (nx + 3, ny), (nx, ny + 3.5)], close=True, dxfattribs=F)
         T("N", nx, ny + 12.5, 3.5, A.BOTTOM_CENTER)
         for i, t in enumerate(sh.get("mark_notes", [])):
-            T(t, 24, 48 - i * 5.5, 2.4)
+            T(t, 24, 50 - i * 6.0, 3.0)
         # 右：タイトル・計上表
-        T(f"{ar['name']} 区画線数量", 312, 270, 4.6)
+        T(f"{ar['name']} 区画線数量", 312, 268, 6.0)
         if ar.get("caption"):
-            T(ar["caption"], 312, 262, 2.6)
-        y = 252.0
-        T("内訳（線種ごと・図の番号）", 312, y, 2.6); y -= 5.5
+            T(ar["caption"][:24], 312, 260, 2.8); T(ar["caption"][24:], 312, 256, 2.8)
+        y = 248.0
+        T("内訳（線種ごと・図の番号）", 312, y, 3.2); y -= 7.0
         for i, r in enumerate(mark_by_type(rows)):
-            T(f"{i + 1}. {r['type']}", 312, y, 2.6)
+            # 単価表の番号（701 等）は図面に書かない。線種の側に規格を添える（2026-12-19 ユーザー）
+            T(f"{i + 1}. {r['type']}（{mark_spec(r['item'])}）", 312, y, 3.5)
             q_ = f"{r['count']}本×1.0m = {r['qty']:.1f}m" if r["dash"] else f"L={r['qty']:.2f}m"
-            T(f"{r['code']}  {q_}", 400, y, 2.6, A.BOTTOM_RIGHT)
-            y -= 5.0
+            T(q_, 400, y - 4.5, 3.5, A.BOTTOM_RIGHT)
+            y -= 10.0
         y -= 2
         lay.add_line((312, y + 3), (400, y + 3), dxfattribs=F)
-        T("計上（項目ごと）", 312, y - 1, 2.6); y -= 6
+        T("計上（項目ごと）", 312, y - 1, 3.2); y -= 8
         for t in mark_totals(rows):
-            T(f"{t['code']} {t['item']}", 312, y, 2.2)
-            T(f"{t['qty']:.1f} m", 400, y - 3.6, 2.8, A.BOTTOM_RIGHT)
-            y -= 8.5
+            T(f"{t['code']} {t['item']}", 312, y, 2.8)     # 計上は単価表の項目ごとなので番号を付ける
+            T(f"{t['qty']:.1f} m", 400, y - 4.6, 3.5, A.BOTTOM_RIGHT)
+            y -= 10.5
         notes = [r for r in rows if r["note"]]
         for r in notes:
-            for j in range(0, len(r["note"]), 30):
-                T(("※" if j == 0 else "　") + r["note"][j:j + 30], 312, y, 1.9)
-                y -= 3.0
+            for j in range(0, len(r["note"]), 28):
+                T(("※" if j == 0 else "　") + r["note"][j:j + 28], 312, y, 2.6)
+                y -= 3.8
         b = dict(sh.get("block", {}))
         b.update({"図面種類": "区画線数量図", "図面名": f"{b.get('図面名', '')} {ar['name']}".strip(), "図番": str(k + 2)})
         title_block(lay, b, f"1/{scale}")
 
 
-def draw_marks(msp, areas: list, paper_h: float = 2.8) -> None:
+def draw_marks(msp, areas: list, paper_h: float = 4.0) -> None:
     """範囲にかかる区画線（数えた部分）を MARK レイヤに太線で描き、番号を白い背景つきで添える。
     番号の字は、その箇所のレイアウトの縮尺で紙の上 paper_h mm になる高さ。"""
     import ezdxf
