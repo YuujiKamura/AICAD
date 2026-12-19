@@ -24,3 +24,22 @@
 - `part <レイヤ> table cols="No.|線種|規格|数量(m)::r|単価番号::r" rows="1|外側線|実線 W=15cm|41.30|701;..." sort=単価番号 x= y= h=`
   表を列名と行で置く。列幅は字から決め、幅を決めた列だけ折り返す（`desktop/.../agent/TablePart.kt`）。
 - `textfit [pad] [minh]`（control plane）／`--textfit <dxf> [--paper]`（コマンドライン）: 字が線に 0.8mm 以内・緑の字・小さい字を一覧にする（`TextFit.kt`）。
+
+## 舗装展開図（求積計算表）— `tenkai.py`
+
+測点の座標から、道路区域展開図と求積計算表（A3 横の Layout1）を作る。107 若葉6丁目・108 長嶺南6丁目でその場のスクリプトで作っていたものを道具にした（2026-12-19）。
+
+```
+python tools/tenkai.py spec.json out.dxf --pdf out.pdf
+```
+
+| 直したいこと | 場所 |
+|---|---|
+| 求積の区画の L・W・三角形の書き方 | `block_row`（四角形は 延長→横断→延長→横断 の順に測点を並べる） |
+| 区画の合計と範囲の座標求積の突き合わせ | `calc_table`（0.05 m2 より違えば warn、コマンドは終了コード 1） |
+| 測点の振り方（ピッチ・追加の断面） | `station_list`、spec の `centerlines[].pitch` / `extra` |
+| 幅員の測り方 | `section_width`・`station_width`（道路区域 `road` で測る。`max_w` 超は書かない） |
+| 字の置き場所（重ならない所へ逃がす） | `place_labels`・`label_box`（置けなかった字は `collisions` に出る） |
+| 表・表題欄・縮尺 | `write_tenkai_dxf` の後半、`sheet_text.title_block` |
+
+spec: `points`（測点名→[x,y]）、`target`（施工範囲の測点名）、`road`（道路区域の外形、任意）、`blocks`、`centerlines`、`block`（表題欄）。点は `tfv_to_areas.py` や測量図の DXF から取る。
