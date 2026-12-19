@@ -1770,3 +1770,129 @@ def test_resample_to_gridは指定解像度の画像を返す():
     img = np.full((200, 300, 3), 128, dtype=np.uint8)
     out = K.resample_to_grid(img, -30, 30, -20, 20, 0.0, 0.0, 20.0, 10.0, 0.5)
     assert out.size == (80, 40)
+
+
+# ---------------------------------------------------------------- 路線図 DXF（route-dxf）
+
+# 2本の折れ線の出会い方 × 並べる順（入れ替えても同じ点が出るか）
+MEETS = {
+    "十字": ([(-10, 0), (10, 0)], [(0, -10), (0, 10)], [(0, 0)]),
+    "T字": ([(-10, 0), (10, 0)], [(3, 0), (3, 10)], [(3, 0)]),
+    "L字（端どうし）": ([(-10, 0), (0, 0)], [(0, 0), (0, 10)], [(0, 0)]),
+    "一直線につながる": ([(-10, 0), (0, 0)], [(0, 0), (10, 0)], [(0, 0)]),
+    "離れている": ([(-10, 0), (10, 0)], [(-10, 5), (10, 5)], []),
+    "折れ線の折れ点で交わる": ([(-10, -10), (0, 0), (10, -10)], [(0, -5), (0, 10)], [(0, 0)]),
+}
+
+
+@pytest.mark.parametrize("kind,order", list(itertools.product(MEETS, ["そのまま", "入れ替え"])))
+def test_中心線の出会う点(kind, order):
+    a, b, want = MEETS[kind]
+    lines = [a, b] if order == "そのまま" else [b, a]
+    got = K.line_meets(lines)
+    assert len(got) == len(want), (kind, got)
+    for w in want:
+        assert any(math.dist(w, g) < 1e-6 for g in got), (kind, got)
+
+
+def test_1本の折れ線の中の折れ点は出会いに数えない():
+    assert K.line_meets([[(0, 0), (10, 0), (10, 10), (20, 10)]]) == []
+
+
+@pytest.mark.parametrize("d,max_d,moved", [(5.0, 40.0, True), (39.9, 40.0, True), (40.1, 40.0, False), (5.0, 0.0, False)])
+def test_施工箇所は近い交差点にだけ合わせる(d, max_d, moved):
+    q, m = K.snap_site((d, 0.0), [(0.0, 0.0), (500.0, 0.0)], max_d)
+    if moved:
+        assert q == (0.0, 0.0) and m == pytest.approx(d)
+    else:
+        assert q == (d, 0.0) and m is None
+
+
+def test_施工箇所の書き方():
+    assert K.parse_site("丸1:32.7684,130.77515") == ("丸1", 32.7684, 130.77515)
+
+
+def _fake_grid(tmp_path):
+    from PIL import Image
+    g = {"name": "試し", "lat0": 32.77, "lon0": 130.78, "half_w": 100.0, "half_h": 60.0, "res": 0.5,
+         "background": "background.png", "background_placement": {"x": -100.0, "y": -60.0, "w": 200.0, "h": 120.0},
+         "sources": ["基盤地図情報", "OpenStreetMap", "Google"]}
+    (tmp_path / "grid.json").write_text(json.dumps(g, ensure_ascii=False), encoding="utf-8")
+    Image.new("RGB", (400, 240), (40, 80, 40)).save(tmp_path / "background.png")
+    doc = ezdxf.new("R2010")
+    for n in ("道路の端", "道路中心線_OSM", "方眼"):
+        doc.layers.add(n)
+    m = doc.modelspace()
+    m.add_lwpolyline([(-90, 0), (90, 0)], dxfattribs={"layer": "道路中心線_OSM"})
+    m.add_lwpolyline([(20, -50), (20, 50)], dxfattribs={"layer": "道路中心線_OSM"})
+    m.add_lwpolyline([(-90, 3), (90, 3)], dxfattribs={"layer": "道路の端"})
+    m.add_line((0, -60), (0, 60), dxfattribs={"layer": "方眼"})
+    m.add_lwpolyline([(-100, 10), (100, 10)], dxfattribs={"layer": "方眼"})
+    doc.saveas(tmp_path / "grid.dxf")
+    return g
+
+
+def test_路線図DXFは線と写真と施工箇所を持ち方眼を持たない(tmp_path):
+    g = _fake_grid(tmp_path)
+    fr = K.Frame(g["lat0"], g["lon0"])
+    lat, lon = fr.m2ll(26.0, 4.0)          # 交差点 (20,0) から約 7.2m
+    far_lat, far_lon = fr.m2ll(-70.0, 40.0)
+    out = tmp_path / "路線図.dxf"
+    res = K.write_route_dxf(tmp_path, out, [("丸1", lat, lon), ("丸2", far_lat, far_lon)])
+    assert res[0]["moved"] == pytest.approx(math.hypot(6, 4), abs=0.1) and (res[0]["x"], res[0]["y"]) == (20.0, 0.0)
+    assert res[1]["moved"] is None and res[1]["x"] == pytest.approx(-70.0, abs=0.01)
+    doc = ezdxf.readfile(out)
+    msp = doc.modelspace()
+    assert doc.header["$INSUNITS"] == 6
+    assert doc.styles.get("Standard").dxf.font == "msgothic.ttc"   # 日本語の文字が出るフォント
+    layers = {e.dxf.layer for e in msp}
+    assert "方眼" not in layers and {"道路の端", "道路中心線_OSM", "AERIAL_BG", "SITE", "SITE_LABEL", "FRAME", "NOTE"} <= layers
+    imgs = list(msp.query("IMAGE"))
+    assert len(imgs) == 1
+    im = imgs[0]
+    assert tuple(im.dxf.insert)[:2] == (-100.0, -60.0)
+    assert im.dxf.u_pixel[0] * 400 == pytest.approx(200.0) and im.dxf.v_pixel[1] * 240 == pytest.approx(120.0)
+    assert (tmp_path / im.image_def.dxf.filename).exists()   # 相対名で DXF の横に置く
+    texts = [e.dxf.text for e in msp.query("TEXT")]
+    assert "丸1" in texts and "丸2" in texts
+    assert any("©" in t and "Google" in t for t in texts)      # Google のクレジットを必ず残す
+    assert any("丸1" in t and "合わせた" in t for t in texts) and any("丸2" in t and "座標のまま" in t for t in texts)
+
+
+@pytest.mark.parametrize("dim", [0.0, 0.55, 1.0])
+def test_写真を薄くする(dim):
+    from PIL import Image
+    out = K.dim_image(Image.new("RGB", (2, 2), (0, 100, 255)), dim)
+    r, g, b = out.getpixel((0, 0))
+    assert (r, g, b) == (round(255 - 255 * dim), round(255 - 155 * dim), 255) or abs(r - (255 - 255 * dim)) <= 1
+
+
+def test_路線は2か所以上を通る中心線だけ_脇道は入れない(tmp_path):
+    g = _fake_grid(tmp_path)
+    fr = K.Frame(g["lat0"], g["lon0"])
+    a, b = fr.m2ll(20.0, 0.0), fr.m2ll(-60.0, 0.0)     # 2か所とも東西の道の上、(20,0) は南北の道との交差点
+    K.write_route_dxf(tmp_path, tmp_path / "r.dxf", [("A", *a), ("B", *b)])
+    route = list(ezdxf.readfile(tmp_path / "r.dxf").modelspace().query('LWPOLYLINE[layer=="ROUTE"]'))
+    assert len(route) == 1 and {round(p[1], 3) for p in route[0].get_points("xy")} == {0.0}
+
+
+def test_A3の路線図は広域と箇所ごとの拡大を持ち_拡大では路線と箇所名を止める(tmp_path):
+    g = _fake_grid(tmp_path)
+    fr = K.Frame(g["lat0"], g["lon0"])
+    sites = [("田んぼ①", *fr.m2ll(20.0, 0.0)), ("田んぼ②", *fr.m2ll(-60.0, 0.0))]
+    sheet = {"title": "試し路線図", "scale": 2500, "detail_scale": 500, "notes": ["※ 注記"],
+             "block": {"工事名": "工事", "図面種類": "路線図", "図面名": "試し", "作成日": "令和8年12月19日"}}
+    K.write_route_dxf(tmp_path, tmp_path / "r.dxf", sites, sheet=sheet)
+    doc = ezdxf.readfile(tmp_path / "r.dxf")
+    lay = doc.layouts.get("Layout1")
+    assert (lay.dxf.paper_width, lay.dxf.paper_height) == (420, 297)
+    vps = [v for v in lay.query("VIEWPORT") if v.dxf.id != 1 and v.dxf.view_height < 1000]
+    wide = [v for v in vps if abs(v.dxf.view_height / v.dxf.height - 2.5) < 1e-6]
+    det = [v for v in vps if abs(v.dxf.view_height / v.dxf.height - 0.5) < 1e-6]
+    assert len(wide) == 1 and len(det) == 2
+    assert all(set(v.frozen_layers) >= {"ROUTE", "SITE_LABEL"} for v in det)
+    assert not wide[0].frozen_layers
+    texts = [e.dxf.text for e in lay.query("TEXT")]
+    for t in ("試し路線図", "路線図", "1/2500", "有限会社 三雄建設", "※ 注記"):
+        assert t in texts, t
+    assert any(t.startswith("田んぼ① 拡大 1/500") for t in texts)

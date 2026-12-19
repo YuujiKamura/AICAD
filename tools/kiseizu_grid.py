@@ -15,6 +15,7 @@
   pull      AICAD で直した結果を配置表に読み戻す
   pptx      配置表を背景の上に描いた A3 横の pptx を出す（島は点を動かせる多角形）
   preview   背景に線・方眼・配置表を重ねた PNG（目で位置を確かめる用）
+  route-dxf 方眼から広域の路線図 DXF（基盤地図・OSM の線＋薄い航空写真 IMAGE＋施工箇所の丸）
 
 配置表 plan.json（すべてメートル）:
   {"islands": [{"name": "大きい島", "pts": [[x, y], ...]}],
@@ -2467,6 +2468,294 @@ def cmd_preview(a) -> None:
 
 
 # ---------------------------------------------------------------- main
+# ---------------------------------------------------------------- 路線図 DXF
+
+ROUTE_LAYERS = ["道路の端", "歩道の線", "道路の線_その他", "川の線", "建物", "道路中心線_OSM"]
+
+
+def _seg_cross(p, q, r, s, eps=1e-9):
+    """線分 pq と rs の交点（端の接触も含む）。無ければ None。"""
+    d = (q[0] - p[0]) * (s[1] - r[1]) - (q[1] - p[1]) * (s[0] - r[0])
+    if abs(d) < eps:
+        return None
+    t = ((r[0] - p[0]) * (s[1] - r[1]) - (r[1] - p[1]) * (s[0] - r[0])) / d
+    u = ((r[0] - p[0]) * (q[1] - p[1]) - (r[1] - p[1]) * (q[0] - p[0])) / d
+    if -1e-6 <= t <= 1 + 1e-6 and -1e-6 <= u <= 1 + 1e-6:
+        return (p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
+    return None
+
+
+def _seg_dist(p, a, b) -> float:
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    L2 = vx * vx + vy * vy
+    t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L2))
+    return math.dist(p, (a[0] + t * vx, a[1] + t * vy))
+
+
+def line_meets(lines: list, tol: float = 0.05, merge: float = 1.0) -> list[tuple[float, float]]:
+    """別々の折れ線どうしが出会う点（交差・T字・端どうし）。1つの折れ線の中の折れ点は数えない。
+    merge m 以内の点は1つにまとめる。"""
+    pts: list[tuple[float, float]] = []
+    for i in range(len(lines)):
+        for j in range(i + 1, len(lines)):
+            A, B = lines[i], lines[j]
+            for a0, a1 in zip(A, A[1:]):
+                for b0, b1 in zip(B, B[1:]):
+                    c = _seg_cross(a0, a1, b0, b1)
+                    if c is None:   # 平行でも端どうしが重なっていれば出会い
+                        for e in (a0, a1):
+                            for f in (b0, b1):
+                                if math.dist(e, f) <= tol:
+                                    c = e
+                    if c is not None and all(math.dist(c, k) > merge for k in pts):
+                        pts.append(c)
+    return pts
+
+
+def snap_site(p, nodes: list, max_d: float) -> tuple[tuple[float, float], float | None]:
+    """p に一番近い出会いの点が max_d 以内ならそこへ。無ければ p のまま（距離 None）。"""
+    best = min(nodes, key=lambda n: math.dist(p, n), default=None)
+    if best is None or math.dist(p, best) > max_d:
+        return (p[0], p[1]), None
+    return (best[0], best[1]), math.dist(p, best)
+
+
+def parse_site(spec: str) -> tuple[str, float, float]:
+    """"丸1:32.7684,130.77515" → ("丸1", lat, lon)"""
+    name, ll = spec.rsplit(":", 1)
+    lat, lon = (float(v) for v in ll.split(","))
+    return name, lat, lon
+
+
+def dim_image(img: Image.Image, dim: float) -> Image.Image:
+    """写真を白へ寄せて薄くする（線が読めるように）。dim=1 でそのまま、0 で真っ白。"""
+    a = np.asarray(img.convert("RGB"), dtype=np.float32)
+    return Image.fromarray((255 - (255 - a) * dim).clip(0, 255).astype(np.uint8))
+
+
+def text_width(t: str, h: float) -> float:
+    """MS ゴシックの文字の幅の見当（全角 = 高さ、半角 = 高さの 0.55）。"""
+    return sum(h if ord(c) > 255 else h * 0.55 for c in t)
+
+
+def white_box(msp, x: float, y: float, w: float, h: float, pad: float, layer: str) -> None:
+    """文字の背面の白い矩形（AICAD は 0xFFFFFF の SOLID ハッチを線より上・文字より下に描く）＋枠。"""
+    q = [(x - pad, y - pad), (x + w + pad, y - pad), (x + w + pad, y + h + pad), (x - pad, y + h + pad)]
+    ht = msp.add_hatch(color=7, dxfattribs={"layer": layer})
+    ht.rgb = (255, 255, 255)
+    ht.paths.add_polyline_path(q, is_closed=True)
+    msp.add_lwpolyline(q, close=True, dxfattribs={"layer": layer})
+
+
+def area_points(area: dict) -> list[tuple[float, float]]:
+    """道路に沿った座標（s = 道路の向きに進む m、t = 左（向きから見て）へ m）の頂点を方眼の xy に直す。
+    area: {anchor: [x, y], angle: 道路の向き（度、東 0・北 90）, pts: [[s, t], ...]}"""
+    a = math.radians(area.get("angle", 0.0))
+    ax, ay = area["anchor"]
+    ca, sa = math.cos(a), math.sin(a)
+    return [(ax + s_ * ca - t * sa, ay + s_ * sa + t * ca) for s_, t in area["pts"]]
+
+
+def polygon_area(pts) -> float:
+    return abs(sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]))) / 2
+
+
+def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: float = 0.55,
+                    title: str | None = None, text_h: float | None = None, sheet: dict | None = None,
+                    areas: list | None = None) -> list[dict]:
+    """方眼（grid.json / grid.dxf / background.png）から路線図の DXF を書く。単位 m・原点は方眼の原点。
+    sites: [(名前, 緯度, 経度)]。返り値は施工箇所ごとの {name, x, y, moved}（moved=交差点へ動かした m、None は動かさず）。"""
+    import ezdxf
+    g, fr = load_grid(d)
+    src = ezdxf.readfile(d / "grid.dxf")
+    hw, hh = g["half_w"], g["half_h"]
+    th = text_h or max(2.0, round(min(hw, hh) / 40, 1))      # 800×500m で 6m
+    doc = ezdxf.new("R2010", setup=True)
+    doc.header["$INSUNITS"] = 6
+    doc.styles.get("Standard").dxf.font = "msgothic.ttc"   # 日本語が豆腐にならないように
+    msp = doc.modelspace()
+    cols = {"道路の端": 7, "歩道の線": 3, "道路の線_その他": 8, "川の線": 5, "建物": 30, "道路中心線_OSM": 6,
+            "AERIAL_BG": 8, "SITE": 1, "FRAME": 7, "NOTE": 7}
+    for n, c in cols.items():
+        doc.layers.add(n, color=c)
+    # 背景の写真（107 若葉6丁目と同じ：AERIAL_BG の IMAGE、写真は DXF と同じフォルダに置き相対名で参照）
+    bp = g.get("background_placement", {"x": -hw, "y": -hh, "w": 2 * hw, "h": 2 * hh})
+    bg = Image.open(d / g.get("background", "background.png"))
+    jpg = out.with_name(out.stem + "_航空写真薄背景.jpg")
+    dim_image(bg, dim).save(jpg, quality=88)
+    idef = doc.add_image_def(filename=jpg.name, size_in_pixel=bg.size)
+    msp.add_image(idef, insert=(bp["x"], bp["y"]), size_in_units=(bp["w"], bp["h"]), dxfattribs={"layer": "AERIAL_BG"})
+    # 線（方眼は写さない）
+    centre: list = []
+    for e in src.modelspace().query("LWPOLYLINE"):
+        if e.dxf.layer not in ROUTE_LAYERS:
+            continue
+        pts = [(p[0], p[1]) for p in e.get_points("xy")]
+        msp.add_lwpolyline(pts, close=e.closed, dxfattribs={"layer": e.dxf.layer})
+        if e.dxf.layer == "道路中心線_OSM":
+            centre.append(pts)
+    nodes = line_meets(centre)
+    doc.layers.add("ROUTE", color=1)
+    doc.layers.add("SITE_LABEL", color=1)
+    # 施工範囲（展開図の図形を、写真で読んだ位置に置く）
+    doc.layers.add("AREA", color=4)
+    placed = {}
+    for ar in areas or []:
+        q = area_points(ar)
+        msp.add_lwpolyline(q, close=True, dxfattribs={"layer": "AREA", "color": 4, "lineweight": 50})
+        # 塗りは付けない（AICAD は柄のハッチを黒の塗りで描き、下の区画線が見えなくなる。2026-12-19）
+        cx = sum(p[0] for p in q) / len(q)
+        cy = sum(p[1] for p in q) / len(q)
+        placed[ar["name"]] = (cx, cy, polygon_area(q))
+    # 施工箇所
+    res, route_lines = [], []
+    for name, lat, lon in sites:
+        p0 = fr.ll2m(lat, lon)
+        if name in placed:        # 施工範囲を置いた箇所は、その範囲の真ん中に丸
+            x, y, _ = placed[name]
+            moved = None
+        else:
+            (x, y), moved = snap_site(p0, nodes, snap)
+        msp.add_circle((x, y), th * 2.2, dxfattribs={"layer": "SITE", "color": 1, "lineweight": 50})
+        res.append({"name": name, "x": round(x, 2), "y": round(y, 2), "lat": lat, "lon": lon,
+                    "moved": None if moved is None else round(moved, 1),
+                    "area": round(placed[name][2], 2) if name in placed else None})
+    # 路線 = 施工箇所を2か所以上通る中心線（交差する脇道は入れない）
+    for pts in centre:
+        hits = sum(1 for r in res if min(_seg_dist((r["x"], r["y"]), a, b) for a, b in zip(pts, pts[1:])) < 1.0)
+        if hits >= 2 or (len(res) == 1 and hits == 1):
+            msp.add_lwpolyline(pts, dxfattribs={"layer": "ROUTE", "color": 1, "lineweight": 70})
+    # 箇所名（白い背景つき）。全体の中心より東の箇所は円の左へ置き、図の端で切れないように
+    mx = sum(r["x"] for r in res) / len(res) if res else 0.0
+    lh = th * 1.6
+    for r in res:
+        w = text_width(r["name"], lh)
+        lx = r["x"] + th * 2.6 if r["x"] <= mx else r["x"] - th * 2.6 - w
+        ly = r["y"] + th * 2.0
+        white_box(msp, lx, ly, w, lh, th * 0.3, "SITE_LABEL")
+        msp.add_text(r["name"], height=lh, dxfattribs={"layer": "SITE_LABEL", "color": 1}).set_placement(
+            (lx, ly), align=ezdxf.enums.TextEntityAlignment.BOTTOM_LEFT)
+    if sheet is not None:
+        add_route_layout(doc, g, res, sheet)
+        doc.saveas(out)
+        return res
+    # 枠・縮尺・方位・出典
+    msp.add_lwpolyline([(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)], close=True, dxfattribs={"layer": "FRAME"})
+    L = 100.0 if hw >= 200 else 50.0 if hw >= 80 else 20.0
+    x0, y0 = -hw + th * 2, -hh + th * 2
+    for k in range(4):
+        q = [(x0 + L / 4 * k, y0), (x0 + L / 4 * (k + 1), y0), (x0 + L / 4 * (k + 1), y0 + th * 0.6), (x0 + L / 4 * k, y0 + th * 0.6)]
+        msp.add_lwpolyline(q, close=True, dxfattribs={"layer": "FRAME"})
+        if k % 2 == 0:
+            msp.add_hatch(color=7, dxfattribs={"layer": "FRAME"}).paths.add_polyline_path(q, is_closed=True)
+    for v in (0, L / 2, L):
+        msp.add_text(f"{v:g}m", height=th * 0.8, dxfattribs={"layer": "FRAME"}).set_placement(
+            (x0 + v, y0 + th * 1.0), align=ezdxf.enums.TextEntityAlignment.BOTTOM_CENTER)
+    nx, ny = hw - th * 4, hh - th * 7
+    msp.add_lwpolyline([(nx - th, ny), (nx, ny + th * 4), (nx + th, ny), (nx, ny + th * 1.2)], close=True, dxfattribs={"layer": "FRAME"})
+    msp.add_text("N", height=th * 1.4, dxfattribs={"layer": "FRAME"}).set_placement(
+        (nx, ny + th * 4.6), align=ezdxf.enums.TextEntityAlignment.BOTTOM_CENTER)
+    msp.add_text(title or g.get("name", ""), height=th * 1.8, dxfattribs={"layer": "NOTE"}).set_placement(
+        (-hw + th * 2, hh - th * 3), align=ezdxf.enums.TextEntityAlignment.TOP_LEFT)
+    notes = [f"{format_sources(g.get('sources', []))}  原点 {g['lat0']},{g['lon0']}  単位 m（東 +x・北 +y）"]
+    for r in res:
+        how = (f"施工範囲（A={r['area']}m2）を置いた" if r.get("area") else
+               f"OSM の交差点へ {r['moved']}m 合わせた" if r["moved"] is not None else "依頼の座標のまま（近くに交差点なし）")
+        notes.append(f"{r['name']}: 依頼の座標 {r['lat']},{r['lon']} → {how}")
+    for k, t in enumerate(notes):
+        msp.add_text(t, height=th * 0.8, dxfattribs={"layer": "NOTE"}).set_placement(
+            (hw - th * 2, -hh + th * 2 + th * 1.3 * (len(notes) - 1 - k)), align=ezdxf.enums.TextEntityAlignment.BOTTOM_RIGHT)
+    doc.saveas(out)
+    return res
+
+
+def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
+    """Layout1（A3 横 420×297mm）に、107 若葉6丁目の展開図と同じ割り付けで路線図を置く。
+    左：広域の地図のビューポート（縮尺 sh["scale"]、既定 2500）と縮尺・方位・注記、右上：タイトル、右下：タイトル枠。
+    右には施工箇所ごとの拡大ビューポート（detail_scale、既定 500）を縦に並べる（広域路線図の見せ方。2026-12-19 秋津町秋田）。
+    sh: {title, subtitle, scale, detail_scale, captions: {箇所: 添え書き}, notes: [...], block: {工事名, 図面種類, 図面名, 作成日, 業者名, 図番}}"""
+    import ezdxf
+    A = ezdxf.enums.TextEntityAlignment
+    lay = doc.layouts.get("Layout1")
+    lay.page_setup(size=(420, 297), margins=(0, 0, 0, 0), units="mm")
+    for n in ("FRAME", "VIEWPORTS"):
+        if n not in doc.layers:
+            doc.layers.add(n, color=7)
+    F = {"layer": "FRAME"}
+
+    def T(t, x, y, h, al=A.BOTTOM_LEFT):
+        lay.add_text(str(t), height=h, dxfattribs=F).set_placement((x, y), align=al)
+
+    def ln(x0, y0, x1, y1):
+        lay.add_line((x0, y0), (x1, y1), dxfattribs=F)
+
+    lay.add_lwpolyline([(15, 15), (405, 15), (405, 282), (15, 282)], close=True, dxfattribs=F)
+    k = float(sh.get("scale", 2500)) / 1000.0           # 紙 1mm = k m
+    vx0, vx1, vy0, vy1 = 20.0, 300.0, 72.0, 277.0
+    xs = [r["x"] for r in res] or [0.0]
+    ys = [r["y"] for r in res] or [0.0]
+    cx, cy = sh.get("center", ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
+    lay.add_viewport(center=((vx0 + vx1) / 2, (vy0 + vy1) / 2), size=(vx1 - vx0, vy1 - vy0),
+                     view_center_point=(cx, cy), view_height=(vy1 - vy0) * k, dxfattribs={"layer": "VIEWPORTS"})
+    ln(306, 15, 306, 282)
+    # 縮尺バー（紙の上で実寸）・方位
+    L = 100.0 if k >= 2 else 50.0 if k >= 1 else 20.0
+    bx, by, bl = 24.0, 60.0, L / k
+    for i in range(4):
+        q = [(bx + bl / 4 * i, by), (bx + bl / 4 * (i + 1), by), (bx + bl / 4 * (i + 1), by + 1.5), (bx + bl / 4 * i, by + 1.5)]
+        lay.add_lwpolyline(q, close=True, dxfattribs=F)
+        if i % 2 == 0:
+            lay.add_hatch(color=7, dxfattribs=F).paths.add_polyline_path(q, is_closed=True)
+    for v in (0, L / 2, L):
+        T(f"{v:g}m", bx + v / k, by + 2.2, 2.2, A.BOTTOM_CENTER)
+    T(f"S=1/{sh.get('scale', 2500):g}", bx + bl + 4, by, 2.6)
+    nx, ny = 290.0, 56.0
+    lay.add_lwpolyline([(nx - 3, ny), (nx, ny + 11), (nx + 3, ny), (nx, ny + 3.5)], close=True, dxfattribs=F)
+    T("N", nx, ny + 12.5, 3.5, A.BOTTOM_CENTER)
+    for i, t in enumerate(sh.get("notes", [])):
+        T(t, 24, 48 - i * 6, 2.6)
+    # 右：タイトル・表
+    T(sh.get("title", g.get("name", "")), 312, 266, 5.0)
+    if sh.get("subtitle"):
+        T(sh["subtitle"], 312, 256, 2.8)
+    # 右：施工箇所ごとの拡大（交差点の形・かかる区画線を見る窓）
+    dk = float(sh.get("detail_scale", 500)) / 1000.0
+    cap = sh.get("captions", {})
+    n = max(1, len(res))
+    top, bottom = 250.0, 80.0
+    slot = (top - bottom) / n
+    for i, r in enumerate(res):
+        y1 = top - i * slot - 5.0
+        y0 = top - (i + 1) * slot + 1.0
+        vp = lay.add_viewport(center=(356, (y0 + y1) / 2), size=(88, y1 - y0), view_center_point=(r["x"], r["y"]),
+                              view_height=(y1 - y0) * dk, dxfattribs={"layer": "VIEWPORTS"})
+        vp.frozen_layers = ["ROUTE", "SITE_LABEL"]   # 拡大では路線の線・箇所名で区画線を隠さない
+        lay.add_lwpolyline([(312, y0), (400, y0), (400, y1), (312, y1)], close=True, dxfattribs=F)
+        T(f"{r['name']} 拡大 1/{sh.get('detail_scale', 500):g}" + (f"　{cap[r['name']]}" if r["name"] in cap else ""), 312, y1 + 1.2, 2.4)
+    # 右下：タイトル枠（107 と同じ線）
+    for yy in (25, 35, 45, 55, 65, 75):
+        ln(315, yy, 405, yy)
+    ln(315, 15, 315, 75); ln(333, 15, 333, 75); ln(360, 25, 360, 35); ln(378, 25, 378, 35)
+    b = sh.get("block", {})
+    for lab, y in (("工事名", 70), ("図面種類", 60), ("図面名", 50), ("作成日", 40), ("縮尺", 30), ("業者名", 20)):
+        T(lab, 317, y - 2, 2.4)
+    T("図番", 362, 28, 2.4)
+    T(b.get("工事名", ""), 335, 68, 2.2); T(b.get("図面種類", "路線図"), 335, 58, 3.0)
+    T(b.get("図面名", ""), 335, 48, 2.8); T(b.get("作成日", ""), 335, 38, 2.8)
+    T(f"1/{sh.get('scale', 2500):g}", 337, 28, 2.8); T(b.get("図番", "1"), 383, 28, 3.0)
+    T(b.get("業者名", "有限会社 三雄建設"), 335, 18, 2.8)
+
+
+def cmd_route_dxf(a) -> None:
+    sites = [parse_site(s) for s in a.site]
+    sheet = json.loads(Path(a.sheet).read_text(encoding="utf-8")) if a.sheet else None
+    areas = json.loads(Path(a.areas).read_text(encoding="utf-8")) if a.areas else None
+    res = write_route_dxf(Path(a.grid), Path(a.out), sites, snap=a.snap, dim=a.dim, title=a.title, sheet=sheet, areas=areas)
+    for r in res:
+        print(f"{r['name']}: ({r['x']}, {r['y']}) " + (f"交差点へ {r['moved']}m" if r["moved"] is not None else "座標のまま"))
+    print(f"→ {a.out}")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
@@ -2532,8 +2821,16 @@ def main() -> None:
     v.add_argument("--scale", type=float, default=10, help="出す絵の 1m の px")
     v.add_argument("--dim", type=float, default=0.6, help="写真の明るさ（1 = そのまま）")
     v.add_argument("--no-islands", action="store_true", help="島と誘導員を描かない（基準線だけ確かめる）")
+    rd = sp.add_parser("route-dxf", help="方眼から広域の路線図 DXF（基盤地図・OSM の線＋薄い航空写真＋施工箇所）を書く")
+    rd.add_argument("grid"); rd.add_argument("out")
+    rd.add_argument("--site", action="append", default=[], help="名前:緯度,経度（何度でも）")
+    rd.add_argument("--snap", type=float, default=40.0, help="この m 以内の OSM の交差点へ施工箇所を合わせる（0 で合わせない）")
+    rd.add_argument("--dim", type=float, default=0.55, help="写真の濃さ（1 = そのまま、0 = 真っ白）")
+    rd.add_argument("--title")
+    rd.add_argument("--areas", help="施工範囲の JSON [{name, anchor:[x,y], angle, pts:[[s,t],...]}]（展開図の図形を道路に沿った座標で）")
+    rd.add_argument("--sheet", help="Layout1（A3）の中身を書いた JSON（title・rows・notes・block・scale）。無ければモデル空間に枠・注記")
     a = ap.parse_args()
-    {"build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
+    {"route-dxf": cmd_route_dxf, "build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
      "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "bg-to-slide": cmd_bg_to_slide, "pull-slides": cmd_pull_slides, "preview": cmd_preview,
      "rebuild-bg": cmd_rebuild_bg, "fetch-google": cmd_fetch_google, "opposite": cmd_opposite,
      "share-signs": cmd_share_signs}[a.cmd](a)
