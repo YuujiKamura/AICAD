@@ -146,7 +146,9 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
     th = text_h or max(2.0, round(min(hw, hh) / 40, 1))      # 800×500m で 6m
     doc = ezdxf.new("R2010", setup=True)
     doc.header["$INSUNITS"] = 6
-    doc.styles.get("Standard").dxf.font = "msgothic.ttc"   # 日本語が豆腐にならないように
+    st = doc.styles.get("Standard")
+    st.dxf.font = "msgothic.ttc"   # 日本語が豆腐にならないように
+    st.set_xdata("ACAD", [(1000, "MS Gothic"), (1071, 32817)])   # CADWe'll 互換: Shift_JIS MS Gothic (DxfTablesBuilder 準拠)
     msp = doc.modelspace()
     cols = {"道路の端": 7, "歩道の線": 3, "道路の線_その他": 8, "川の線": 5, "建物": 30, "道路中心線_OSM": 6,
             "AERIAL_BG": 8, "SITE": 1, "FRAME": 7, "NOTE": 7}

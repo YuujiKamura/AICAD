@@ -192,6 +192,7 @@ def test_cmd_route_prep_local_grid_to_dxf_and_pdf(tmp_path: Path):
     assert out_dxf.is_file()
     assert out_dxf.with_suffix(".pdf").is_file()
     saved = ezdxf.readfile(out_dxf)
+    assert saved.styles.get("Standard").get_xdata("ACAD") == [(1000, "MS Gothic"), (1071, 32817)]
     msp = saved.modelspace()
     assert len(list(msp.query("LWPOLYLINE[layer=='AREA']"))) == 1
     # CADWe'll 互換: ラベル背景 HATCH は純白の黒反転を避けたクリーム色 (color=51)、lineweight 明示なし
