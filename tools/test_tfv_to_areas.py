@@ -9,7 +9,8 @@ import ezdxf
 import pytest
 
 from area_schema import load_areas, summarize_areas
-from tfv_to_areas import estimate_corner_fillet, extract_areas_from_dxf
+from tenkai import write_tenkai_dxf
+from tfv_to_areas import area_to_tenkai_spec, estimate_corner_fillet, extract_areas_from_dxf
 
 
 def test_extract_areas_merges_adjacent_triangles_with_gap(tmp_path: Path):
@@ -57,3 +58,20 @@ def test_extract_areas_prefers_area_boundary_and_auto_scales_meters(tmp_path: Pa
     areas = extract_areas_from_dxf(dxf_p)
     assert len(areas) == 1
     assert areas[0]["area_m2"] == pytest.approx(50.0, abs=0.05)
+
+
+def test_area_to_tenkai_spec_matches_tenkai_area(tmp_path: Path):
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    # Non-convex L-shaped polygon in meters
+    pts = [(0, 0), (20, 0), (20, 4), (10, 4), (10, 8), (0, 8)]
+    msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "AREA_BOUNDARY"})
+    msp.add_lwpolyline([(0, 2), (20, 2)], close=False, dxfattribs={"layer": "CENTERLINE"})
+    dxf_p = tmp_path / "lshape.dxf"
+    doc.saveas(dxf_p)
+
+    areas = extract_areas_from_dxf(dxf_p)
+    spec = area_to_tenkai_spec(areas[0], name="L字テスト")
+    res = write_tenkai_dxf(spec, tmp_path / "out.dxf")
+    assert res["table"]["warn"] is None
+    assert res["table"]["area"] == pytest.approx(120.0, abs=0.05)
