@@ -146,6 +146,8 @@ object Parts {
             listOf(DxfLwPolyline(listOf(x to y, x + w to y, x + w to y + h, x to y + h), true, a.i("color", 7), layer))
         }
         "text" -> listOf(DxfText(a.d("x"), a.d("y"), a["t"] ?: "", a.d("h", 3.5), a.d("rot"), a.i("color", 7), layer = layer))
+        // 表。セルの意味（列名・行）で置き、幅は字から決める（TablePart.kt）
+        "table" -> TablePart.fromArgs(a, layer)
         "circle" -> listOf(DxfCircle(a.d("x"), a.d("y"), a.d("r", 2.0), a.i("color", 7), layer, lineWidth = a.i("w", 0)))
         // --- 保安施設の部品 ---
         "cone_line" -> {
@@ -360,7 +362,7 @@ object Parts {
 
     val kinds = listOf(
         "line", "rect", "text", "circle", "cone_line", "island", "guard", "sign", "dim", "frame",
-        "label_box", "station_callout", "span_dim"
+        "label_box", "station_callout", "span_dim", "table"
     )
 }
 

@@ -1,4 +1,6 @@
 import com.jpaver.trianglelist.agent.DenshiPipeline
+import com.jpaver.trianglelist.dxf.entitiesIn
+import com.jpaver.trianglelist.dxf.paperLayouts
 import com.jpaver.trianglelist.cadview.AwtCadPanel
 import java.awt.image.BufferedImage
 import java.io.File
@@ -432,6 +434,21 @@ fun main(args: Array<String>) {
         out.writeBytes(w.bytes)
         println("wrote ${out.path} ${w.written} skipped=${w.skipped} fallbacks=${w.fallbacks}")
         exitProcess(0)
+    }
+    if (args.isNotEmpty() && args[0] == "--textfit") { // 文字が線にかかる・緑・小さい: --textfit <in.dxf|in.tfv> [--paper] [--pad mm] [--minh mm]
+        if (args.size < 2) { System.err.println("usage: --textfit <in.dxf|in.tfv> [--paper] [--pad mm] [--minh mm]"); exitProcess(64) }
+        val p = DenshiPipeline.load(File(args[1])) ?: run { System.err.println("unsupported input"); exitProcess(2) }
+        fun opt(k: String, d: Double) = args.indexOf(k).takeIf { it > 0 }?.let { args.getOrNull(it + 1)?.toDoubleOrNull() } ?: d
+        // --paper: レイアウトごとに、そのレイアウトの文字と線だけで調べる（別のレイアウトの罫線と比べない）
+        val sheets = if ("--paper" in args) p.paperLayouts.map { it.name to p.entitiesIn(it) } else listOf("Model" to p.entitiesIn(null))
+        var n = 0
+        for ((name, part) in sheets) {
+            val issues = com.jpaver.trianglelist.agent.TextFit.check(part, pad = opt("--pad", 0.8), minHeight = opt("--minh", 2.0))
+            n += issues.size
+            println("[$name] texts=${part.texts.size} issues=${issues.size}")
+            issues.forEach { println("  ${it.kind}「${it.text.text}」(%.1f,%.1f) h=%.1f ${it.detail}".format(it.text.x, it.text.y, it.text.height)) }
+        }
+        exitProcess(if (n == 0) 0 else 1)
     }
     if (args.isNotEmpty() && args[0] == "--text-overlaps") { // 紙の上で重なる文字の組: --text-overlaps <in.tfv|in.dxf>
         if (args.size != 2) { System.err.println("usage: --text-overlaps <in.tfv|in.dxf>"); exitProcess(64) }

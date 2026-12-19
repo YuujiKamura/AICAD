@@ -1101,6 +1101,14 @@ private fun CADViewerApp(
                                     )
                                 }
                             }
+                            line == "textfit" || line.startsWith("textfit ") -> {
+                                // 「textfit [pad] [minh]」 ── 文字が線にかかる・緑の字・小さすぎる字を数える(TextFit.kt)。直さない
+                                val a = line.removePrefix("textfit").trim().split(" ").mapNotNull { it.toDoubleOrNull() }
+                                val r = parseResult
+                                if (r == null) out.write("error: no parseResult\n".toByteArray(Charsets.UTF_8))
+                                else out.write((com.jpaver.trianglelist.agent.TextFit.summary(
+                                    com.jpaver.trianglelist.agent.TextFit.check(r, pad = a.getOrElse(0) { 0.8 }, minHeight = a.getOrElse(1) { 2.0 })) + "\n").toByteArray(Charsets.UTF_8))
+                            }
                             line == "boxes on" || line == "boxes off" -> {
                                 // LabelBox overlay の表示トグル (rev2)。判定が見ている box を目で確認する
                                 showLabelBoxes = line.endsWith("on")
