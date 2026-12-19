@@ -72,7 +72,9 @@ internal object SurfaceRegistry {
             if (content.contains(""""pid":$expectedPid""")) {
                 file.delete()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // 終了時の後片付け。消せなくても続けるが、残った登録が次の接続を迷わせるので記録は残す
+            System.err.println("surface unregister failed: ${file.path}: ${e.message}")
         }
     }
 }
