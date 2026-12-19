@@ -74,8 +74,17 @@ TEXT_EM = 1.4   # 書き出した PDF の字の幅は、字の高さ（大文字
 
 
 def text_width_drawn(t: str, h: float) -> float:
-    """書き出した図（ezdxf の MS ゴシック）での字の幅の実測値：全角 ≒1.32h、半角 ≒0.67h（2026-12-19 bbox で測定）。"""
-    return sum(h * 1.32 if ord(c) > 255 else h * 0.67 for c in t)
+    """MS ゴシック (capHeightRatio=0.770) の実測幅。msgothic.ttc が読めれば実グリフ幅、無ければ等幅比で算出。"""
+    try:
+        from PIL import ImageFont
+        font = getattr(text_width_drawn, "_font", None)
+        if font is None:
+            font = ImageFont.truetype("msgothic.ttc", 100)
+            text_width_drawn._font = font
+        # TextRenderer.kt と同じ capHeightRatio = 0.770 基準 (fontSize = h / 0.770)
+        return font.getlength(t) * (h / 77.0)
+    except Exception:
+        return sum(h * 1.2987 if ord(c) > 255 else h * 0.6494 for c in t)
 
 
 def fit_text(lay, t: str, x: float, y: float, h: float, maxw: float, al=None, layer: str = "FRAME"):
@@ -186,7 +195,11 @@ def add_label_block(
         block_name = f"{block_name}_{idx}"
 
     blk = doc.blocks.new(name=block_name)
-    hw, hh = w / 2.0 + pad, h / 2.0 + pad
+    tw_raw = text_width_drawn(text, h)
+    box_w = max(w, tw_raw)
+    pad_x = max(pad, h * 0.40)
+    pad_y = max(pad * 0.85, h * 0.35)
+    hw, hh = box_w / 2.0 + pad_x, h / 2.0 + pad_y
     q = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
     if lead_pts:
         rad = math.radians(-ang)
@@ -202,10 +215,9 @@ def add_label_block(
     ht.paths.add_polyline_path(q, is_closed=True)
     blk.add_lwpolyline(q, close=True, dxfattribs={"layer": layer})
 
-    tw_raw = text_width_drawn(text, h)
     t_att = {"layer": layer, "color": text_color}
     if text_true_color is not None:
         t_att["true_color"] = text_true_color
-    blk.add_text(text, height=h, dxfattribs=t_att).set_placement((-tw_raw / 2.0, -h * 0.42))
+    blk.add_text(text, height=h, dxfattribs=t_att).set_placement((-tw_raw / 2.0, -h * 0.50))
 
     msp.add_blockref(block_name, (cx, cy), dxfattribs={"layer": layer, "rotation": ang})

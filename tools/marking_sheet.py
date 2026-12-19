@@ -347,11 +347,11 @@ def area_dim_boxes(ar: dict, th: float) -> list:
     out = []
     for txt, (s_, t_), rot in area_dims(ar):
         ang = ar.get("angle", 0.0) + rot
-        w = text_width_drawn(txt, th) * 1.08
+        w = text_width_drawn(txt, th)
         a = math.radians(ang)
         ux, uy, vx, vy = math.cos(a), math.sin(a), -math.sin(a), math.cos(a)
         cx, cy = st_to_xy(ar, [(s_, t_)])[0]
-        pad = th * 0.35
+        pad = th * 0.40
         hw, hh = w / 2 + pad, th * 0.7 + pad
         out.append((txt, cx, cy, ang, [(cx + ux * i * hw + vx * j * hh, cy + uy * i * hw + vy * j * hh) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
     return out
@@ -367,10 +367,10 @@ def draw_area_dims(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
         th = paper_h * mark_scale(ar) / 1000
         for txt, cx, cy, ang, _q in area_dim_boxes(ar, th):
             idx += 1
-            w = text_width_drawn(txt, th) * 1.08
-            pad = th * 0.35
+            w = text_width_drawn(txt, th)
+            pad = th * 0.40
             add_label_block(
-                msp, f"DIM_LABEL_{idx}", cx, cy, w, th * 1.4, pad, ang,
+                msp, f"DIM_LABEL_{idx}", cx, cy, w, th, pad, ang,
                 "DIM_LABEL", txt, text_color=1,
             )
 
@@ -463,8 +463,8 @@ def draw_marks(msp, areas: list, paper_h: float = 4.0) -> None:
             elif (n, r["type"]) in done:     # 同じ線種の2本目からは番号だけ書かない（外側線は区間ごとに延長が違うので毎回）
                 continue
             done.add((n, r["type"]))
-            tw = text_width_drawn(lab, th) * 1.08
-            pad = th * 0.35
+            tw = text_width_drawn(lab, th)
+            pad = th * 0.40
             best = None
             for p0, p1 in runs:
                 for f in (0.5, 1 / 3, 2 / 3, 0.2, 0.8):
