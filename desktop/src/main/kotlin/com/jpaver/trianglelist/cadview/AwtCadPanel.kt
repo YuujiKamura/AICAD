@@ -569,7 +569,7 @@ class AwtCadPanel : JPanel() {
     }
 
     private fun isWhiteMaskHatch(hatch: DxfHatch): Boolean =
-        hatch.trueColor == 0xFFFFFF
+        hatch.trueColor == 0xFFFFFF || hatch.trueColor == 0xFFFFDC || hatch.layer.endsWith("_LABEL", ignoreCase = true)
 
     private fun drawEntities(g2d: Graphics2D, data: DxfParseResult) {
         drawImages(g2d, data.images)
@@ -577,9 +577,10 @@ class AwtCadPanel : JPanel() {
         drawLines(g2d, data.lines)
         drawCircles(g2d, data.circles)
         drawArcs(g2d, data.arcs)
-        drawPolylines(g2d, data.lwPolylines)
+        drawPolylines(g2d, data.lwPolylines.filterNot { it.layer.endsWith("_LABEL", ignoreCase = true) })
         drawEllipses(g2d, data.ellipses)
         drawHatches(g2d, data.hatches.filter(::isWhiteMaskHatch))
+        drawPolylines(g2d, data.lwPolylines.filter { it.layer.endsWith("_LABEL", ignoreCase = true) })
         drawTexts(g2d, data.texts, data.monospaceAdvance)
     }
 
