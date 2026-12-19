@@ -34,6 +34,8 @@ Thumbs.db
 # Screenshots
 *.png
 *.py
+# tools/ の Python は道具の本体なので追跡する（*.py のままだと新しいモジュールが黙って commit から漏れる）
+!/tools/*.py
 /_viewer_fix/
 /_sfc_fix/
 /_restyle/
