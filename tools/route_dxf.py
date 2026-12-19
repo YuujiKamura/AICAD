@@ -396,10 +396,120 @@ def cmd_layout_pdf(a) -> None:
     print(f"{len(names)} ページ（{'・'.join(names)}）→ {a.out}")
 
 
+def cmd_validate_areas(a) -> None:
+    from area_schema import load_areas, strip_marks, summarize_areas
+    areas = load_areas(a.areas, require_marks=a.require_marks)
+    for s in summarize_areas(areas):
+        print(
+            f"{s['name']}: A={s['area_m2']}m2, 頂点={s['vertices']}, "
+            f"s=[{s['s_min']}, {s['s_max']}], t=[{s['t_min']}, {s['t_max']}], marks={s['marks_count']}"
+        )
+    if a.strip_marks:
+        out_p = Path(a.strip_marks)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(json.dumps(strip_marks(areas), ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"汎用施工範囲のみ出力 → {out_p}")
+
+
+def _ensure_grid(grid_dir: Path, name: str, lat: float, lon: float, half_w: float, half_h: float,
+                 res: float, photo: str, use_google: bool, google_zoom: float,
+                 rebuild: bool = False, refetch: bool = False) -> None:
+    from types import SimpleNamespace
+    grid_json = grid_dir / "grid.json"
+    if rebuild or not grid_json.is_file():
+        _kg.cmd_build(
+            SimpleNamespace(
+                name=name, lat=lat, lon=lon, half_w=half_w, half_h=half_h,
+                res=res, photo=photo, out=str(grid_dir), cache=None,
+            )
+        )
+    if use_google:
+        g = json.loads(grid_json.read_text(encoding="utf-8"))
+        if refetch or "google_4k" not in g:
+            _kg.cmd_fetch_google(
+                SimpleNamespace(
+                    grid=str(grid_dir), zoom=google_zoom, width=3840, height=2160,
+                    res=None, max_shift=5.0, wait=7.0, channel="chrome",
+                    save_raw=False, no_backup=True,
+                )
+            )
+
+
+def cmd_route_prep(a) -> None:
+    """下地づくり一括実行: build → (fetch-google) → (hires) → route-dxf → (layout-pdf)。"""
+    from area_schema import load_areas
+    spec = json.loads(Path(a.spec).read_text(encoding="utf-8")) if a.spec else {}
+
+    grid_dir = Path(a.grid or spec["grid"])
+    out_dxf = Path(a.out or spec["out"])
+    name = a.name or spec.get("name") or grid_dir.name
+    lat = a.lat if a.lat is not None else spec.get("lat")
+    lon = a.lon if a.lon is not None else spec.get("lon")
+    half_w = a.half_w if a.half_w is not None else float(spec.get("half_w", 400.0))
+    half_h = a.half_h if a.half_h is not None else float(spec.get("half_h", 250.0))
+    res = a.res if a.res is not None else float(spec.get("res", 0.5))
+    photo = a.photo or spec.get("photo", "seamlessphoto")
+    use_google = bool(a.google or spec.get("google", False))
+    google_zoom = float(a.google_zoom if a.google_zoom is not None else spec.get("google_zoom", 19.0))
+
+    if not (grid_dir / "grid.json").is_file() or a.rebuild:
+        if lat is None or lon is None:
+            raise ValueError("新規方眼を作成するには --lat / --lon（または spec の lat / lon）が必要です")
+    if lat is not None and lon is not None:
+        _ensure_grid(
+            grid_dir, name, float(lat), float(lon), half_w, half_h,
+            res, photo, use_google, google_zoom, rebuild=a.rebuild, refetch=a.refetch,
+        )
+
+    hires_dirs: list[str] = []
+    for h in spec.get("hires", []):
+        if isinstance(h, str):
+            hires_dirs.append(h)
+        elif isinstance(h, dict):
+            hd = Path(h["grid"])
+            _ensure_grid(
+                hd, h.get("name", hd.name), float(h["lat"]), float(h["lon"]),
+                float(h.get("half_w", 120.0)), float(h.get("half_h", 75.0)),
+                float(h.get("res", 0.25)), h.get("photo", "seamlessphoto"),
+                bool(h.get("google", True)), float(h.get("google_zoom", 21.0)),
+                rebuild=a.rebuild, refetch=a.refetch,
+            )
+            hires_dirs.append(str(hd))
+    for hd_str in a.hires:
+        if hd_str not in hires_dirs:
+            hires_dirs.append(hd_str)
+
+    areas_path = a.areas or spec.get("areas")
+    sheet_path = a.sheet or spec.get("sheet")
+    areas = load_areas(areas_path) if areas_path else None
+    sheet = json.loads(Path(sheet_path).read_text(encoding="utf-8")) if sheet_path else None
+    raw_sites = a.site or spec.get("sites", [])
+    sites = [parse_site(s) if isinstance(s, str) else (s["name"], float(s["lat"]), float(s["lon"])) for s in raw_sites]
+
+    out_dxf.parent.mkdir(parents=True, exist_ok=True)
+    res_list = write_route_dxf(
+        grid_dir, out_dxf, sites,
+        snap=float(a.snap if a.snap is not None else spec.get("snap", 40.0)),
+        dim=float(a.dim if a.dim is not None else spec.get("dim", 0.55)),
+        title=a.title or spec.get("title"),
+        sheet=sheet, areas=areas, hires=hires_dirs,
+    )
+    for r in res_list:
+        print(f"{r['name']}: ({r['x']}, {r['y']}) " + (f"交差点へ {r['moved']}m" if r["moved"] is not None else "座標のまま"))
+    print(f"DXF → {out_dxf}")
+
+    pdf_out = a.pdf or spec.get("pdf")
+    if pdf_out and sheet is not None:
+        pdf_path = out_dxf.with_suffix(".pdf") if pdf_out is True else Path(pdf_out)
+        names = layouts_to_pdf(out_dxf, pdf_path)
+        print(f"PDF ({len(names)} ページ) → {pdf_path}")
+
+
 def cmd_route_dxf(a) -> None:
+    from area_schema import load_areas
     sites = [parse_site(s) for s in a.site]
     sheet = json.loads(Path(a.sheet).read_text(encoding="utf-8")) if a.sheet else None
-    areas = json.loads(Path(a.areas).read_text(encoding="utf-8")) if a.areas else None
+    areas = load_areas(a.areas) if a.areas else None
     res = write_route_dxf(Path(a.grid), Path(a.out), sites, snap=a.snap, dim=a.dim, title=a.title, sheet=sheet, areas=areas,
                           hires=a.hires)
     for r in res:

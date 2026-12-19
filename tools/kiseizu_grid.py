@@ -2472,7 +2472,7 @@ def cmd_preview(a) -> None:
 
 
 def main() -> None:
-    from route_dxf import cmd_layout_pdf, cmd_route_dxf   # 別モジュール（輪にならないよう呼ぶ時に読む）
+    from route_dxf import cmd_layout_pdf, cmd_route_dxf, cmd_route_prep, cmd_validate_areas   # 別モジュール（輪にならないよう呼ぶ時に読む）
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sp = ap.add_subparsers(dest="cmd", required=True)
     b = sp.add_parser("build"); b.add_argument("--name", required=True)
@@ -2549,8 +2549,27 @@ def main() -> None:
     lp = sp.add_parser("layout-pdf", help="DXF の紙のレイアウトを1枚ずつ A3 横の PDF ページに（図形のまま）")
     lp.add_argument("dxf"); lp.add_argument("out")
     lp.add_argument("--layout", action="append", help="出すレイアウト名（何度でも。省略で Model 以外すべて）")
+    va = sp.add_parser("validate-areas", help="areas.json の構造検査と面積・範囲の要約（--strip-marks で汎用範囲のみ抽出）")
+    va.add_argument("areas")
+    va.add_argument("--require-marks", action="store_true")
+    va.add_argument("--strip-marks", help="marks を除いた汎用施工範囲 JSON の出力先")
+    rp = sp.add_parser("route-prep", help="路線データ下地＋航空写真＋施工範囲 DXF（＋PDF）を一括生成")
+    rp.add_argument("--spec", help="設定 JSON（grid/out/lat/lon/areas/sheet/hires 等）")
+    rp.add_argument("--grid", help="方眼フォルダ"); rp.add_argument("--out", help="出力 DXF パス")
+    rp.add_argument("--name"); rp.add_argument("--lat", type=float); rp.add_argument("--lon", type=float)
+    rp.add_argument("--half-w", type=float); rp.add_argument("--half-h", type=float); rp.add_argument("--res", type=float)
+    rp.add_argument("--photo")
+    rp.add_argument("--google", action="store_true", help="Google 4K 航空写真を取得して背景にする")
+    rp.add_argument("--google-zoom", type=float)
+    rp.add_argument("--rebuild", action="store_true", help="既存の方眼を作り直す")
+    rp.add_argument("--refetch", action="store_true", help="既存の Google 背景を取り直す")
+    rp.add_argument("--site", action="append", default=[])
+    rp.add_argument("--hires", action="append", default=[])
+    rp.add_argument("--areas"); rp.add_argument("--sheet")
+    rp.add_argument("--snap", type=float); rp.add_argument("--dim", type=float); rp.add_argument("--title")
+    rp.add_argument("--pdf", nargs="?", const=True, help="Layout1 等を PDF に出力（パス省略時は DXF と同名 .pdf）")
     a = ap.parse_args()
-    {"route-dxf": cmd_route_dxf, "layout-pdf": cmd_layout_pdf, "build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
+    {"route-dxf": cmd_route_dxf, "layout-pdf": cmd_layout_pdf, "validate-areas": cmd_validate_areas, "route-prep": cmd_route_prep, "build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
      "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "bg-to-slide": cmd_bg_to_slide, "pull-slides": cmd_pull_slides, "preview": cmd_preview,
      "rebuild-bg": cmd_rebuild_bg, "fetch-google": cmd_fetch_google, "opposite": cmd_opposite,
      "share-signs": cmd_share_signs}[a.cmd](a)

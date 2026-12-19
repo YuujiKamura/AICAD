@@ -9,7 +9,8 @@
 | 図の中のラベル（線種＋L=、角度、旗揚げ、避ける物） | `marking_sheet.py` | `draw_marks`、`along_label`、`straight_run`、`MARK_SEG_LABEL` |
 | 展開図の L=・W= の寸法表示 | `marking_sheet.py` | `draw_area_dims`、`area_dims` |
 | 字の幅の見積り、折り返し、白地の札、表題欄、字と線の重なり検査 | `sheet_text.py` | `text_width_drawn`（`TEXT_EM`）、`wrap_text`、`title_block`、`layout_text_collisions` |
-| 路線図（広域、Layout1）、レイアウトの組み立て、PDF | `route_dxf.py` | `write_route_dxf`、`add_route_layout`、`layouts_to_pdf` |
+| 路線図（広域、Layout1）、レイアウトの組み立て、PDF、一括下地 | `route_dxf.py` | `write_route_dxf`、`add_route_layout`、`layouts_to_pdf`、`cmd_route_prep` |
+| 施工範囲 JSON (`areas.json`) の検証・要約・汎用部抽出 | `area_schema.py` | `validate_areas`、`load_areas`、`strip_marks`、`summarize_areas` |
 | 背景の地図・航空写真・方眼 | `kiseizu_grid.py` | `cmd_build`、`cmd_add_image`、`compose_background` |
 | 規制図（看板・保安施設・スライド） | `kiseizu_grid.py` | `site_plan`、`add_map_page`、`cmd_pptx` |
 
@@ -17,6 +18,7 @@
 - 区画線の決まりごと（丸め・ラベル・呼び名）は construction-skills の `kumamoto-koji-shorui-goui`「区画線」の項。コードを直したら合意集と食い違っていないか見る。
 - 出したら `python -m pytest tools/test_kiseizu_grid.py` と、PDF を開いて目で見る。DXF の字が線にかかっていないかは AICAD 本体の `desktop/scripts/denshi.ps1 --textfit <dxf> --paper` でも調べられる。
 - 古い呼び方 `kiseizu_grid.mark_quantities` なども通る（`kiseizu_grid.__getattr__` が分けたモジュールから引く）。新しく書くコードは分けたモジュールを直接 import する。
+- 汎用下地（`build` → `fetch-google` → `route-dxf` → `layout-pdf`）は `python tools/kiseizu_grid.py route-prep --spec <prep.json> --pdf` で一括実行でき、事前に `python tools/kiseizu_grid.py validate-areas <areas.json>` で座標データの検証と面積要約ができる。
 
 ## AICAD 本体（Kotlin）の部品
 - `part <レイヤ> table cols="No.|線種|規格|数量(m)::r|単価番号::r" rows="1|外側線|実線 W=15cm|41.30|701;..." sort=単価番号 x= y= h=`
