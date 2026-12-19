@@ -398,18 +398,56 @@ def cut_total(area: dict) -> float:
     return round(total, 2)
 
 
+def _existing_label_boxes(msp) -> list:
+    """msp 上に既に配置された *_LABEL ブロックの四隅ポリゴンを返す。"""
+    from shapely.geometry import Polygon
+    doc = msp.doc
+    boxes = []
+    for ins in msp.query("INSERT"):
+        if not ins.dxf.layer.endswith("_LABEL"):
+            continue
+        blk = doc.blocks.get(ins.dxf.name)
+        if blk is None:
+            continue
+        ix, iy = ins.dxf.insert.x, ins.dxf.insert.y
+        rad = math.radians(ins.dxf.rotation)
+        ca, sa = math.cos(rad), math.sin(rad)
+        for pl in blk.query("LWPOLYLINE"):
+            if pl.closed:
+                pts = [(ix + p[0] * ca - p[1] * sa, iy + p[0] * sa + p[1] * ca) for p in pl.get_points("xy")]
+                if len(pts) >= 3:
+                    boxes.append(Polygon(pts))
+    return boxes
+
+
 def draw_cuts(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
-    """舗装版切断位置（CUT: マゼンタ破線）と切断延長ラベル（CUT_LABEL）を描く。"""
+    """舗装版切断位置（CUT: マゼンタ破線）と切断延長ラベル（CUT_LABEL）を重なり回避で描く。"""
+    from shapely.geometry import LineString, Polygon
     doc = msp.doc
     ltype = "DASHED" if "DASHED" in doc.linetypes else "Continuous"
+    obst = _existing_label_boxes(msp)
+    # 施工範囲・区画線の線分も少し避ける
+    for ar in areas or []:
+        if not ar.get("cuts"):
+            continue
+        ap = area_points(ar)
+        if len(ap) >= 2:
+            obst.append(LineString(ap + [ap[0]]).buffer(0.05))
+        for m in ar.get("marks") or []:
+            if "pts" in m:
+                obst.append(LineString(st_to_xy(ar, m["pts"])).buffer(0.05))
+
     idx = 0
     for ar in areas or []:
         cuts = ar.get("cuts") or []
         if not cuts:
             continue
         pts = ar["pts"]
+        ap = area_points(ar)
+        cen = (sum(p[0] for p in ap) / len(ap), sum(p[1] for p in ap) / len(ap))
         th = paper_h * mark_scale(ar) / 1000
-        ang_area = ar.get("angle", 0.0)
+        pad = th * 0.40
+        cut_xys = []
         for c in cuts:
             if "edge" in c:
                 i0, i1 = c["edge"]
@@ -418,21 +456,55 @@ def draw_cuts(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
                 st_pts = [tuple(p) for p in c["pts"]]
             xy = st_to_xy(ar, st_pts)
             msp.add_lwpolyline(xy, dxfattribs={"layer": "CUT", "color": 6, "linetype": ltype})
+            cut_xys.append((c, xy))
+            obst.append(LineString(xy).buffer(th * 0.25))
+
+        for c, xy in cut_xys:
             p0, p1 = xy[0], xy[-1]
-            length = math.dist(p0, p1)
-            mx, my = (p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0
+            length = float(c["length"]) if "length" in c else math.dist(p0, p1)
+            idx += 1
+            lab = c.get("label") or f"舗装版切断 L={length:.2f}"
+            tw = text_width_drawn(lab, th)
             ang = math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0]))
             if ang > 90 or ang <= -90:
                 ang += 180
             rad = math.radians(ang)
-            nx, ny = -math.sin(rad), math.cos(rad)
-            off = th * 1.6
-            idx += 1
-            lab = c.get("label") or f"舗装版切断 L={length:.2f}"
-            w = text_width_drawn(lab, th)
+            nx0, ny0 = -math.sin(rad), math.cos(rad)
+
+            best = None
+            lead_pts = None
+            done_flag = False
+            for k in (1, 2, 3, 4, 5):
+                if done_flag:
+                    break
+                for side in (1, -1):
+                    if done_flag:
+                        break
+                    for f in (0.5, 1 / 3, 2 / 3, 0.2, 0.8):
+                        mx = p0[0] + (p1[0] - p0[0]) * f
+                        my = p0[1] + (p1[1] - p0[1]) * f
+                        # 外側向きを優先 (side=1 で中心から遠ざかる方向)
+                        dot_out = (mx + nx0 - cen[0]) ** 2 + (my + ny0 - cen[1]) ** 2 - ((mx - nx0 - cen[0]) ** 2 + (my - ny0 - cen[1]) ** 2)
+                        sgn = (1 if dot_out >= 0 else -1) * side
+                        dist = th * (1.2 + 0.9 * k)
+                        cx = mx + sgn * nx0 * dist
+                        cy = my + sgn * ny0 * dist
+                        box = Polygon(rect_corners(cx, cy, tw + 2 * pad, th + 2 * pad, ang))
+                        cand = (cx, cy, box, (mx, my), k)
+                        if best is None:
+                            best = cand
+                        if not any(box.intersects(o) for o in obst):
+                            best = cand
+                            done_flag = True
+                            break
+
+            cx, cy, box, anchor_pt, k_used = best
+            obst.append(box)
+            if k_used >= 2:
+                lead_pts = [anchor_pt, (cx, cy)]
             add_label_block(
-                msp, f"CUT_LABEL_{idx}", mx + nx * off, my + ny * off,
-                w, th, th * 0.40, ang, "CUT_LABEL", lab, text_color=6,
+                msp, f"CUT_LABEL_{idx}", cx, cy,
+                tw, th, pad, ang, "CUT_LABEL", lab, text_color=6, lead_pts=lead_pts,
             )
 
 
