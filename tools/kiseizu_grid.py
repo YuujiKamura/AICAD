@@ -2729,8 +2729,13 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         white_box(msp, lx, ly, w, lh, th * 0.3, "SITE_LABEL")
         msp.add_text(r["name"], height=lh, dxfattribs={"layer": "SITE_LABEL", "color": 1}).set_placement(
             (lx, ly), align=ezdxf.enums.TextEntityAlignment.BOTTOM_LEFT)
+    if any(ar.get("marks") for ar in areas or []):
+        doc.layers.add("MARK", color=3)
+        doc.layers.add("MARK_LABEL", color=3)
+        draw_marks(msp, areas)
     if sheet is not None:
         add_route_layout(doc, g, res, sheet)
+        add_mark_layouts(doc, g, areas or [], sheet)
         doc.saveas(out)
         return res
     # 枠・縮尺・方位・出典
@@ -2827,18 +2832,270 @@ def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
         vp.frozen_layers = ["ROUTE", "SITE_LABEL", "SITE"]   # 拡大では路線の線・箇所名・丸で区画線や範囲の赤枠を隠さない
         lay.add_lwpolyline([(312, y0), (400, y0), (400, y1), (312, y1)], close=True, dxfattribs=F)
         T(f"{r['name']} 拡大 1/{sh.get('detail_scale', 500):g}" + (f"　{cap[r['name']]}" if r["name"] in cap else ""), 312, y1 + 1.2, 2.4)
-    # 右下：タイトル枠（107 と同じ線）
+    title_block(lay, sh.get("block", {}), f"1/{sh.get('scale', 2500):g}")
+
+
+def title_block(lay, b: dict, scale: str) -> None:
+    """右下のタイトル枠（107 若葉6丁目と同じ線）。b: {工事名, 図面種類, 図面名, 作成日, 業者名, 図番}"""
+    import ezdxf
+    F = {"layer": "FRAME"}
+
+    def T(t, x, y, h):
+        lay.add_text(str(t), height=h, dxfattribs=F).set_placement((x, y), align=ezdxf.enums.TextEntityAlignment.BOTTOM_LEFT)
+
+    def ln(x0, y0, x1, y1):
+        lay.add_line((x0, y0), (x1, y1), dxfattribs=F)
+
     for yy in (25, 35, 45, 55, 65, 75):
         ln(315, yy, 405, yy)
     ln(315, 15, 315, 75); ln(333, 15, 333, 75); ln(360, 25, 360, 35); ln(378, 25, 378, 35)
-    b = sh.get("block", {})
     for lab, y in (("工事名", 70), ("図面種類", 60), ("図面名", 50), ("作成日", 40), ("縮尺", 30), ("業者名", 20)):
         T(lab, 317, y - 2, 2.4)
     T("図番", 362, 28, 2.4)
     T(b.get("工事名", ""), 335, 68, 2.2); T(b.get("図面種類", "路線図"), 335, 58, 3.0)
     T(b.get("図面名", ""), 335, 48, 2.8); T(b.get("作成日", ""), 335, 38, 2.8)
-    T(f"1/{sh.get('scale', 2500):g}", 337, 28, 2.8); T(b.get("図番", "1"), 383, 28, 3.0)
+    T(scale, 337, 28, 2.8); T(b.get("図番", "1"), 383, 28, 3.0)
     T(b.get("業者名", "有限会社 三雄建設"), 335, 18, 2.8)
+
+
+def mark_quantities(area: dict) -> list[dict]:
+    """施工範囲（area["pts"]、道路沿いの s,t）にかかる区画線（area["marks"]）を1本ずつ数える。
+    線は幅の半分でも範囲にかかれば打ち直す（範囲を w/2 広げて切る）。
+    - edge [i, j]：範囲の頂点 i〜j の辺の長さ（展開図の寸法。外側線が範囲の縁を通る所）
+    - pts だけ：範囲の中の長さ（実線。端は展開図の寸法で決めた s で書く）
+    - dashes（[[s0,s1],...] と t）：範囲にかかる本数 × unit（破線は1本 L=1.0 で数える。2026-12-19 ユーザー）
+    - length：範囲にかかれば1か所その長さ（T字・停止線・囲み）
+    返り値 [{kind, code, item, qty, count, unit, note, geoms: [[(s,t),...]]（範囲の中の部分）}]、qty 0 は外す。"""
+    from shapely import segmentize
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.ops import nearest_points
+    poly = Polygon(area["pts"])
+    rows = []
+    for m in area.get("marks", []):
+        clip = poly.buffer(m.get("w", 0.15) / 2, join_style=2)
+        geoms, count = [], 0
+        if "edge" in m:
+            # 展開図の辺そのもの（外側線・角の外側線）：長さは展開図の寸法どおり。航空写真から m を拾わない（2026-12-19 ユーザー）
+            i0, i1 = m["edge"]
+            ep = [tuple(area["pts"][k_ % len(area["pts"])]) for k_ in range(i0, i1 + 1)]
+            geoms = [ep]
+            qty = round(LineString(ep).length, 2)
+            count = 1
+        elif "dashes" in m:
+            for a, b in m["dashes"]:
+                ls = LineString([(a, m["t"]), (b, m["t"])])
+                if ls.intersects(clip):
+                    count += 1
+                    geoms.append([(a, m["t"]), (b, m["t"])])
+            qty = count * m.get("unit", 1.0)
+        else:
+            pts = list(m["pts"]) + ([m["pts"][0]] if m.get("closed") else [])
+            ls = LineString(pts)
+            inter = ls.intersection(clip)
+            if "length" in m:
+                count = 1 if ls.intersects(clip) else 0
+                qty = m["length"] * count
+                if count:
+                    geoms.append([tuple(p) for p in pts])
+            else:
+                parts = getattr(inter, "geoms", [inter])
+                geoms = []
+                for g_ in parts:
+                    if g_.geom_type != "LineString" or g_.length < 1e-9:
+                        continue
+                    # 広げた分は長さに入れない：範囲の外の点は範囲の縁へ寄せてから測る
+                    cs = [c if poly.covers(Point(c)) else nearest_points(poly, Point(c))[0].coords[0]
+                          for c in segmentize(g_, 0.25).coords]
+                    cs = [c for k_, c in enumerate(cs) if k_ == 0 or math.dist(c, cs[k_ - 1]) > 1e-9]
+                    if len(cs) >= 2:
+                        geoms.append(cs)
+                qty = round(sum(LineString(g).length for g in geoms), 2)
+                count = len(geoms)
+        if m.get("draw") and qty > 1e-9:
+            # 図は実際の白線の位置（写真でなぞった線）を範囲で切って描く。数量は上の展開図の寸法のまま
+            dr = clip_line(m["draw"], poly, m.get("w", 0.15))
+            if dr:
+                geoms = dr
+        if qty > 1e-9:
+            rows.append({"kind": m.get("kind", ""), "code": m.get("code", ""), "item": m.get("item", ""), "qty": round(qty, 2),
+                         "count": count, "unit": "m", "note": m.get("note", ""), "geoms": geoms,
+                         "color": m.get("color", 3), "dash": "dashes" in m})
+    return rows
+
+
+def fillet_line(corner, ua, ub, r: float, la: float = 30.0, lb: float = 30.0, step_deg: float = 7.5) -> list:
+    """2本の線（corner から ua 向き・ub 向きに伸びる。ua・ub は単位ベクトルで直交に近い）に接する半径 r の円弧で
+    角を丸めた折れ線：ua 側の遠い端 → 接点 → 円弧 → 接点 → ub 側の遠い端。交差点の外側線の隅切り（R）を描く。"""
+    cx, cy = corner
+    (ax, ay), (bx, by) = ua, ub
+    cos_t = max(-1.0, min(1.0, ax * bx + ay * by))
+    half = math.acos(cos_t) / 2
+    d = r / math.tan(half)                                   # 角から接点まで
+    ta, tb = (cx + ax * d, cy + ay * d), (cx + bx * d, cy + by * d)
+    bis = (ax + bx, ay + by)
+    nb = math.hypot(*bis)
+    k = r / math.sin(half) / nb
+    o = (cx + bis[0] * k, cy + bis[1] * k)                   # 円の中心（二等分線の上）
+    a0 = math.atan2(ta[1] - o[1], ta[0] - o[0])
+    a1 = math.atan2(tb[1] - o[1], tb[0] - o[0])
+    da = (a1 - a0 + math.pi) % (2 * math.pi) - math.pi        # 短い方を回る
+    n = max(2, int(abs(math.degrees(da)) / step_deg) + 1)
+    arc = [(o[0] + r * math.cos(a0 + da * i / n), o[1] + r * math.sin(a0 + da * i / n)) for i in range(n + 1)]
+    return [(cx + ax * la, cy + ay * la)] + arc + [(cx + bx * lb, cy + by * lb)]
+
+
+def fit_fillet_r(corner, ua, ub, pts, rmin: float = 0.3, rmax: float = 15.0) -> float:
+    """写真でなぞった隅切りの点に、いちばん合う円弧の半径（中心が二等分線の上を動く 1 変数の当てはめ）。"""
+    cx, cy = corner
+    bis = (ua[0] + ub[0], ua[1] + ub[1])
+    nb = math.hypot(*bis)
+    half = math.acos(max(-1.0, min(1.0, ua[0] * ub[0] + ua[1] * ub[1]))) / 2
+
+    def err(r):
+        k = r / math.sin(half) / nb
+        o = (cx + bis[0] * k, cy + bis[1] * k)
+        return sum((math.dist(o, q) - r) ** 2 for q in pts)
+    lo, hi = rmin, rmax
+    for _ in range(80):                                      # 黄金分割で 1 変数の最小
+        m1, m2 = lo + (hi - lo) * 0.382, lo + (hi - lo) * 0.618
+        if err(m1) < err(m2):
+            hi = m2
+        else:
+            lo = m1
+    return round((lo + hi) / 2, 2)
+
+
+def clip_line(pts, poly, w: float = 0.15) -> list:
+    """線を、幅の半分だけ広げた範囲で切り、範囲の外へはみ出た端は範囲の縁へ寄せる。返り値は [[(s,t),...]]。"""
+    from shapely import segmentize
+    from shapely.geometry import LineString, Point
+    from shapely.ops import nearest_points
+    inter = LineString(pts).intersection(poly.buffer(w / 2, join_style=2))
+    out = []
+    for g_ in getattr(inter, "geoms", [inter]):
+        if g_.geom_type != "LineString" or g_.length < 1e-9:
+            continue
+        cs = [c if poly.covers(Point(c)) else nearest_points(poly, Point(c))[0].coords[0] for c in segmentize(g_, 0.25).coords]
+        cs = [c for k_, c in enumerate(cs) if k_ == 0 or math.dist(c, cs[k_ - 1]) > 1e-9]
+        if len(cs) >= 2:
+            out.append(cs)
+    return out
+
+
+def mark_totals(rows: list[dict]) -> list[dict]:
+    """項目（code）ごとの合計。並びは code 順。count は本数・か所の合計。"""
+    tot: dict = {}
+    for r in rows:
+        t = tot.setdefault(r["code"], {"code": r["code"], "item": r["item"], "qty": 0.0, "count": 0, "unit": r["unit"]})
+        t["qty"] = round(t["qty"] + r["qty"], 2)
+        t["count"] += r["count"]
+    return [tot[k] for k in sorted(tot)]
+
+
+MARK_VIEW = (20.0, 300.0, 72.0, 277.0)   # 箇所ごとのレイアウトのビューポート（紙の mm）
+
+
+def mark_scale(area: dict) -> int:
+    """範囲が余白 3m つきでビューポートに収まる一番大きい縮尺（1/50・1/100・1/150…）。"""
+    q = area_points(area)
+    xs, ys = [p[0] for p in q], [p[1] for p in q]
+    vx0, vx1, vy0, vy1 = MARK_VIEW
+    need = max((max(xs) - min(xs) + 3) / (vx1 - vx0), (max(ys) - min(ys) + 3) / (vy1 - vy0)) * 1000
+    return next(s for s in (50, 100, 150, 200, 250, 300, 500, 1000, 2500) if s >= need)
+
+
+def st_to_xy(area: dict, pts) -> list[tuple[float, float]]:
+    return area_points(dict(area, pts=[list(p) for p in pts]))
+
+
+def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
+    """施工範囲ごとに A3 横のレイアウト（名前 = 箇所名）を足し、範囲の拡大と区画線の計上表を置く（2026-12-19 秋津町秋田 43）。
+    左：範囲の拡大ビューポート（範囲が収まる 1/100・1/150・1/200…）、右：計上表（内訳 → 項目ごとの合計）、右下：タイトル枠。"""
+    import ezdxf
+    A = ezdxf.enums.TextEntityAlignment
+    F = {"layer": "FRAME"}
+    for k, ar in enumerate(areas):
+        if not ar.get("marks"):
+            continue
+        rows = mark_quantities(ar)
+        lay = doc.layouts.new(ar["name"])
+        lay.page_setup(size=(420, 297), margins=(0, 0, 0, 0), units="mm")
+
+        def T(t, x, y, h, al=A.BOTTOM_LEFT):
+            lay.add_text(str(t), height=h, dxfattribs=F).set_placement((x, y), align=al)
+
+        lay.add_lwpolyline([(15, 15), (405, 15), (405, 282), (15, 282)], close=True, dxfattribs=F)
+        lay.add_line((306, 15), (306, 282), dxfattribs=F)
+        q = area_points(ar)
+        xs, ys = [p[0] for p in q], [p[1] for p in q]
+        vx0, vx1, vy0, vy1 = MARK_VIEW
+        scale = mark_scale(ar)
+        vp = lay.add_viewport(center=((vx0 + vx1) / 2, (vy0 + vy1) / 2), size=(vx1 - vx0, vy1 - vy0),
+                              view_center_point=((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2),
+                              view_height=(vy1 - vy0) * scale / 1000, dxfattribs={"layer": "VIEWPORTS"})
+        vp.frozen_layers = ["ROUTE", "SITE_LABEL", "SITE", "道路中心線_OSM"]   # OSM の中心線は実際の中央線からずれて紛らわしい
+        # 縮尺バー・方位
+        L = 2.0 if scale <= 50 else 5.0 if scale <= 200 else 10.0
+        bx, by, bl = 24.0, 60.0, L / (scale / 1000)
+        for i in range(4):
+            qq = [(bx + bl / 4 * i, by), (bx + bl / 4 * (i + 1), by), (bx + bl / 4 * (i + 1), by + 1.5), (bx + bl / 4 * i, by + 1.5)]
+            lay.add_lwpolyline(qq, close=True, dxfattribs=F)
+            if i % 2 == 0:
+                lay.add_hatch(color=7, dxfattribs=F).paths.add_polyline_path(qq, is_closed=True)
+        for v in (0, L / 2, L):
+            T(f"{v:g}m", bx + v / (scale / 1000), by + 2.2, 2.2, A.BOTTOM_CENTER)
+        T(f"S=1/{scale}", bx + bl + 4, by, 2.6)
+        nx, ny = 290.0, 56.0
+        lay.add_lwpolyline([(nx - 3, ny), (nx, ny + 11), (nx + 3, ny), (nx, ny + 3.5)], close=True, dxfattribs=F)
+        T("N", nx, ny + 12.5, 3.5, A.BOTTOM_CENTER)
+        for i, t in enumerate(sh.get("mark_notes", [])):
+            T(t, 24, 48 - i * 5.5, 2.4)
+        # 右：タイトル・計上表
+        T(f"{ar['name']} 区画線数量", 312, 270, 4.6)
+        if ar.get("caption"):
+            T(ar["caption"], 312, 262, 2.6)
+        y = 252.0
+        T("内訳（図の番号）", 312, y, 2.6); y -= 5
+        for i, r in enumerate(rows):
+            T(f"{i + 1}. {r['kind']}", 312, y, 2.3)
+            q_ = f"{r['count']}本×{r['qty'] / max(r['count'], 1):g}m" if r["dash"] else f"L={r['qty']:.1f}m"
+            T(f"{r['code']} {q_}", 400, y, 2.3, A.BOTTOM_RIGHT)
+            y -= 4.2
+        y -= 2
+        lay.add_line((312, y + 3), (400, y + 3), dxfattribs=F)
+        T("計上（項目ごと）", 312, y - 1, 2.6); y -= 6
+        for t in mark_totals(rows):
+            T(f"{t['code']} {t['item']}", 312, y, 2.2)
+            T(f"{t['qty']:.1f} m", 400, y - 3.6, 2.8, A.BOTTOM_RIGHT)
+            y -= 8.5
+        notes = [r for r in rows if r["note"]]
+        for r in notes:
+            for j in range(0, len(r["note"]), 30):
+                T(("※" if j == 0 else "　") + r["note"][j:j + 30], 312, y, 1.9)
+                y -= 3.0
+        b = dict(sh.get("block", {}))
+        b.update({"図面種類": "区画線数量図", "図面名": f"{b.get('図面名', '')} {ar['name']}".strip(), "図番": str(k + 2)})
+        title_block(lay, b, f"1/{scale}")
+
+
+def draw_marks(msp, areas: list, paper_h: float = 2.8) -> None:
+    """範囲にかかる区画線（数えた部分）を MARK レイヤに太線で描き、番号を白い背景つきで添える。
+    番号の字は、その箇所のレイアウトの縮尺で紙の上 paper_h mm になる高さ。"""
+    import ezdxf
+    for ar in areas or []:
+        th = paper_h * mark_scale(ar) / 1000
+        for i, r in enumerate(mark_quantities(ar)):
+            for gm in r["geoms"]:
+                msp.add_lwpolyline(st_to_xy(ar, gm), dxfattribs={"layer": "MARK", "color": r["color"], "lineweight": 50})
+            g0 = r["geoms"][0]
+            sx = sum(p[0] for p in g0) / len(g0)
+            sy = sum(p[1] for p in g0) / len(g0)
+            off = th * 0.8 if sy >= 0 else -th * 1.8
+            x, y = st_to_xy(ar, [(sx, sy + off)])[0]
+            lab = str(i + 1)
+            white_box(msp, x, y, text_width(lab, th), th, th * 0.25, "MARK_LABEL")
+            msp.add_text(lab, height=th, dxfattribs={"layer": "MARK_LABEL", "color": 3}).set_placement(
+                (x, y), align=ezdxf.enums.TextEntityAlignment.BOTTOM_LEFT)
 
 
 def cmd_route_dxf(a) -> None:

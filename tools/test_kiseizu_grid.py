@@ -1939,3 +1939,104 @@ def test_交差点の角に引っぱられず中心線はならす():
     edges.append([(-1, -1.5), (1, -1.5)])   # 交差点の口にだけある短い端
     got = K.center_to_edges([(-40, 0), (40, 0)], edges)
     assert all(abs(y) < 1e-9 for _, y in got)
+
+
+# ---- 施工範囲にかかる区画線の計上（2026-12-19 秋津町秋田 43） ----
+_RECT = {"name": "R", "anchor": [0.0, 0.0], "angle": 0.0, "pts": [[0, 0], [10, 0], [10, 3], [0, 3]]}
+_POS = {"中": (1.5, -5, 15), "またぐ": (1.5, 5, 15), "外": (5.0, -5, 15), "線幅で境界にかかる": (-0.05, -5, 15)}
+
+
+def _mark(kind, pos):
+    t, a, b = _POS[pos]
+    if kind == "実線":
+        return {"kind": "線", "code": "701", "item": "実線15", "w": 0.15, "pts": [[a, t], [b, t]]}
+    if kind == "破線":
+        ds = [[-3, -2], [1, 2], [4, 5], [9.5, 10.5], [12, 13]] if pos != "またぐ" else [[-0.5, 0.5], [12, 13]]
+        return {"kind": "破線", "code": "705", "item": "破線15", "w": 0.15, "t": t, "unit": 1.0, "dashes": ds}
+    return {"kind": "記号", "code": "703", "item": "実線30", "w": 0.30, "length": 2.3,
+            "pts": [[a if pos == "またぐ" else 3, t], [a + 2 if pos == "またぐ" else 5, t]] if pos != "またぐ" else [[9, t], [11, t]]}
+
+
+_EXPECT = {("実線", "中"): 10.0, ("実線", "またぐ"): 5.0, ("実線", "外"): 0.0, ("実線", "線幅で境界にかかる"): 10.0,
+           ("破線", "中"): 3.0, ("破線", "またぐ"): 1.0, ("破線", "外"): 0.0, ("破線", "線幅で境界にかかる"): 3.0,
+           ("記号", "中"): 2.3, ("記号", "またぐ"): 2.3, ("記号", "外"): 0.0, ("記号", "線幅で境界にかかる"): 2.3}
+
+
+@pytest.mark.parametrize("kind,pos", list(itertools.product(("実線", "破線", "記号"), _POS)))
+def test_区画線は施工範囲にかかる分だけ計上する(kind, pos):
+    rows = K.mark_quantities(dict(_RECT, marks=[_mark(kind, pos)]))
+    got = sum(r["qty"] for r in rows)
+    assert abs(got - _EXPECT[(kind, pos)]) < 1e-6
+    assert all(r["qty"] > 0 for r in rows)          # かからない線は表に出さない
+
+
+def test_区画線の計上は項目ごとにまとめ_本数も残す():
+    ar = dict(_RECT, marks=[_mark("実線", "中"), _mark("実線", "またぐ"), _mark("破線", "中")])
+    tot = K.mark_totals(K.mark_quantities(ar))
+    assert [(t["code"], t["qty"]) for t in tot] == [("701", 15.0), ("705", 3.0)]
+    assert next(t for t in tot if t["code"] == "705")["count"] == 3
+
+
+def test_区画線は範囲ごとのA3レイアウトに図と表で出す(tmp_path):
+    g = _fake_grid(tmp_path)
+    fr = K.Frame(g["lat0"], g["lon0"])
+    areas = [dict(_RECT, name="田んぼ①", anchor=[-60.0, -1.5], marks=[_mark("実線", "中"), _mark("破線", "中")]),
+             dict(_RECT, name="田んぼ②", anchor=[20.0, -1.5], marks=[_mark("記号", "中")])]
+    sites = [("田んぼ①", *fr.m2ll(-55.0, 0.0)), ("田んぼ②", *fr.m2ll(25.0, 0.0))]
+    sheet = {"title": "試し", "block": {"工事名": "工事"}, "mark_notes": ["※ 数え方"]}
+    K.write_route_dxf(tmp_path, tmp_path / "r.dxf", sites, sheet=sheet, areas=areas)
+    doc = ezdxf.readfile(tmp_path / "r.dxf")
+    assert [l.name for l in doc.layouts if l.name not in ("Model", "Layout1")] == ["田んぼ①", "田んぼ②"]
+    lay = doc.layouts.get("田んぼ①")
+    assert (lay.dxf.paper_width, lay.dxf.paper_height) == (420, 297)
+    vps = [v for v in lay.query("VIEWPORT") if v.dxf.id != 1 and v.dxf.view_height < 1000]
+    assert len(vps) == 1 and {"ROUTE", "SITE_LABEL", "SITE"} <= set(vps[0].frozen_layers)
+    texts = [e.dxf.text for e in lay.query("TEXT")]
+    for t in ("701", "705", "10.0", "3.0", "※ 数え方", "有限会社 三雄建設"):
+        assert any(t in x for x in texts), t
+    assert len(doc.modelspace().query('LWPOLYLINE[layer=="MARK"]')) >= 2
+    texts2 = [e.dxf.text for e in doc.layouts.get("田んぼ②").query("TEXT")]
+    assert any("703" in x for x in texts2) and any("2.3" in x for x in texts2)
+
+
+@pytest.mark.parametrize("w,h,want", [(8.7, 3.1, 50), (23.0, 10.2, 100), (38.0, 18.0, 150), (60.0, 30.0, 250)])
+def test_箇所ごとの縮尺は範囲が収まる一番大きいもの(w, h, want):
+    ar = {"anchor": [0, 0], "angle": 0.0, "pts": [[0, 0], [w, 0], [w, h], [0, h]]}
+    assert K.mark_scale(ar) == want
+
+
+def test_外側線は展開図の辺の長さで数える():
+    ar = {"anchor": [0, 0], "angle": 0.0, "pts": [[0, 3], [4, 3], [5, 5], [7, 5], [8, 3], [12, 3], [12, -3], [0, -3]],
+          "marks": [{"kind": "外側線", "code": "701", "item": "実線15", "edge": [0, 2]},
+                    {"kind": "外側線", "code": "701", "item": "実線15", "edge": [3, 5]},
+                    {"kind": "外側線", "code": "701", "item": "実線15", "edge": [6, 8]}]}   # 6→7→0（一周してつなぐ）
+    q = [r["qty"] for r in K.mark_quantities(ar)]
+    assert q == [round(4 + math.hypot(1, 2), 2), round(math.hypot(1, 2) + 4, 2), round(12 + 6, 2)]
+
+
+def test_図は実際の線の位置で描き_数量は展開図の辺のまま():
+    ar = {"anchor": [0, 0], "angle": 0.0, "pts": [[0, 3], [10, 3], [10, -3], [0, -3]],
+          "marks": [{"kind": "外側線", "code": "701", "item": "実線15", "edge": [0, 1], "draw": [[-5, 2.7], [15, 2.7]]}]}
+    r = K.mark_quantities(ar)[0]
+    assert r["qty"] == 10.0
+    assert [[round(c, 6) for c in p] for p in (r["geoms"][0][0], r["geoms"][0][-1])] == [[0, 2.7], [10, 2.7]]
+
+
+@pytest.mark.parametrize("ua,ub", [((-1, 0), (0, 1)), ((1, 0), (0, 1)), ((-1, 0), (0, -1)), ((1, 0), (0, -1))])
+@pytest.mark.parametrize("r", [1.0, 2.4, 4.0])
+def test_外側線の隅切りは2本の線に接する円弧(ua, ub, r):
+    c = (2.0, -1.0)
+    pl = K.fillet_line(c, ua, ub, r, la=10, lb=10)
+    o = (c[0] + (ua[0] + ub[0]) * r, c[1] + (ua[1] + ub[1]) * r)     # 直交なら中心は角から (ua+ub)*r
+    arc = pl[1:-1]
+    assert all(abs(math.dist(o, q) - r) < 1e-9 for q in arc)
+    assert abs(math.dist(arc[0], (c[0] + ua[0] * r, c[1] + ua[1] * r))) < 1e-9     # 接点は角から r
+    assert abs(math.dist(arc[-1], (c[0] + ub[0] * r, c[1] + ub[1] * r))) < 1e-9
+    assert len(arc) >= 10                                              # 折れ線でなく円弧に見える細かさ
+
+
+@pytest.mark.parametrize("r", [1.5, 2.4, 6.0])
+def test_なぞった点から隅切りの半径を当てる(r):
+    c, ua, ub = (0.0, 0.0), (-1, 0), (0, 1)
+    pts = K.fillet_line(c, ua, ub, r, la=0, lb=0)[1:-1]
+    assert abs(K.fit_fillet_r(c, ua, ub, pts) - r) < 0.02
