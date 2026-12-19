@@ -2562,7 +2562,7 @@ def polygon_area(pts) -> float:
 
 def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: float = 0.55,
                     title: str | None = None, text_h: float | None = None, sheet: dict | None = None,
-                    areas: list | None = None) -> list[dict]:
+                    areas: list | None = None, hires: list | None = None) -> list[dict]:
     """方眼（grid.json / grid.dxf / background.png）から路線図の DXF を書く。単位 m・原点は方眼の原点。
     sites: [(名前, 緯度, 経度)]。返り値は施工箇所ごとの {name, x, y, moved}（moved=交差点へ動かした m、None は動かさず）。"""
     import ezdxf
@@ -2585,28 +2585,46 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
     dim_image(bg, dim).save(jpg, quality=88)
     idef = doc.add_image_def(filename=jpg.name, size_in_pixel=bg.size)
     msp.add_image(idef, insert=(bp["x"], bp["y"]), size_in_units=(bp["w"], bp["h"]), dxfattribs={"layer": "AERIAL_BG"})
+    # 交差点まわりの高解像度の写真（z21 など、別の方眼で取った背景）を上に重ねる
+    for k, hd in enumerate(hires or []):
+        hd = Path(hd)
+        hg, hfr = load_grid(hd)
+        hp = hg.get("background_placement", {"x": -hg["half_w"], "y": -hg["half_h"], "w": 2 * hg["half_w"], "h": 2 * hg["half_h"]})
+        x0, y0 = fr.ll2m(*hfr.m2ll(hp["x"], hp["y"]))
+        x1, y1 = fr.ll2m(*hfr.m2ll(hp["x"] + hp["w"], hp["y"] + hp["h"]))
+        him = Image.open(hd / hg.get("background", "background.png"))
+        hj = out.with_name(f"{out.stem}_高解像度{k + 1}.jpg")
+        dim_image(him, max(dim, 0.85)).save(hj, quality=90)
+        hdef = doc.add_image_def(filename=hj.name, size_in_pixel=him.size)
+        if "AERIAL_HI" not in doc.layers:
+            doc.layers.add("AERIAL_HI", color=8)
+        msp.add_image(hdef, insert=(x0, y0), size_in_units=(x1 - x0, y1 - y0), dxfattribs={"layer": "AERIAL_HI"})
     # 線（方眼は写さない）
     centre: list = []
     for e in src.modelspace().query("LWPOLYLINE"):
         if e.dxf.layer not in ROUTE_LAYERS:
             continue
         pts = [(p[0], p[1]) for p in e.get_points("xy")]
-        msp.add_lwpolyline(pts, close=e.closed, dxfattribs={"layer": e.dxf.layer})
+        att = {"layer": e.dxf.layer}
+        if e.dxf.layer == "道路中心線_OSM":
+            att["color"] = 6          # AICAD はレイヤ色を拾わないので図形に直接付ける
+        msp.add_lwpolyline(pts, close=e.closed, dxfattribs=att)
         if e.dxf.layer == "道路中心線_OSM":
             centre.append(pts)
     nodes = line_meets(centre)
-    doc.layers.add("ROUTE", color=1)
+    doc.layers.add("ROUTE", color=5)
     doc.layers.add("SITE_LABEL", color=1)
     # 施工範囲（展開図の図形を、写真で読んだ位置に置く）
-    doc.layers.add("AREA", color=4)
-    placed = {}
+    doc.layers.add("AREA", color=1)
+    placed, anchors = {}, {}
     for ar in areas or []:
         q = area_points(ar)
-        msp.add_lwpolyline(q, close=True, dxfattribs={"layer": "AREA", "color": 4, "lineweight": 50})
+        msp.add_lwpolyline(q, close=True, dxfattribs={"layer": "AREA", "color": 1, "lineweight": 50})
         # 塗りは付けない（AICAD は柄のハッチを黒の塗りで描き、下の区画線が見えなくなる。2026-12-19）
         cx = sum(p[0] for p in q) / len(q)
         cy = sum(p[1] for p in q) / len(q)
         placed[ar["name"]] = (cx, cy, polygon_area(q))
+        anchors[ar["name"]] = tuple(ar["anchor"])
     # 施工箇所
     res, route_lines = [], []
     for name, lat, lon in sites:
@@ -2622,9 +2640,10 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
                     "area": round(placed[name][2], 2) if name in placed else None})
     # 路線 = 施工箇所を2か所以上通る中心線（交差する脇道は入れない）
     for pts in centre:
-        hits = sum(1 for r in res if min(_seg_dist((r["x"], r["y"]), a, b) for a, b in zip(pts, pts[1:])) < 1.0)
+        hits = sum(1 for r in res if min(_seg_dist(anchors.get(r["name"], (r["x"], r["y"])), a, b)
+                                         for a, b in zip(pts, pts[1:])) < (8.0 if r["name"] in anchors else 1.0))
         if hits >= 2 or (len(res) == 1 and hits == 1):
-            msp.add_lwpolyline(pts, dxfattribs={"layer": "ROUTE", "color": 1, "lineweight": 70})
+            msp.add_lwpolyline(pts, dxfattribs={"layer": "ROUTE", "color": 5, "lineweight": 70})   # 青（範囲の赤枠と分ける）
     # 箇所名（白い背景つき）。全体の中心より東の箇所は円の左へ置き、図の端で切れないように
     mx = sum(r["x"] for r in res) / len(res) if res else 0.0
     lh = th * 1.6
@@ -2695,8 +2714,9 @@ def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
     xs = [r["x"] for r in res] or [0.0]
     ys = [r["y"] for r in res] or [0.0]
     cx, cy = sh.get("center", ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
-    lay.add_viewport(center=((vx0 + vx1) / 2, (vy0 + vy1) / 2), size=(vx1 - vx0, vy1 - vy0),
-                     view_center_point=(cx, cy), view_height=(vy1 - vy0) * k, dxfattribs={"layer": "VIEWPORTS"})
+    wv = lay.add_viewport(center=((vx0 + vx1) / 2, (vy0 + vy1) / 2), size=(vx1 - vx0, vy1 - vy0),
+                          view_center_point=(cx, cy), view_height=(vy1 - vy0) * k, dxfattribs={"layer": "VIEWPORTS"})
+    wv.frozen_layers = ["AERIAL_HI"]   # 広域は写真の濃さをそろえる（高解像度は拡大だけ）
     ln(306, 15, 306, 282)
     # 縮尺バー（紙の上で実寸）・方位
     L = 100.0 if k >= 2 else 50.0 if k >= 1 else 20.0
@@ -2729,7 +2749,7 @@ def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
         y0 = top - (i + 1) * slot + 1.0
         vp = lay.add_viewport(center=(356, (y0 + y1) / 2), size=(88, y1 - y0), view_center_point=(r["x"], r["y"]),
                               view_height=(y1 - y0) * dk, dxfattribs={"layer": "VIEWPORTS"})
-        vp.frozen_layers = ["ROUTE", "SITE_LABEL"]   # 拡大では路線の線・箇所名で区画線を隠さない
+        vp.frozen_layers = ["ROUTE", "SITE_LABEL", "SITE"]   # 拡大では路線の線・箇所名・丸で区画線や範囲の赤枠を隠さない
         lay.add_lwpolyline([(312, y0), (400, y0), (400, y1), (312, y1)], close=True, dxfattribs=F)
         T(f"{r['name']} 拡大 1/{sh.get('detail_scale', 500):g}" + (f"　{cap[r['name']]}" if r["name"] in cap else ""), 312, y1 + 1.2, 2.4)
     # 右下：タイトル枠（107 と同じ線）
@@ -2750,7 +2770,8 @@ def cmd_route_dxf(a) -> None:
     sites = [parse_site(s) for s in a.site]
     sheet = json.loads(Path(a.sheet).read_text(encoding="utf-8")) if a.sheet else None
     areas = json.loads(Path(a.areas).read_text(encoding="utf-8")) if a.areas else None
-    res = write_route_dxf(Path(a.grid), Path(a.out), sites, snap=a.snap, dim=a.dim, title=a.title, sheet=sheet, areas=areas)
+    res = write_route_dxf(Path(a.grid), Path(a.out), sites, snap=a.snap, dim=a.dim, title=a.title, sheet=sheet, areas=areas,
+                          hires=a.hires)
     for r in res:
         print(f"{r['name']}: ({r['x']}, {r['y']}) " + (f"交差点へ {r['moved']}m" if r["moved"] is not None else "座標のまま"))
     print(f"→ {a.out}")
@@ -2827,6 +2848,7 @@ def main() -> None:
     rd.add_argument("--snap", type=float, default=40.0, help="この m 以内の OSM の交差点へ施工箇所を合わせる（0 で合わせない）")
     rd.add_argument("--dim", type=float, default=0.55, help="写真の濃さ（1 = そのまま、0 = 真っ白）")
     rd.add_argument("--title")
+    rd.add_argument("--hires", action="append", default=[], help="交差点まわりの高解像度の背景を持つ方眼（fetch-google --zoom 21 済み）。何度でも")
     rd.add_argument("--areas", help="施工範囲の JSON [{name, anchor:[x,y], angle, pts:[[s,t],...]}]（展開図の図形を道路に沿った座標で）")
     rd.add_argument("--sheet", help="Layout1（A3）の中身を書いた JSON（title・rows・notes・block・scale）。無ければモデル空間に枠・注記")
     a = ap.parse_args()

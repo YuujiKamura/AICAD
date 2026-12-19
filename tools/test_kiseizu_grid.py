@@ -1890,8 +1890,8 @@ def test_A3の路線図は広域と箇所ごとの拡大を持ち_拡大では�
     wide = [v for v in vps if abs(v.dxf.view_height / v.dxf.height - 2.5) < 1e-6]
     det = [v for v in vps if abs(v.dxf.view_height / v.dxf.height - 0.5) < 1e-6]
     assert len(wide) == 1 and len(det) == 2
-    assert all(set(v.frozen_layers) >= {"ROUTE", "SITE_LABEL"} for v in det)
-    assert not wide[0].frozen_layers
+    assert all(set(v.frozen_layers) >= {"ROUTE", "SITE_LABEL", "SITE"} for v in det)
+    assert set(wide[0].frozen_layers) <= {"AERIAL_HI"}
     texts = [e.dxf.text for e in lay.query("TEXT")]
     for t in ("試し路線図", "路線図", "1/2500", "有限会社 三雄建設", "※ 注記"):
         assert t in texts, t
