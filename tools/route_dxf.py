@@ -266,7 +266,7 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         doc.layers.add("CUT_LABEL", color=6)
         draw_cuts(msp, areas)
     if sheet is not None:
-        add_route_layout(doc, g, res, sheet)
+        add_route_layout(doc, g, res, sheet, areas=areas)
         add_mark_layouts(doc, g, areas or [], sheet)
         doc.saveas(out)
         return res
@@ -300,7 +300,86 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
     return res
 
 
-def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
+def _mark_header(code: str, item: str) -> str:
+    import re
+    w = re.search(r"(\d+)\s*(?:cm|ｃｍ|ｃm)", item)
+    w_str = f"{w.group(1)}cm" if w else ""
+    if "破線" in item:
+        label = f"破線 {w_str}".strip()
+    elif "実線" in item:
+        label = f"実線 {w_str}".strip()
+    elif "カラー" in item:
+        label = f"路面カラー {w_str}".strip()
+    elif "ゼブラ" in item:
+        label = f"ゼブラ {w_str}".strip()
+    else:
+        return code
+    return f"{label}\n({code})"
+
+
+def _draw_overview_summary_table(lay, areas: list, F: dict, A) -> None:
+    """広域図（Layout1）下部の注釈スペースを置き換え、全施工箇所をまとめた数量集計表を描く。"""
+    from area_schema import summarize_areas
+    area_map = {s["name"]: s["area_m2"] for s in summarize_areas(areas)}
+    per_area: list[dict] = []
+    all_codes: dict[str, str] = {}
+    for ar in areas:
+        rs = mark_quantities(ar)
+        tots = {t["code"]: t for t in mark_totals(rs)}
+        for code, t in tots.items():
+            all_codes.setdefault(code, t["item"])
+        per_area.append({
+            "name": ar["name"],
+            "area_m2": area_map.get(ar["name"], 0.0),
+            "cut_m": cut_total(ar) if ar.get("cuts") else 0.0,
+            "marks": {c: t["qty"] for c, t in tots.items()},
+        })
+    codes = sorted(all_codes)
+    x0, x1, top = 22.0, 298.0, 50.0
+    H = 2.8
+    lh = H * 1.35
+    px, py = 1.2, 1.1
+    fixed_w = 24.0 + 26.0 + 28.0
+    mw = (x1 - x0 - fixed_w) / max(1, len(codes)) if codes else 0.0
+    cols = [("箇所", 24.0, False), ("舗装面積\n(m2)", 26.0, True), ("舗装版切断\n(m)", 28.0, True)]
+    cols += [(_mark_header(c, all_codes[c]), mw, True) for c in codes]
+
+    rows = [[c[0] for c in cols]]
+    for pa in per_area:
+        r = [pa["name"], f"{pa['area_m2']:.2f}", f"{pa['cut_m']:.2f}" if pa["cut_m"] else "-"]
+        r += [f"{pa['marks'][c]:.2f}" if c in pa["marks"] else "-" for c in codes]
+        rows.append(r)
+    sum_row = [
+        "合計",
+        f"{sum(pa['area_m2'] for pa in per_area):.2f}",
+        f"{sum(pa['cut_m'] for pa in per_area):.2f}" if any(pa["cut_m"] for pa in per_area) else "-",
+    ] + [f"{sum(pa['marks'].get(c, 0.0) for pa in per_area):.2f}" for c in codes]
+    rows.append(sum_row)
+
+    lay.add_text(f"数量集計表（{len(areas)}か所）", height=3.0, dxfattribs=F).set_placement((x0, top + 1.5), align=A.BOTTOM_LEFT)
+    xs = [x0]
+    for w_ in cols[:-1]:
+        xs.append(xs[-1] + w_[1])
+    xs.append(x1)
+    cells = [[str(v).split("\n") for v in r_] for r_ in rows]
+    hs = [max(len(c) for c in r_) * lh - (lh - H) + 2 * py for r_ in cells]
+    yy = top
+    lay.add_line((x0, yy), (x1, yy), dxfattribs=F)
+    for r_, rh_ in zip(cells, hs):
+        for j_, ls in enumerate(r_):
+            for k_, l_ in enumerate(ls):
+                ty_ = yy - py - H - k_ * lh
+                if cols[j_][2]:
+                    lay.add_text(l_, height=H, dxfattribs=F).set_placement((xs[j_ + 1] - px, ty_), align=A.BOTTOM_RIGHT)
+                else:
+                    lay.add_text(l_, height=H, dxfattribs=F).set_placement((xs[j_] + px, ty_))
+        yy -= rh_
+        lay.add_line((x0, yy), (x1, yy), dxfattribs=F)
+    for xx in xs:
+        lay.add_line((xx, top), (xx, yy), dxfattribs=F)
+
+
+def add_route_layout(doc, g: dict, res: list, sh: dict, areas: list | None = None) -> None:
     """Layout1（A3 横 420×297mm）に、107 若葉6丁目の展開図と同じ割り付けで路線図を置く。
     左：広域の地図のビューポート（縮尺 sh["scale"]、既定 2500）と縮尺・方位・注記、右上：タイトル、右下：タイトル枠。
     右には施工箇所ごとの拡大ビューポート（detail_scale、既定 500）を縦に並べる（広域路線図の見せ方。2026-12-19 秋津町秋田）。
@@ -344,8 +423,13 @@ def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
     nx, ny = 290.0, 56.0
     lay.add_lwpolyline([(nx - 3, ny), (nx, ny + 11), (nx + 3, ny), (nx, ny + 3.5)], close=True, dxfattribs=F)
     T("N", nx, ny + 12.5, 3.5, A.BOTTOM_CENTER)
-    for i, t in enumerate(sh.get("notes", [])):
-        T(t, 24, 48 - i * 6, 2.6)
+    if areas:
+        if sh.get("credit"):
+            T(sh["credit"], bx + bl + 28, by, 2.4)
+        _draw_overview_summary_table(lay, areas, F, A)
+    else:
+        for i, t in enumerate(sh.get("notes", [])):
+            T(t, 24, 48 - i * 6, 2.6)
     # 右：タイトル・表
     T(sh.get("title", g.get("name", "")), 312, 266, 5.0)
     if sh.get("subtitle"):
