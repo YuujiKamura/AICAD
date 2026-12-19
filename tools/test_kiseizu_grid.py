@@ -1891,7 +1891,7 @@ def test_A3の路線図は広域と箇所ごとの拡大を持ち_拡大では�
     det = [v for v in vps if abs(v.dxf.view_height / v.dxf.height - 0.5) < 1e-6]
     assert len(wide) == 1 and len(det) == 2
     assert all(set(v.frozen_layers) >= {"ROUTE", "SITE_LABEL", "SITE"} for v in det)
-    assert set(wide[0].frozen_layers) <= {"AERIAL_HI"}
+    assert set(wide[0].frozen_layers) <= {"AERIAL_HI", "DIM_LABEL", "MARK_LABEL"}
     texts = [e.dxf.text for e in lay.query("TEXT")]
     for t in ("試し路線図", "路線図", "1/2500", "有限会社 三雄建設", "※ 注記"):
         assert t in texts, t
@@ -1992,14 +1992,20 @@ def test_区画線は範囲ごとのA3レイアウトに図と表で出す(tmp_p
     vps = [v for v in lay.query("VIEWPORT") if v.dxf.id != 1 and v.dxf.view_height < 1000]
     assert len(vps) == 1 and {"ROUTE", "SITE_LABEL", "SITE"} <= set(vps[0].frozen_layers)
     texts = [e.dxf.text for e in lay.query("TEXT")]
-    for t in ("実線 W15", "破線 W15", "10.0", "3.0", "※ 数え方", "有限会社 三雄建設"):
+    for t in ("実線 W=15cm", "破線 W=15cm", "10.0", "3.0", "※ 数え方", "有限会社 三雄建設"):
         assert any(t in x for x in texts), t
-    uchi = [x for x in texts if x[:1].isdigit() and ". " in x[:4]]
-    assert uchi and not any(c in x for x in uchi for c in ("701", "705"))   # 内訳（線種ごと）には単価表の番号を書かない
-    assert any(x.startswith("701 ") for x in texts)                          # 計上（項目ごと）には書く
+    # 表：線種の行と同じ高さに計上の番号がある（対応が読める）。線種・規格の欄には番号を書かない
+    ty = {}
+    for e in lay.query("TEXT"):
+        ty.setdefault(round(e.dxf.insert.y, 2), []).append(e.dxf.text)
+    row15 = next(v for v in ty.values() if "実線 W=15cm" in v)
+    assert "701" in row15 and "10.00" in row15
+    rowd = next(v for v in ty.values() if "破線 W=15cm" in v)
+    assert "705" in rowd and "3.00" in rowd and any(x.endswith("3本") for x in rowd)
+    assert not any(c in x for x in texts for c in ("701 ", "705 "))            # 規格の文字に番号を混ぜない
     assert len(doc.modelspace().query('LWPOLYLINE[layer=="MARK"]')) >= 2
     texts2 = [e.dxf.text for e in doc.layouts.get("田んぼ②").query("TEXT")]
-    assert any("実線 W30" in x for x in texts2) and any("2.3" in x for x in texts2)
+    assert any("実線 W=30cm" in x for x in texts2) and any("2.3" in x for x in texts2)
 
 
 @pytest.mark.parametrize("w,h,want", [(8.7, 3.1, 50), (23.0, 10.2, 100), (38.0, 18.0, 150), (60.0, 30.0, 250)])
@@ -2014,7 +2020,7 @@ def test_外側線は展開図の辺の長さで数える():
                     {"kind": "外側線", "code": "701", "item": "実線15", "edge": [3, 5]},
                     {"kind": "外側線", "code": "701", "item": "実線15", "edge": [6, 8]}]}   # 6→7→0（一周してつなぐ）
     q = [r["qty"] for r in K.mark_quantities(ar)]
-    assert q == [round(4 + math.hypot(1, 2), 2), round(math.hypot(1, 2) + 4, 2), round(12 + 6, 2)]
+    assert q == [K.round_half_up(4 + math.hypot(1, 2), 0.1), K.round_half_up(math.hypot(1, 2) + 4, 0.1), 18.0]   # 外側線は 10cm 単位
 
 
 def test_図は実際の線の位置で描き_数量は展開図の辺のまま():
@@ -2056,8 +2062,128 @@ def test_内訳は線種ごとにまとめる():
     assert got == [("外側線", "701", 20.0, 2), ("中央線", "701", 4.0, 1), ("破線", "705", 3.0, 3)]
 
 
-@pytest.mark.parametrize("item,want", [("区画線 溶融式 実線15cm", "実線 W15"), ("区画線 溶融式 破線15cm", "破線 W15"),
-                                       ("区画線 溶融式 実線30cm", "実線 W30"), ("区画線 溶融式 実線45cm", "実線 W45"),
-                                       ("路面カラー 高耐久性溶融式 30cm幅 50m未満", "カラー W30")])
+@pytest.mark.parametrize("item,want", [("区画線 溶融式 実線15cm", "実線 W=15cm"), ("区画線 溶融式 破線15cm", "破線 W=15cm"),
+                                       ("区画線 溶融式 実線30cm", "実線 W=30cm"), ("区画線 溶融式 実線45cm", "実線 W=45cm"),
+                                       ("路面カラー 高耐久性溶融式 30cm幅 50m未満", "カラー W=30cm")])
 def test_線種には単価表の番号でなく規格を添える(item, want):
     assert K.mark_spec(item) == want
+
+
+def test_箇所ごとのレイアウトの字は見出し以外そろえる(tmp_path):
+    g = _fake_grid(tmp_path)
+    fr = K.Frame(g["lat0"], g["lon0"])
+    areas = [dict(_RECT, name="田んぼ①", anchor=[-60.0, -1.5], marks=[_mark("実線", "中"), _mark("破線", "中"),
+             dict(_mark("記号", "中"), note="長い注記" * 10)])]
+    K.write_route_dxf(tmp_path, tmp_path / "r.dxf", [("田んぼ①", *fr.m2ll(-55.0, 0.0))], sheet={"title": "試し", "mark_notes": ["※ 数え方"]}, areas=areas)
+    hs = {round(e.dxf.height, 3) for e in ezdxf.readfile(tmp_path / "r.dxf").layouts.get("田んぼ①").query("TEXT")}
+    assert hs == {K.MARK_TEXT_H, 6.0}
+
+
+@pytest.mark.parametrize("t", ["青囲みは中央線の切れ目（約4m）の内側に W30 で引いた囲みとみて 3.8m角 ×4辺 = 15.2m（現地で確認）",
+                               "東区(1工区)道路舗装災害復旧工事(単価契約)の長い長い名前", "短い"])
+def test_注記は枠の幅で折り返し_数字の途中で切らない(t):
+    lines = K.wrap_text(t, 3.2, 86)
+    assert "".join(lines).replace(" ", "") == t.replace(" ", "")
+    assert all(K.text_width_drawn(x, 3.2) <= 86 + 1e-9 for x in lines)
+    for a, b in zip(lines, lines[1:]):
+        assert not (a[-1:].isascii() and a[-1:].isalnum() and b[:1].isascii() and b[:1].isalnum()), (a, b)
+
+
+def test_レイアウトを1枚ずつA3横のPDFにする(tmp_path):
+    fitz = pytest.importorskip("fitz")
+    g = _fake_grid(tmp_path)
+    fr = K.Frame(g["lat0"], g["lon0"])
+    areas = [dict(_RECT, name="田んぼ①", anchor=[-60.0, -1.5], marks=[_mark("実線", "中")])]
+    K.write_route_dxf(tmp_path, tmp_path / "r.dxf", [("田んぼ①", *fr.m2ll(-55.0, 0.0))], sheet={"title": "試し"}, areas=areas)
+    names = K.layouts_to_pdf(tmp_path / "r.dxf", tmp_path / "r.pdf")
+    d = fitz.open(tmp_path / "r.pdf")
+    assert names == ["Layout1", "田んぼ①"] and d.page_count == 2
+    assert all(abs(pg.rect.width - 420 / 25.4 * 72) < 1 and abs(pg.rect.height - 297 / 25.4 * 72) < 1 for pg in d)
+    px = d[1].get_pixmap(dpi=20)                       # 字は図形で描かれる（検索はできない）ので、白紙でないことを見る
+    assert sum(1 for i in range(0, len(px.samples), 3) if px.samples[i] < 128) > 50
+
+
+@pytest.mark.parametrize("pts,L,W", [
+    ([[-32.45, 3.05], [-23.75, 3.05], [-23.75, -0.05], [-32.45, -0.05]], "L=8.70", "W=3.10"),
+    ([[-15.59, 3], [-4.15, 3], [-2.2, 5], [2.2, 5], [4.15, 3], [7.41, 3], [7.41, -3], [3.61, -3], [2.31, -5.2], [-2.29, -5.2], [-3.59, -3], [-15.59, -3]], "L=23.00", "W=6.00"),
+])
+def test_展開図の延長と幅をラベルにする(pts, L, W):
+    got = K.area_dims({"anchor": [0, 0], "angle": 23.5, "pts": pts})
+    assert [g[0] for g in got] == [L, W]
+
+
+def test_箇所ごとのレイアウトの字は罫線や枠からはみ出さない(tmp_path):
+    g = _fake_grid(tmp_path)
+    fr = K.Frame(g["lat0"], g["lon0"])
+    marks = [_mark("実線", "中"), _mark("破線", "中"), _mark("記号", "中"),
+             {"kind": "青囲み", "code": "734", "item": "路面カラー 高耐久性溶融式 30cm幅 50m未満", "w": 0.3, "length": 15.2,
+              "pts": [[3, 1], [5, 1], [5, 2], [3, 2]], "closed": True}]
+    areas = [dict(_RECT, name="田んぼ②", anchor=[-60.0, -1.5], marks=marks)]
+    sheet = {"title": "試し", "credit": "背景：©2026 Google 航空写真",
+             "block": {"工事名": "東区（１工区）道路舗装災害復旧工事（単価契約）", "図面名": "秋津町秋田（43）", "作成日": "令和8年12月19日"}}
+    K.write_route_dxf(tmp_path, tmp_path / "r.dxf", [("田んぼ②", *fr.m2ll(-55.0, 0.0))], sheet=sheet, areas=areas)
+    assert K.layout_text_collisions(ezdxf.readfile(tmp_path / "r.dxf"), "田んぼ②") == []
+    assert K.MARK_TABLE_WRAPPED["田んぼ②"] == []      # 表の欄で字が折り返されていない（「番／号」「16／本」のような割れ方をしない）
+
+
+def test_線種ごとの内訳は単価番号順_同じ番号は出てきた順():
+    rows = [{"type": "外側線", "code": "701", "item": "a", "qty": 1.0, "count": 1, "dash": False},
+            {"type": "破線", "code": "705", "item": "b", "qty": 2.0, "count": 2, "dash": True},
+            {"type": "停止線", "code": "704", "item": "c", "qty": 1.5, "count": 1, "dash": False},
+            {"type": "中央線", "code": "701", "item": "a", "qty": 3.0, "count": 1, "dash": False},
+            {"type": "T字", "code": "703", "item": "d", "qty": 2.3, "count": 1, "dash": False}]
+    assert [t["type"] for t in K.mark_by_type(rows)] == ["外側線", "中央線", "T字", "停止線", "破線"]
+
+
+def test_外側線のラベルは箇所ごとの延長を添える(tmp_path):
+    import ezdxf as E
+    doc = E.new(); msp = doc.modelspace()
+    ar = dict(_RECT, name="田んぼ②", anchor=[-60.0, -1.5], marks=[
+        {"kind": "外側線", "code": "701", "item": "区画線 溶融式 実線15cm", "w": 0.15, "pts": [[0, 1], [4, 1]]},
+        {"kind": "外側線", "code": "701", "item": "区画線 溶融式 実線15cm", "w": 0.15, "pts": [[5, 2], [7, 2]]},
+        _mark("破線", "中")])
+    K.draw_marks(msp, [ar])
+    labs = sorted(e.dxf.text for e in msp.query("TEXT") if e.dxf.layer == "MARK_LABEL")
+    assert [x for x in labs if " L=" in x] == ["1 外側線 L=2.0", "1 外側線 L=4.0"]   # 番号 線種 区間の延長
+    rots = {e.dxf.text: e.dxf.rotation for e in msp.query("TEXT") if " L=" in e.dxf.text}
+    assert all(abs(math.remainder(math.radians(v - ar["angle"]), math.pi)) < 1e-6 for v in rots.values())   # 道路の向きと同じ角度
+    assert not any(" L=" in x for x in labs if not x.startswith("1"))     # 破線などは番号だけ
+    assert all(e.dxf.get("true_color") == 0 for e in msp.query("TEXT") if e.dxf.layer == "MARK_LABEL")   # 字は黒（緑は見えない）
+
+
+@pytest.mark.parametrize("v, want", [(6.05, 6.1), (14.23, 14.2), (6.36, 6.4), (14.56, 14.6), (2.0, 2.0), (0.04, 0.0), (8.70, 8.7), (20.249999, 20.2)])
+def test_四捨五入は10cm単位で偶数丸めにしない(v, want):
+    assert K.round_half_up(v, 0.1) == pytest.approx(want)
+
+
+def test_外側線と中央線は区間ごとに10cm単位で丸めて計上する():
+    ar = dict(_RECT, marks=[
+        {"kind": "外側線(北)", "code": "701", "item": "区画線 溶融式 実線15cm", "w": 0.15, "pts": [[0, 1], [6.05, 1]]},
+        {"kind": "外側線(南)", "code": "701", "item": "区画線 溶融式 実線15cm", "w": 0.15, "pts": [[0, 2], [6.36, 2]]},
+        {"kind": "中央線", "code": "701", "item": "区画線 溶融式 実線15cm", "w": 0.15, "pts": [[0, 3], [6.36, 3]]}])
+    q = {r["kind"]: r["qty"] for r in K.mark_quantities(ar)}
+    assert q["外側線(北)"] == pytest.approx(6.1) and q["外側線(南)"] == pytest.approx(6.4)
+    assert q["中央線"] == pytest.approx(6.4)      # 中央線も丸める（2026-12-19 ユーザー「中央線もだな」）
+    assert {t["code"]: t["qty"] for t in K.mark_totals(K.mark_quantities(ar))}["701"] == pytest.approx(18.9)
+
+
+@pytest.mark.parametrize("ang", [0, 23.5, 90, 135, -60, 180])
+@pytest.mark.parametrize("side", [1, -1])
+def test_外側線のラベルは線と同じ角度で線の外側に置き_線に重ならない(ang, side):
+    from shapely.geometry import LineString, Polygon
+    a = math.radians(ang)
+    p0, p1 = (0.0, 0.0), (10 * math.cos(a), 10 * math.sin(a))
+    away = (5 * math.cos(a) - side * 3 * math.sin(a), 5 * math.sin(a) + side * 3 * math.cos(a))   # 範囲の中心は線の片側
+    (cx, cy), r = K.along_label(p0, p1, away, 4.0, 1.0, 0.5)
+    assert -90 < r <= 90 and abs(math.remainder(math.radians(r - ang), math.pi)) < 1e-9     # 線と平行・逆さにしない
+    c, s_ = math.cos(math.radians(r)), math.sin(math.radians(r))
+    box = Polygon([(cx + dx * c - dy * s_, cy + dx * s_ + dy * c) for dx, dy in ((-2, -0.5), (2, -0.5), (2, 0.5), (-2, 0.5))])
+    line = LineString([p0, p1])
+    assert not box.intersects(line) and box.distance(line) == pytest.approx(0.5)
+    assert (cx - away[0]) * (away[0] - (p0[0] + p1[0]) / 2) + (cy - away[1]) * (away[1] - (p0[1] + p1[1]) / 2) < 0   # 中心と反対側
+
+
+def test_ラベルは折れ線のうち直線のいちばん長い所に沿う():
+    arc = [(10 + 2 * math.sin(math.radians(k * 10)), 2 - 2 * math.cos(math.radians(k * 10))) for k in range(10)]
+    xy = [(0.0, 0.0), (4.0, 0.0), (10.0, 0.0)] + arc[1:]
+    assert K.straight_run(xy) == ((0.0, 0.0), (10.0, 0.0))

@@ -2733,6 +2733,8 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         doc.layers.add("MARK", color=3)
         doc.layers.add("MARK_LABEL", color=3)
         draw_marks(msp, areas)
+        doc.layers.add("DIM_LABEL", color=1)
+        draw_area_dims(msp, areas)
     if sheet is not None:
         add_route_layout(doc, g, res, sheet)
         add_mark_layouts(doc, g, areas or [], sheet)
@@ -2796,7 +2798,7 @@ def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
     cx, cy = sh.get("center", ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
     wv = lay.add_viewport(center=((vx0 + vx1) / 2, (vy0 + vy1) / 2), size=(vx1 - vx0, vy1 - vy0),
                           view_center_point=(cx, cy), view_height=(vy1 - vy0) * k, dxfattribs={"layer": "VIEWPORTS"})
-    wv.frozen_layers = ["AERIAL_HI"]   # 広域は写真の濃さをそろえる（高解像度は拡大だけ）
+    wv.frozen_layers = ["AERIAL_HI", "DIM_LABEL", "MARK_LABEL"]   # 広域は写真の濃さをそろえる（高解像度は拡大だけ）
     ln(306, 15, 306, 282)
     # 縮尺バー（紙の上で実寸）・方位
     L = 100.0 if k >= 2 else 50.0 if k >= 1 else 20.0
@@ -2807,7 +2809,7 @@ def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
         if i % 2 == 0:
             lay.add_hatch(color=7, dxfattribs=F).paths.add_polyline_path(q, is_closed=True)
     for v in (0, L / 2, L):
-        T(f"{v:g}m", bx + v / k, by + 2.2, 2.2, A.BOTTOM_CENTER)
+        T(f"{v:g}m", bx + v / k, by + 2.6, 2.2, A.BOTTOM_CENTER)
     T(f"S=1/{sh.get('scale', 2500):g}", bx + bl + 4, by, 2.6)
     nx, ny = 290.0, 56.0
     lay.add_lwpolyline([(nx - 3, ny), (nx, ny + 11), (nx + 3, ny), (nx, ny + 3.5)], close=True, dxfattribs=F)
@@ -2829,23 +2831,42 @@ def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
         y0 = top - (i + 1) * slot + 1.0
         vp = lay.add_viewport(center=(356, (y0 + y1) / 2), size=(88, y1 - y0), view_center_point=(r["x"], r["y"]),
                               view_height=(y1 - y0) * dk, dxfattribs={"layer": "VIEWPORTS"})
-        vp.frozen_layers = ["ROUTE", "SITE_LABEL", "SITE"]   # 拡大では路線の線・箇所名・丸で区画線や範囲の赤枠を隠さない
+        vp.frozen_layers = ["ROUTE", "SITE_LABEL", "SITE", "DIM_LABEL", "MARK_LABEL"]   # 区画線のラベルは箇所ごとの数量図にだけ   # 拡大では路線の線・箇所名・丸で区画線や範囲の赤枠を隠さない
         lay.add_lwpolyline([(312, y0), (400, y0), (400, y1), (312, y1)], close=True, dxfattribs=F)
         T(f"{r['name']} 拡大 1/{sh.get('detail_scale', 500):g}" + (f"　{cap[r['name']]}" if r["name"] in cap else ""), 312, y1 + 1.2, 2.4)
     title_block(lay, sh.get("block", {}), f"1/{sh.get('scale', 2500):g}")
 
 
-def title_block(lay, b: dict, scale: str) -> None:
+def title_block(lay, b: dict, scale: str, h: float | None = None) -> None:
     """右下のタイトル枠（107 若葉6丁目と同じ線）。b: {工事名, 図面種類, 図面名, 作成日, 業者名, 図番}"""
     import ezdxf
     F = {"layer": "FRAME"}
 
-    def T(t, x, y, h):
-        lay.add_text(str(t), height=h, dxfattribs=F).set_placement((x, y), align=ezdxf.enums.TextEntityAlignment.BOTTOM_LEFT)
+    def T(t, x, y, hh, maxw=67.0):
+        fit_text(lay, t, x, y, h or hh, maxw)
 
     def ln(x0, y0, x1, y1):
         lay.add_line((x0, y0), (x1, y1), dxfattribs=F)
 
+    if h:
+        # 字をそろえた版：見出しの欄を 337 まで広げ、値は欄の中で折り返す（字の幅は詰めない。2026-12-19 pdf-layout-boundary-check）
+        for yy in (25, 35, 45, 55, 65, 78):          # 工事名は2行になるので 13mm
+            ln(315, yy, 405, yy)
+        ln(315, 15, 315, 78); ln(337, 15, 337, 78); ln(362, 25, 362, 35); ln(381, 25, 381, 35)
+        cells = [("工事名", b.get("工事名", ""), 65, 404, 13), ("図面種類", b.get("図面種類", "路線図"), 55, 404),
+                 ("図面名", b.get("図面名", ""), 45, 404), ("作成日", b.get("作成日", ""), 35, 404),
+                 ("縮尺", scale, 25, 361), ("業者名", b.get("業者名", "有限会社 三雄建設"), 15, 404)]
+        for c_ in cells:
+            lab, val, y0, xr, ch = (*c_, 10)[:5]
+            for x_, t_, w_ in ((316.2, lab, 20), (338.2, val, xr - 338.2)):
+                ls = wrap_text(str(t_), h, w_)
+                lh = h * 1.35
+                top = y0 + ch / 2 + (len(ls) * lh - (lh - h)) / 2
+                for k_, l_ in enumerate(ls):
+                    lay.add_text(l_, height=h, dxfattribs=F).set_placement((x_, top - h - k_ * lh))
+        for x_, t_ in ((363.2, "図番"), (382.2, b.get("図番", "1"))):
+            lay.add_text(t_, height=h, dxfattribs=F).set_placement((x_, 30 - h / 2))
+        return
     for yy in (25, 35, 45, 55, 65, 75):
         ln(315, yy, 405, yy)
     ln(315, 15, 315, 75); ln(333, 15, 333, 75); ln(360, 25, 360, 35); ln(378, 25, 378, 35)
@@ -2856,6 +2877,17 @@ def title_block(lay, b: dict, scale: str) -> None:
     T(b.get("図面名", ""), 335, 48, 2.8); T(b.get("作成日", ""), 335, 38, 2.8)
     T(scale, 337, 28, 2.8); T(b.get("図番", "1"), 383, 28, 3.0)
     T(b.get("業者名", "有限会社 三雄建設"), 335, 18, 2.8)
+
+
+MARK_ROUND = {"外側線": 0.1, "中央線": 0.1}   # 線種ごとの計上の丸め（m）。区間ごとに 10cm 単位で四捨五入（2026-12-19 ユーザー）
+MARK_SEG_LABEL = ("外側線", "中央線")   # 図のラベルに区間ごとの延長 L= を書く線種（2026-12-19 ユーザー「中央線もだな」）
+
+
+def round_half_up(v: float, step: float) -> float:
+    """step 単位の四捨五入（6.05 → 6.1）。float の偶数丸め・2進誤差を避けて Decimal で丸める。"""
+    from decimal import Decimal, ROUND_HALF_UP
+    q = Decimal(str(step))
+    return float((Decimal(str(round(v, 6))) / q).quantize(Decimal(1), rounding=ROUND_HALF_UP) * q)
 
 
 def mark_quantities(area: dict) -> list[dict]:
@@ -2916,6 +2948,9 @@ def mark_quantities(area: dict) -> list[dict]:
             dr = clip_line(m["draw"], poly, m.get("w", 0.15))
             if dr:
                 geoms = dr
+        step = MARK_ROUND.get(mark_type(m))
+        if step and qty > 1e-9:
+            qty = round_half_up(qty, step)
         if qty > 1e-9:
             rows.append({"kind": m.get("kind", ""), "type": mark_type(m), "code": m.get("code", ""), "item": m.get("item", ""), "qty": round(qty, 2),
                          "count": count, "unit": "m", "note": m.get("note", ""), "geoms": geoms,
@@ -2993,21 +3028,22 @@ def mark_type(m: dict) -> str:
 
 
 def mark_by_type(rows: list[dict]) -> list[dict]:
-    """線種ごとの内訳（出てきた順）。破線は本数、ほかは長さ。"""
+    """線種ごとの内訳。並びは単価番号順、同じ番号の中は出てきた順（2026-12-19 ユーザー「単価番号順にソート」）。
+    図の番号ラベル（draw_marks）も同じ並びで振る。破線は本数、ほかは長さ。"""
     out: dict = {}
     for r in rows:
         t = out.setdefault(r["type"], {"type": r["type"], "code": r["code"], "item": r["item"], "qty": 0.0, "count": 0, "dash": r["dash"]})
         t["qty"] = round(t["qty"] + r["qty"], 2)
         t["count"] += r["count"]
-    return list(out.values())
+    return sorted(out.values(), key=lambda t: str(t["code"]))
 
 
 def mark_spec(item: str) -> str:
-    """図面の線種に添える規格：「区画線 溶融式 実線15cm」→「実線 W15」、「路面カラー 高耐久性溶融式 30cm幅 …」→「カラー W30」。"""
+    """図面の線種に添える規格：「区画線 溶融式 実線15cm」→「実線 W=15cm」、「路面カラー 高耐久性溶融式 30cm幅 …」→「カラー W=30cm」。"""
     import re
     w = re.search(r"(\d+)\s*(?:cm|ｃｍ|ｃm)", item)
     kind = next((k for k in ("破線", "実線", "ゼブラ", "矢印") if k in item), "カラー" if "カラー" in item else "")
-    return f"{kind} W{w.group(1)}" if w else kind
+    return f"{kind} W={w.group(1)}cm" if w else kind
 
 
 def mark_totals(rows: list[dict]) -> list[dict]:
@@ -3020,6 +3056,7 @@ def mark_totals(rows: list[dict]) -> list[dict]:
     return [tot[k] for k in sorted(tot)]
 
 
+MARK_TEXT_H = 3.2   # 箇所ごとのレイアウトの字の高さ（見出し以外はすべてこれ。2026-12-19 ユーザー「統一しろ内部の文字サイズを」）
 MARK_VIEW = (20.0, 300.0, 72.0, 277.0)   # 箇所ごとのレイアウトのビューポート（紙の mm）
 
 
@@ -3036,12 +3073,91 @@ def st_to_xy(area: dict, pts) -> list[tuple[float, float]]:
     return area_points(dict(area, pts=[list(p) for p in pts]))
 
 
+TEXT_EM = 1.4   # 書き出した PDF の字の幅は、字の高さ（大文字の高さ扱い）から見積もった幅の約 1.4 倍（2026-12-19 実測）
+
+
+def text_width_drawn(t: str, h: float) -> float:
+    """書き出した図（ezdxf の MS ゴシック）での字の幅の実測値：全角 ≒1.32h、半角 ≒0.67h（2026-12-19 bbox で測定）。"""
+    return sum(h * 1.32 if ord(c) > 255 else h * 0.67 for c in t)
+
+
+def fit_text(lay, t: str, x: float, y: float, h: float, maxw: float, al=None, layer: str = "FRAME"):
+    """字の高さはそろえたまま、maxw（mm）に入らない時だけ字の幅（width factor）を詰める。"""
+    import ezdxf
+    e = lay.add_text(str(t), height=h, dxfattribs={"layer": layer})
+    w = text_width_drawn(str(t), h)
+    if w > maxw:
+        e.dxf.width = round(maxw / w, 3)
+    e.set_placement((x, y), align=al or ezdxf.enums.TextEntityAlignment.BOTTOM_LEFT)
+    return e
+
+
+def wrap_text(t: str, h: float, maxw: float) -> list[str]:
+    """maxw（mm）で折り返す。行の後半に「、」「。」「）」「 」があればその後ろで切り、英数字の並び（3.8m・15.2m 等）の途中では切らない。
+    「）」「、」「。」で行を始めない（行頭の禁則）。"""
+    close = "）)、。"
+    lines, cur = [], ""
+    for ch in t:
+        if text_width_drawn(cur + ch, h) <= maxw:
+            cur += ch
+            continue
+        if ch in close and len(cur) > 1:       # 追い出し：前の1字と一緒に次の行へ
+            lines.append(cur[:-1]); cur = cur[-1] + ch
+            continue
+        cut = max(cur.rfind(c) for c in "、。）) ")
+        if cut < len(cur) // 2:            # 区切りが行の前半にしか無い：英数字の並びの手前で切る
+            cut = len(cur)
+            while cut > 1 and cur[cut - 1].isascii() and cur[cut - 1].isalnum() and ch.isascii() and ch.isalnum():
+                cut -= 1
+            cut = cut if cut > 1 else len(cur)
+            lines.append(cur[:cut]); cur = cur[cut:] + ch
+        else:
+            lines.append(cur[:cut + 1]); cur = cur[cut + 1:].lstrip() + ch
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+MARK_TABLE_WRAPPED: dict = {}   # 区画線の表で欄に収まらず折り返した字（項目名の長い行は許す）。レイアウト名 → 字のリスト
+
+
+def layout_text_collisions(doc, name: str, pad: float = 0.8) -> list[str]:
+    """レイアウトの字（TEXT）の外形（フォントで実測）が、罫線・枠線（LINE・LWPOLYLINE）に触れていないか調べる。
+    触れている字を返す（空ならはみ出しなし）。字を縮めて逃げない前提の検査（pdf-layout-boundary-check）。"""
+    import ezdxf.bbox as bb
+    from shapely.geometry import LineString, box
+    for st in doc.styles:
+        st.dxf.font = "msgothic.ttc"
+    lay = doc.layouts.get(name)
+    segs = []
+    for e in lay:
+        t = e.dxftype()
+        if t == "LINE":
+            segs.append(LineString([(e.dxf.start.x, e.dxf.start.y), (e.dxf.end.x, e.dxf.end.y)]))
+        elif t == "LWPOLYLINE":
+            pts = [tuple(q[:2]) for q in e.get_points("xy")]
+            if e.closed:
+                pts.append(pts[0])
+            if len(pts) >= 2:
+                segs.append(LineString(pts))
+    out = []
+    for e in lay.query("TEXT"):
+        ex = bb.extents([e], fast=False)
+        if not ex.has_data:
+            continue
+        r = box(ex.extmin.x - pad, ex.extmin.y - pad, ex.extmax.x + pad, ex.extmax.y + pad)
+        if any(sg.intersects(r) for sg in segs):
+            out.append(e.dxf.text)
+    return out
+
+
 def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
     """施工範囲ごとに A3 横のレイアウト（名前 = 箇所名）を足し、範囲の拡大と区画線の計上表を置く（2026-12-19 秋津町秋田 43）。
     左：範囲の拡大ビューポート（範囲が収まる 1/100・1/150・1/200…）、右：計上表（内訳 → 項目ごとの合計）、右下：タイトル枠。"""
     import ezdxf
     A = ezdxf.enums.TextEntityAlignment
     F = {"layer": "FRAME"}
+    H = MARK_TEXT_H
     for k, ar in enumerate(areas):
         if not ar.get("marks"):
             continue
@@ -3053,7 +3169,7 @@ def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
             lay.add_text(str(t), height=h, dxfattribs=F).set_placement((x, y), align=al)
 
         lay.add_lwpolyline([(15, 15), (405, 15), (405, 282), (15, 282)], close=True, dxfattribs=F)
-        lay.add_line((306, 15), (306, 282), dxfattribs=F)
+        lay.add_line((300, 15), (300, 282), dxfattribs=F)       # 写真の右端＝仕切り（表の欄を広く取る）
         q = area_points(ar)
         xs, ys = [p[0] for p in q], [p[1] for p in q]
         vx0, vx1, vy0, vy1 = MARK_VIEW
@@ -3064,70 +3180,321 @@ def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
         vp.frozen_layers = ["ROUTE", "SITE_LABEL", "SITE", "道路中心線_OSM"]   # OSM の中心線は実際の中央線からずれて紛らわしい
         # 縮尺バー・方位
         L = 2.0 if scale <= 50 else 5.0 if scale <= 200 else 10.0
-        bx, by, bl = 24.0, 60.0, L / (scale / 1000)
+        bx, by, bl = 24.0, 54.0, L / (scale / 1000)
         for i in range(4):
             qq = [(bx + bl / 4 * i, by), (bx + bl / 4 * (i + 1), by), (bx + bl / 4 * (i + 1), by + 1.5), (bx + bl / 4 * i, by + 1.5)]
             lay.add_lwpolyline(qq, close=True, dxfattribs=F)
             if i % 2 == 0:
                 lay.add_hatch(color=7, dxfattribs=F).paths.add_polyline_path(qq, is_closed=True)
         for v in (0, L / 2, L):
-            T(f"{v:g}m", bx + v / (scale / 1000), by + 2.2, 2.2, A.BOTTOM_CENTER)
-        T(f"S=1/{scale}", bx + bl + 4, by, 2.6)
-        nx, ny = 290.0, 56.0
+            T(f"{v:g}m", bx + v / (scale / 1000), by + 2.8, H, A.BOTTOM_CENTER)
+        T(f"S=1/{scale}", bx + bl + 4, by, H)
+        nx, ny = 290.0, 40.0
         lay.add_lwpolyline([(nx - 3, ny), (nx, ny + 11), (nx + 3, ny), (nx, ny + 3.5)], close=True, dxfattribs=F)
-        T("N", nx, ny + 12.5, 3.5, A.BOTTOM_CENTER)
+        T("N", nx, ny + 12.5, H, A.BOTTOM_CENTER)
+        if sh.get("credit"):                 # 写真の出典は消さない（注記は書かない。2026-12-19 ユーザー「余計な注釈はかかなくていい」）
+            T(sh["credit"], 24, 44, H)
         for i, t in enumerate(sh.get("mark_notes", [])):
-            T(t, 24, 50 - i * 6.0, 3.0)
+            T(t, 24, 50 - i * 6.0, H)
         # 右：タイトル・計上表
         T(f"{ar['name']} 区画線数量", 312, 268, 6.0)
         if ar.get("caption"):
-            T(ar["caption"][:24], 312, 260, 2.8); T(ar["caption"][24:], 312, 256, 2.8)
-        y = 248.0
-        T("内訳（線種ごと・図の番号）", 312, y, 3.2); y -= 7.0
+            for j, ln_ in enumerate(wrap_text(ar["caption"], H, 86)[:2]):
+                T(ln_, 312, 259 - j * H * 1.4, H)
+        # 表：線種ごと（図の番号・線種・規格・数量・計上項目）と計上項目ごと。罫線で対応が読めるように（2026-12-19 ユーザー「計上の対応がわからないから表形式にしろ」）
+        lh = H * 1.35
+        x0, x1 = 301.5, 403.5
+        px, py = 1.0, 1.5          # 欄の中の余白（左右・上下 mm）。罫線に字を付けない
+        wrapped = []
+
+        def table(top, cols, rows_):
+            xs = [x0]
+            for w_ in cols[:-1]:
+                xs.append(xs[-1] + w_[1])
+            xs.append(x1)
+            cells_ = [[wrap_text(str(v), H, xs[j_ + 1] - xs[j_] - 2 * px) for j_, v in enumerate(r_)] for r_ in rows_]
+            wrapped.extend(str(v) for r_, c_ in zip(rows_, cells_) for v, ls in zip(r_, c_) if len(ls) > 1)
+            hs = [max(len(c) for c in r_) * lh - (lh - H) + 2 * py for r_ in cells_]
+            yy = top
+            lay.add_line((x0, yy), (x1, yy), dxfattribs=F)
+            for r_, rh_ in zip(cells_, hs):
+                for j_, ls in enumerate(r_):
+                    for k_, l_ in enumerate(ls):
+                        ty_ = yy - py - H - k_ * lh
+                        if cols[j_][2]:
+                            lay.add_text(l_, height=H, dxfattribs=F).set_placement((xs[j_ + 1] - px, ty_), align=A.BOTTOM_RIGHT)
+                        else:
+                            lay.add_text(l_, height=H, dxfattribs=F).set_placement((xs[j_] + px, ty_))
+                yy -= rh_
+                lay.add_line((x0, yy), (x1, yy), dxfattribs=F)
+            for xx in xs:
+                lay.add_line((xx, top), (xx, yy), dxfattribs=F)
+            return yy
+
+        # 欄の幅（mm）：字の実幅（全角 ≒1.31h・半角 ≒0.66h）から決めた
+        cols = [("No.", 8.6, False), ("線種", 27.5, False), ("規格", 29.9, False), ("数量(m)", 17.0, True), ("単価番号", 19.0, True)]
+        body = [[c[0] for c in cols]]
         for i, r in enumerate(mark_by_type(rows)):
-            # 単価表の番号（701 等）は図面に書かない。線種の側に規格を添える（2026-12-19 ユーザー）
-            T(f"{i + 1}. {r['type']}（{mark_spec(r['item'])}）", 312, y, 3.5)
-            q_ = f"{r['count']}本×1.0m = {r['qty']:.1f}m" if r["dash"] else f"L={r['qty']:.2f}m"
-            T(q_, 400, y - 4.5, 3.5, A.BOTTOM_RIGHT)
-            y -= 10.0
-        y -= 2
-        lay.add_line((312, y + 3), (400, y + 3), dxfattribs=F)
-        T("計上（項目ごと）", 312, y - 1, 3.2); y -= 8
-        for t in mark_totals(rows):
-            T(f"{t['code']} {t['item']}", 312, y, 2.8)     # 計上は単価表の項目ごとなので番号を付ける
-            T(f"{t['qty']:.1f} m", 400, y - 4.6, 3.5, A.BOTTOM_RIGHT)
-            y -= 10.5
-        notes = [r for r in rows if r["note"]]
-        for r in notes:
-            for j in range(0, len(r["note"]), 28):
-                T(("※" if j == 0 else "　") + r["note"][j:j + 28], 312, y, 2.6)
-                y -= 3.8
+            body.append([str(i + 1), r["type"] + (f"{r['count']}本" if r["dash"] else ""), mark_spec(r["item"]),
+                         f"{r['qty']:.2f}", r["code"]])
+        y = table(252.0, cols, body) - 6
+        cols2 = [("単価番号", 19.0, False), ("項目", 66.0, False), ("数量(m)", 17.0, True)]
+        body2 = [[c[0] for c in cols2]] + [[t["code"], t["item"], f"{t['qty']:.2f}"] for t in mark_totals(rows)]
+        table(y, cols2, body2)
+        MARK_TABLE_WRAPPED[ar["name"]] = [w for w in wrapped if w not in {t["item"] for t in mark_totals(rows)}]
         b = dict(sh.get("block", {}))
         b.update({"図面種類": "区画線数量図", "図面名": f"{b.get('図面名', '')} {ar['name']}".strip(), "図番": str(k + 2)})
-        title_block(lay, b, f"1/{scale}")
+        title_block(lay, b, f"1/{scale}", h=H)
+
+
+def area_dims(area: dict) -> list[tuple[str, tuple[float, float], float]]:
+    """展開図の延長 L と幅 W のラベル（文字, 置く所 (s,t), 道路の向きからの回転 度）。
+    L は範囲の s の長さ、W は西の端（s が最小の辺）の t の幅。延長は北の辺の外（交差点の中心を避けて西寄り）、幅は西の辺の外。"""
+    pts = area["pts"]
+    ss = [p[0] for p in pts]
+    s0, s1 = min(ss), max(ss)
+    west = [p[1] for p in pts if abs(p[0] - s0) < 1e-6]
+    t0, t1 = min(west), max(west)
+    top = max(p[1] for p in pts if abs(p[0] - s0) < 1e-6)
+    return [(f"L={s1 - s0:.2f}", (s0 + (s1 - s0) * 0.3, top + 0.35), 0.0),
+            (f"W={t1 - t0:.2f}", (s0 - 0.35, (t0 + t1) / 2), 90.0)]
+
+
+def area_dim_boxes(ar: dict, th: float) -> list:
+    """展開図の延長・幅ラベルの [(字, 中心x, 中心y, 角度, 白い箱の四隅)]。区画線のラベルがこれを避けるのにも使う。"""
+    out = []
+    for txt, (s_, t_), rot in area_dims(ar):
+        ang = ar.get("angle", 0.0) + rot
+        w = text_width(txt, th) * TEXT_EM
+        a = math.radians(ang)
+        ux, uy, vx, vy = math.cos(a), math.sin(a), -math.sin(a), math.cos(a)
+        cx, cy = st_to_xy(ar, [(s_, t_)])[0]
+        pad = th * 0.3
+        hw, hh = w / 2 + pad, th * 0.7 + pad
+        out.append((txt, cx, cy, ang, [(cx + ux * i * hw + vx * j * hh, cy + uy * i * hw + vy * j * hh) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]))
+    return out
+
+
+def draw_area_dims(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
+    """範囲ごとに展開図の延長・幅を、道路の向きに合わせた白い背景つきの文字で描く（2026-12-19 ユーザー「展開図に描かれている幅と延長位はラベルとして描こう」）。"""
+    import ezdxf
+    for ar in areas or []:
+        if not ar.get("marks"):
+            continue
+        th = paper_h * mark_scale(ar) / 1000
+        for txt, cx, cy, ang, q in area_dim_boxes(ar, th):
+            ht = msp.add_hatch(color=7, dxfattribs={"layer": "DIM_LABEL"})
+            ht.rgb = (255, 255, 255)
+            ht.paths.add_polyline_path(q, is_closed=True)
+            e = msp.add_text(txt, height=th, rotation=ang, dxfattribs={"layer": "DIM_LABEL", "color": 1})
+            e.set_placement((cx, cy), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+
+
+def straight_run(xy: list) -> tuple:
+    """折れ線のうち、向きのそろった（2°以内）いちばん長いひと続きの区間。返り値 (始点, 終点)。
+    外側線は直線＋隅切りの円弧なので、ラベルは直線の部分に沿わせる。"""
+    best, bl = (xy[0], xy[-1]), -1.0
+    i = 0
+    while i < len(xy) - 1:
+        a0 = math.atan2(xy[i + 1][1] - xy[i][1], xy[i + 1][0] - xy[i][0])
+        j = i + 1
+        while j < len(xy) - 1:
+            a1 = math.atan2(xy[j + 1][1] - xy[j][1], xy[j + 1][0] - xy[j][0])
+            if abs(math.remainder(a1 - a0, 2 * math.pi)) > math.radians(2):
+                break
+            j += 1
+        L = math.dist(xy[i], xy[j])
+        if L > bl:
+            best, bl = (xy[i], xy[j]), L
+        i = j
+    return best
+
+
+def along_label(p0, p1, away, w: float, h: float, gap: float) -> tuple:
+    """線分 p0-p1 に沿うラベルの中心と角度（度、読める向き -90〜90）。中心は線分の中点から away（範囲の中心）と反対側へ
+    h/2 + gap 離す（字の箱が線に重ならない）。"""
+    ang = math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0]))
+    if ang > 90:
+        ang -= 180
+    elif ang <= -90:
+        ang += 180
+    mx, my = (p0[0] + p1[0]) / 2, (p0[1] + p1[1]) / 2
+    nx, ny = -math.sin(math.radians(ang)), math.cos(math.radians(ang))
+    if (away[0] - mx) * nx + (away[1] - my) * ny > 0:
+        nx, ny = -nx, -ny
+    d = h / 2 + gap
+    return (mx + nx * d, my + ny * d), ang
+
+
+def rect_corners(cx: float, cy: float, w: float, h: float, ang: float) -> list:
+    c, s_ = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+    return [(cx + dx * c - dy * s_, cy + dx * s_ + dy * c) for dx, dy in ((-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2))]
+
+
+def white_box_rot(msp, cx: float, cy: float, w: float, h: float, pad: float, ang: float, layer: str) -> list:
+    """中心 (cx, cy)・角度 ang の白い矩形（字の背面）＋枠。返り値は四隅。"""
+    c, s_ = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+    hw, hh = w / 2 + pad, h / 2 + pad
+    q = [(cx + dx * c - dy * s_, cy + dx * s_ + dy * c) for dx, dy in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh))]
+    ht = msp.add_hatch(color=7, dxfattribs={"layer": layer})
+    ht.rgb = (255, 255, 255)
+    ht.paths.add_polyline_path(q, is_closed=True)
+    msp.add_lwpolyline(q, close=True, dxfattribs={"layer": layer})
+    return q
 
 
 def draw_marks(msp, areas: list, paper_h: float = 4.0) -> None:
-    """範囲にかかる区画線（数えた部分）を MARK レイヤに太線で描き、番号を白い背景つきで添える。
-    番号の字は、その箇所のレイアウトの縮尺で紙の上 paper_h mm になる高さ。"""
+    """範囲にかかる区画線（数えた部分）を MARK レイヤに太線で描き、「番号 線種（外側線は L=延長）」のラベルを添える。
+    ラベルは線と同じ角度（読める向き）、白い箱に黒字。置き場所は線の中ほど → 端寄り × 外側 → 内側 × 1段 → 2段 の候補から、
+    範囲の線・区画線・寸法ラベル・先に置いたラベルに当たらない最初のもの（2026-12-19 ユーザー「線種も書いたほうが良い」
+    「延長と同じ角度にして外形線と重ならないように」）。字の高さはその箇所のレイアウトの縮尺で紙の上 paper_h mm。"""
     import ezdxf
+    from shapely.geometry import LineString, Polygon
     for ar in areas or []:
-        th = paper_h * mark_scale(ar) / 1000
+        sc = mark_scale(ar)
+        th = paper_h * sc / 1000
         rows = mark_quantities(ar)
         num = {t["type"]: i + 1 for i, t in enumerate(mark_by_type(rows))}
+        q_ = area_points(ar)
+        cen = (sum(p[0] for p in q_) / len(q_), sum(p[1] for p in q_) / len(q_))
+        from shapely.geometry import box as _box
+        xs_, ys_ = [p_[0] for p_ in q_], [p_[1] for p_ in q_]
+        vx0, vx1, vy0, vy1 = MARK_VIEW
+        hw_, hh_ = (vx1 - vx0) * sc / 2000 - th, (vy1 - vy0) * sc / 2000 - th
+        vcx, vcy = (min(xs_) + max(xs_)) / 2, (min(ys_) + max(ys_)) / 2
+        view = _box(vcx - hw_, vcy - hh_, vcx + hw_, vcy + hh_)        # レイアウトで見える範囲（ラベルはこの中に）
+        road = []                                                          # 路線の外形線（基盤地図の道路の端・歩道の線）
+        for e in msp.query("LWPOLYLINE"):
+            if e.dxf.layer in ("道路の端", "歩道の線"):
+                ls_ = LineString([tuple(v[:2]) for v in e.get_points("xy")]) if len(e) >= 2 else None
+                if ls_ is not None and ls_.intersects(view):
+                    road.append(ls_.intersection(view.buffer(th * 4)))
+        obst = [LineString(q_ + [q_[0]])]
+        obst += [Polygon(q) for *_, q in area_dim_boxes(ar, MARK_TEXT_H * sc / 1000)] if ar.get("marks") else []
         for r in rows:
-            i = num[r["type"]] - 1
             for gm in r["geoms"]:
-                msp.add_lwpolyline(st_to_xy(ar, gm), dxfattribs={"layer": "MARK", "color": r["color"], "lineweight": 50})
-            g0 = r["geoms"][0]
-            sx = sum(p[0] for p in g0) / len(g0)
-            sy = sum(p[1] for p in g0) / len(g0)
-            off = th * 0.8 if sy >= 0 else -th * 1.8
-            x, y = st_to_xy(ar, [(sx, sy + off)])[0]
-            lab = str(i + 1)
-            white_box(msp, x, y, text_width(lab, th), th, th * 0.25, "MARK_LABEL")
-            msp.add_text(lab, height=th, dxfattribs={"layer": "MARK_LABEL", "color": 3}).set_placement(
-                (x, y), align=ezdxf.enums.TextEntityAlignment.BOTTOM_LEFT)
+                xy = st_to_xy(ar, gm)
+                msp.add_lwpolyline(xy, dxfattribs={"layer": "MARK", "color": r["color"], "lineweight": 50})
+                if len(xy) >= 2:
+                    obst.append(LineString(xy).buffer(0.08))
+        done = set()
+        for r in rows:
+            n = num[r["type"]]
+            if r["dash"]:          # 破線は1本ずつでなく、範囲の中の並び（端の破線〜端の破線）に1つ
+                grp: dict = {}
+                for g in r["geoms"]:
+                    grp.setdefault(round(sum(p_[1] for p_ in g) / len(g), 1), []).extend(g)
+                pts = sorted(max(grp.values(), key=len))     # 本数のいちばん多い列（同じ t の破線）
+                runs = [(st_to_xy(ar, [pts[0]])[0], st_to_xy(ar, [pts[-1]])[0])]
+            else:
+                xy = st_to_xy(ar, max(r["geoms"], key=lambda g: LineString(g).length))
+                runs = [straight_run(xy)]
+            lab = f"{n} {r['type']}"
+            if r["type"].startswith(MARK_SEG_LABEL):
+                lab += " L=" + (f"{r['qty']:.1f}" if MARK_ROUND.get(r["type"]) == 0.1 else f"{r['qty']:.2f}")
+            elif (n, r["type"]) in done:     # 同じ線種の2本目からは番号だけ書かない（外側線は区間ごとに延長が違うので毎回）
+                continue
+            done.add((n, r["type"]))
+            tw = text_width_drawn(lab, th)
+            pad = th * 0.25
+            best = None
+            for p0, p1 in runs:
+                for f in (0.5, 1 / 3, 2 / 3, 0.2, 0.8):
+                    for side in (1, -1):
+                        for k in (1, 2, 3, 4):
+                            m = (p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f)
+                            far = (2 * m[0] - cen[0], 2 * m[1] - cen[1]) if side < 0 else cen   # 内側は中心の向き
+                            dx_, dy_ = (p1[0] - p0[0]) * 1e-3, (p1[1] - p0[1]) * 1e-3     # m を中点とする短い線分（向きだけ渡す）
+                            (cx, cy), ang = along_label((m[0] - dx_, m[1] - dy_), (m[0] + dx_, m[1] + dy_), far, tw, th, pad + th * 0.45 * k)
+                            box = Polygon(rect_corners(cx, cy, tw + 2 * pad, th + 2 * pad, ang))
+                            cand = (cx, cy, ang, box)
+                            best = best or cand
+                            if view.contains(box) and not any(box.intersects(o) for o in obst + road):
+                                best = cand
+                                break
+                        else:
+                            continue
+                        break
+                    else:
+                        continue
+                    break
+            placed = view.contains(best[3]) and not any(best[3].intersects(o) for o in obst + road)
+            lead = None
+            if not placed:      # 線の脇に置けない：路線の外形線の外へ旗揚げ（2026-12-19 ユーザー「外形線にかさなるようなら外に旗揚げしろ」）
+                p0, p1 = runs[0]
+                L_ = math.dist(p0, p1) or 1.0
+                ux, uy = (p1[0] - p0[0]) / L_, (p1[1] - p0[1]) / L_
+                done_flag = False
+                # 1回目：道路の端の線をまたいで外へ。2回目（交差点の中の記号など、近くに道路の端が無い）：またがずに両側へ引き出す
+                for need_cross, f, sgn in [(c_, f_, g_) for c_ in (True, False) for f_ in (0.5, 1 / 3, 2 / 3, 0.2, 0.8) for g_ in (1, -1)]:
+                    if done_flag:
+                        break
+                    if need_cross and sgn < 0:
+                        continue
+                    m = (p0[0] + (p1[0] - p0[0]) * f, p0[1] + (p1[1] - p0[1]) * f)
+                    nx_, ny_ = -uy, ux
+                    if (cen[0] - m[0]) * nx_ + (cen[1] - m[1]) * ny_ > 0:
+                        nx_, ny_ = -nx_, -ny_                     # 範囲の中心と反対（道路の外）へ
+                    nx_, ny_ = nx_ * sgn, ny_ * sgn
+                    ang = math.degrees(math.atan2(uy, ux))
+                    ang = ang - 180 if ang > 90 else ang + 180 if ang <= -90 else ang
+                    for k in range(2, 60):
+                        d = th * 0.5 * k
+                        cx, cy = m[0] + nx_ * d, m[1] + ny_ * d
+                        box = Polygon(rect_corners(cx, cy, tw + 2 * pad, th + 2 * pad, ang))
+                        ld = LineString([m, (cx - nx_ * (th / 2 + pad), cy - ny_ * (th / 2 + pad))])
+                        if not view.contains(box):
+                            break
+                        crossed = any(ld.intersects(rl) for rl in road)
+                        if (crossed or not need_cross) and not any(box.intersects(o) for o in obst + road):
+                            best, lead, done_flag = (cx, cy, ang, box), ld, True
+                            break
+            cx, cy, ang, box = best
+            obst.append(box)
+            if lead is not None:
+                msp.add_lwpolyline(list(lead.coords), dxfattribs={"layer": "MARK_LABEL", "true_color": 0x000000})
+                obst.append(lead.buffer(th * 0.1))
+            white_box_rot(msp, cx, cy, tw, th, pad, ang, "MARK_LABEL")
+            # 字は黒（緑は見えない。2026-12-19 ユーザー）。白黒反転の色7だと AICAD の暗い背景で白字になるので true_color で黒
+            msp.add_text(lab, height=th, rotation=ang, dxfattribs={"layer": "MARK_LABEL", "true_color": 0x000000}).set_placement(
+                (cx, cy), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+
+
+def layouts_to_pdf(dxf: Path, out: Path, names: list | None = None) -> list[str]:
+    """DXF の紙のレイアウト（既定は Model 以外すべて、並び順）を1枚ずつ A3 横（紙の寸法どおり）のページにした PDF を書く。
+    字・線は図形のまま（拡大してもつぶれない）。返り値は書いたレイアウト名。"""
+    import ezdxf
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    from matplotlib.backends.backend_pdf import PdfPages
+    from ezdxf.addons.drawing import Frontend, RenderContext
+    from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
+    from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+    doc = ezdxf.readfile(dxf)
+    for st in doc.styles:
+        st.dxf.font = "msgothic.ttc"
+    names = names or [l.name for l in doc.layouts if l.name != "Model"]
+    cfg = Configuration(background_policy=BackgroundPolicy.WHITE, color_policy=ColorPolicy.COLOR)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.stem + ".tmp.pdf")
+    with PdfPages(tmp) as pdf:
+        for n in names:
+            lay = doc.layouts.get(n)
+            pw, ph = (lay.dxf.paper_width or 420), (lay.dxf.paper_height or 297)
+            fig = plt.figure(figsize=(pw / 25.4, ph / 25.4))
+            ax = fig.add_axes([0, 0, 1, 1]); ax.set_axis_off()
+            Frontend(RenderContext(doc), MatplotlibBackend(ax), config=cfg).draw_layout(lay, finalize=False)
+            ax.set_xlim(0, pw); ax.set_ylim(0, ph); ax.set_aspect("equal")
+            pdf.savefig(fig, dpi=300)
+            plt.close(fig)
+    tmp.replace(out)
+    return names
+
+
+def cmd_layout_pdf(a) -> None:
+    names = layouts_to_pdf(Path(a.dxf), Path(a.out), a.layout or None)
+    print(f"{len(names)} ページ（{'・'.join(names)}）→ {a.out}")
 
 
 def cmd_route_dxf(a) -> None:
@@ -3215,8 +3582,11 @@ def main() -> None:
     rd.add_argument("--hires", action="append", default=[], help="交差点まわりの高解像度の背景を持つ方眼（fetch-google --zoom 21 済み）。何度でも")
     rd.add_argument("--areas", help="施工範囲の JSON [{name, anchor:[x,y], angle, pts:[[s,t],...]}]（展開図の図形を道路に沿った座標で）")
     rd.add_argument("--sheet", help="Layout1（A3）の中身を書いた JSON（title・rows・notes・block・scale）。無ければモデル空間に枠・注記")
+    lp = sp.add_parser("layout-pdf", help="DXF の紙のレイアウトを1枚ずつ A3 横の PDF ページに（図形のまま）")
+    lp.add_argument("dxf"); lp.add_argument("out")
+    lp.add_argument("--layout", action="append", help="出すレイアウト名（何度でも。省略で Model 以外すべて）")
     a = ap.parse_args()
-    {"route-dxf": cmd_route_dxf, "build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
+    {"route-dxf": cmd_route_dxf, "layout-pdf": cmd_layout_pdf, "build": cmd_build, "add-image": cmd_add_image, "import-px": cmd_import_px,
      "push": cmd_push, "pull": cmd_pull, "islands": cmd_islands, "pptx": cmd_pptx, "sheet": cmd_sheet, "bg-to-slide": cmd_bg_to_slide, "pull-slides": cmd_pull_slides, "preview": cmd_preview,
      "rebuild-bg": cmd_rebuild_bg, "fetch-google": cmd_fetch_google, "opposite": cmd_opposite,
      "share-signs": cmd_share_signs}[a.cmd](a)
