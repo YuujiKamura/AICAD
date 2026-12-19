@@ -246,12 +246,15 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
     # 箇所名（白い背景つき）。全体の中心より東の箇所は円の左へ置き、図の端で切れないように
     mx = sum(r["x"] for r in res) / len(res) if res else 0.0
     lh = th * 1.6
-    for r in res:
+    for idx, r in enumerate(res):
         w = text_width_drawn(r["name"], lh) * 1.08
+        pad = th * 0.35
         lx = r["x"] + th * 2.6 if r["x"] <= mx else r["x"] - th * 2.6 - w
         ly = r["y"] + th * 2.0
-        white_box(msp, lx, ly, w, lh, th * 0.35, "SITE_LABEL")
-        msp.add_text(r["name"], height=lh, dxfattribs={"layer": "SITE_LABEL", "color": 1}).set_placement((lx, ly))
+        add_label_block(
+            msp, f"SITE_LABEL_{idx + 1}", lx + w / 2.0, ly + lh / 2.0,
+            w, lh, pad, 0.0, "SITE_LABEL", r["name"], text_color=1,
+        )
     if any(ar.get("marks") for ar in areas or []):
         doc.layers.add("MARK", color=3)
         doc.layers.add("MARK_LABEL", color=3)

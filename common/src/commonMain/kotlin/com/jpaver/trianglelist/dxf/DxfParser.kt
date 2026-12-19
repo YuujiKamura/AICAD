@@ -91,6 +91,15 @@ class DxfParser {
         val images = mutableListOf<DxfImage>()
         val imageDefs = mutableMapOf<String, String>()
         var paperBlock: Boolean = false
+        var currentBlockName: String? = null
+        val blockBases = mutableMapOf<String, Pair<Double, Double>>()
+        val blockEntities = mutableMapOf<String, MutableList<Any>>()
+        data class PendingInsert(
+            val name: String, val x: Double, val y: Double,
+            val sx: Double, val sy: Double, val rot: Double,
+            val paper: Boolean, val owner: String?
+        )
+        val pendingInserts = mutableListOf<PendingInsert>()
 
         while (peekableIterator.hasNext()) {
             val (code, value) = readGroupCodePair(peekableIterator) ?: continue
@@ -108,16 +117,27 @@ class DxfParser {
                         if (handle != null && name != null) layersByHandle[handle.uppercase()] = name.lowercase()
                     }
                     currentSection == "BLOCKS" && value == "BLOCK" -> {
-                        paperBlock = readRecord(peekableIterator).any { (key, field) ->
-                            key == 2 && field.startsWith("*Paper_Space", ignoreCase = true)
+                        val bFields = readRecord(peekableIterator)
+                        val bName = bFields.firstOrNull { it.first == 2 }?.second ?: ""
+                        paperBlock = bName.startsWith("*Paper_Space", ignoreCase = true)
+                        if (!paperBlock && bName.isNotBlank() && !bName.startsWith("*Model_Space", ignoreCase = true)) {
+                            currentBlockName = bName
+                            val bx = bFields.firstOrNull { it.first == 10 }?.second?.toDoubleOrNull() ?: 0.0
+                            val by = bFields.firstOrNull { it.first == 20 }?.second?.toDoubleOrNull() ?: 0.0
+                            blockBases[bName] = bx to by
+                        } else {
+                            currentBlockName = null
                         }
                     }
-                    currentSection == "BLOCKS" && value == "ENDBLK" -> paperBlock = false
+                    currentSection == "BLOCKS" && value == "ENDBLK" -> {
+                        paperBlock = false
+                        currentBlockName = null
+                    }
                     currentSection == "OBJECTS" && value == "LAYOUT" ->
                         parseDxfLayout(readRecord(peekableIterator))?.let(layouts::add)
                     currentSection == "OBJECTS" && value == "IMAGEDEF" ->
                         parseImageDef(readRecord(peekableIterator))?.let { (h, p) -> imageDefs[h] = p }
-                    currentSection == "ENTITIES" || paperBlock -> {
+                    currentSection == "ENTITIES" || paperBlock || currentBlockName != null -> {
                         if (value !in entityTypes) {
                             skipEntity(peekableIterator)
                             continue
@@ -128,18 +148,54 @@ class DxfParser {
                         }
                         val paper = common.firstOrNull { it.first == 67 }?.second == "1" || paperBlock
                         val owner = entityOwner(common)
+                        val blkTarget = currentBlockName?.let { blockEntities.getOrPut(it) { mutableListOf() } }
                         when (value) {
-                            "TEXT" -> parseTextEntity(fields)?.let { texts.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
-                            "LINE" -> parseLineEntity(fields)?.let { lines.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
-                            "CIRCLE" -> parseCircleEntity(fields)?.let { circles.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
-                            "ARC" -> parseArcEntity(fields)?.let { arcs.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
-                            "LWPOLYLINE" -> parseLwPolylineEntity(fields)?.let { lwPolylines.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
-                            "HATCH" -> parseHatchEntity(fields)?.let { hatches.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
-                            "VIEWPORT" -> parseDxfViewport(fields.toMap(), paper, owner)?.let { viewport ->
+                            "TEXT" -> parseTextEntity(fields)?.let {
+                                val ent = it.copy(paperSpace = paper, ownerHandle = owner)
+                                if (blkTarget != null) blkTarget.add(ent) else texts.add(ent)
+                            }
+                            "LINE" -> parseLineEntity(fields)?.let {
+                                val ent = it.copy(paperSpace = paper, ownerHandle = owner)
+                                if (blkTarget != null) blkTarget.add(ent) else lines.add(ent)
+                            }
+                            "CIRCLE" -> parseCircleEntity(fields)?.let {
+                                val ent = it.copy(paperSpace = paper, ownerHandle = owner)
+                                if (blkTarget != null) blkTarget.add(ent) else circles.add(ent)
+                            }
+                            "ARC" -> parseArcEntity(fields)?.let {
+                                val ent = it.copy(paperSpace = paper, ownerHandle = owner)
+                                if (blkTarget != null) blkTarget.add(ent) else arcs.add(ent)
+                            }
+                            "LWPOLYLINE" -> parseLwPolylineEntity(fields)?.let {
+                                val ent = it.copy(paperSpace = paper, ownerHandle = owner)
+                                if (blkTarget != null) blkTarget.add(ent) else lwPolylines.add(ent)
+                            }
+                            "HATCH" -> parseHatchEntity(fields)?.let {
+                                val ent = it.copy(paperSpace = paper, ownerHandle = owner)
+                                if (blkTarget != null) blkTarget.add(ent) else hatches.add(ent)
+                            }
+                            "INSERT" -> if (blkTarget == null) {
+                                val bName = fields.firstOrNull { it.first == 2 }?.second
+                                if (!bName.isNullOrBlank()) {
+                                    pendingInserts.add(
+                                        PendingInsert(
+                                            name = bName,
+                                            x = fields.firstOrNull { it.first == 10 }?.second?.toDoubleOrNull() ?: 0.0,
+                                            y = fields.firstOrNull { it.first == 20 }?.second?.toDoubleOrNull() ?: 0.0,
+                                            sx = fields.firstOrNull { it.first == 41 }?.second?.toDoubleOrNull() ?: 1.0,
+                                            sy = fields.firstOrNull { it.first == 42 }?.second?.toDoubleOrNull() ?: 1.0,
+                                            rot = fields.firstOrNull { it.first == 50 }?.second?.toDoubleOrNull() ?: 0.0,
+                                            paper = paper,
+                                            owner = owner
+                                        )
+                                    )
+                                }
+                            }
+                            "VIEWPORT" -> if (blkTarget == null) parseDxfViewport(fields.toMap(), paper, owner)?.let { viewport ->
                                 frozenHandles[viewports.size] = fields.filter { it.first == 331 }.map { it.second }
                                 viewports.add(viewport)
                             }
-                            "IMAGE" -> parseImageEntity(fields)?.let { images.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
+                            "IMAGE" -> if (blkTarget == null) parseImageEntity(fields)?.let { images.add(it.copy(paperSpace = paper, ownerHandle = owner)) }
                         }
                     }
                 }
@@ -153,6 +209,46 @@ class DxfParser {
             }
         }
         
+        for (ins in pendingInserts) {
+            val ents = blockEntities[ins.name] ?: continue
+            val (bx, by) = blockBases[ins.name] ?: (0.0 to 0.0)
+            val rad = ins.rot * kotlin.math.PI / 180.0
+            val ca = kotlin.math.cos(rad)
+            val sa = kotlin.math.sin(rad)
+            fun xf(px: Double, py: Double): Pair<Double, Double> {
+                val dx = (px - bx) * ins.sx
+                val dy = (py - by) * ins.sy
+                return (ins.x + dx * ca - dy * sa) to (ins.y + dx * sa + dy * ca)
+            }
+            for (ent in ents) {
+                when (ent) {
+                    is DxfLine -> {
+                        val (x1, y1) = xf(ent.x1, ent.y1)
+                        val (x2, y2) = xf(ent.x2, ent.y2)
+                        lines.add(ent.copy(x1 = x1, y1 = y1, x2 = x2, y2 = y2, paperSpace = ins.paper, ownerHandle = ins.owner))
+                    }
+                    is DxfCircle -> {
+                        val (cx, cy) = xf(ent.centerX, ent.centerY)
+                        circles.add(ent.copy(centerX = cx, centerY = cy, radius = ent.radius * kotlin.math.abs(ins.sx), paperSpace = ins.paper, ownerHandle = ins.owner))
+                    }
+                    is DxfArc -> {
+                        val (cx, cy) = xf(ent.centerX, ent.centerY)
+                        arcs.add(ent.copy(centerX = cx, centerY = cy, radius = ent.radius * kotlin.math.abs(ins.sx), startAngle = ent.startAngle + ins.rot, endAngle = ent.endAngle + ins.rot, paperSpace = ins.paper, ownerHandle = ins.owner))
+                    }
+                    is DxfLwPolyline -> {
+                        lwPolylines.add(ent.copy(vertices = ent.vertices.map { (vx, vy) -> xf(vx, vy) }, paperSpace = ins.paper, ownerHandle = ins.owner))
+                    }
+                    is DxfHatch -> {
+                        hatches.add(ent.copy(vertices = ent.vertices.map { (vx, vy) -> xf(vx, vy) }, paperSpace = ins.paper, ownerHandle = ins.owner))
+                    }
+                    is DxfText -> {
+                        val (tx, ty) = xf(ent.x, ent.y)
+                        texts.add(ent.copy(x = tx, y = ty, height = ent.height * kotlin.math.abs(ins.sy), rotation = ent.rotation + ins.rot, paperSpace = ins.paper, ownerHandle = ins.owner))
+                    }
+                }
+            }
+        }
+
         val resolvedImages = images.map { img ->
             val path = imageDefs[img.imageDefHandle]
             if (path != null) img.copy(imagePath = path) else img
@@ -350,7 +446,7 @@ class DxfParser {
         } else null
     }
     
-    private val entityTypes = setOf("TEXT", "LINE", "CIRCLE", "ARC", "LWPOLYLINE", "HATCH", "VIEWPORT", "IMAGE")
+    private val entityTypes = setOf("TEXT", "LINE", "CIRCLE", "ARC", "LWPOLYLINE", "HATCH", "VIEWPORT", "IMAGE", "INSERT")
 
     private fun parseImageDef(fields: List<Pair<Int, String>>): Pair<String, String>? {
         val handle = fields.firstOrNull { it.first == 5 }?.second?.takeIf { it.isNotBlank() } ?: return null

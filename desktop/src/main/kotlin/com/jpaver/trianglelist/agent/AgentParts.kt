@@ -324,7 +324,7 @@ object Parts {
     }
 
     private fun textBoxWidth(txt: String, h: Double): Double =
-        txt.sumOf { ch -> (if (ch.code > 127) 1.02 else 0.58) * h }
+        txt.sumOf { ch -> (if (ch.code > 127) 1.32 else 0.67) * h } * 1.08
 
     fun buildLabelBox(
         text: String,
@@ -336,14 +336,16 @@ object Parts {
         padX: Double = 0.45,
         padY: Double = 0.30,
         color: Int = 7,
+        bgColor: Int = 51,
+        bgTrueColor: Int = 0xFFFFDC,
         border: Boolean = true,
         layer: String = "0",
     ): List<Any> {
         val tw = textBoxWidth(text, height)
-        val (alignH, lx0, lx1) = when (align.lowercase()) {
-            "right" -> Triple(2, -tw - padX, padX)
-            "left" -> Triple(0, -padX, tw + padX)
-            else -> Triple(1, -tw / 2.0 - padX, tw / 2.0 + padX)
+        val (lx0, lx1, textOffX) = when (align.lowercase()) {
+            "right" -> Triple(-tw - padX, padX, -tw)
+            "left" -> Triple(-padX, tw + padX, 0.0)
+            else -> Triple(-tw / 2.0 - padX, tw / 2.0 + padX, -tw / 2.0)
         }
         val ly0 = -height / 2.0 - padY
         val ly1 = height / 2.0 + padY
@@ -353,10 +355,13 @@ object Parts {
             (x + dx * ca - dy * sa) to (y + dx * sa + dy * ca)
         }
         val out = mutableListOf<Any>(
-            DxfHatch(vertices = rect, color = color, layer = layer, trueColor = 0xFFFFFF, solid = true)
+            DxfHatch(vertices = rect, color = bgColor, layer = layer, trueColor = bgTrueColor, solid = true)
         )
         if (border) out += DxfLwPolyline(rect, true, color, layer)
-        out += DxfText(x = x, y = y, text = text, height = height, rotation = rotationDeg, color = color, alignH = alignH, alignV = 2, layer = layer)
+        // 全 CAD 互換のため LEFT(alignH=0, alignV=0) の左下座標を計算して配置
+        val tx = x + textOffX * ca - (-height * 0.42) * sa
+        val ty = y + textOffX * sa + (-height * 0.42) * ca
+        out += DxfText(x = tx, y = ty, text = text, height = height, rotation = rotationDeg, color = color, alignH = 0, alignV = 0, layer = layer)
         return out
     }
 
@@ -416,7 +421,9 @@ fun exportDxf(r: DxfParseResult): String {
     for (e in r.texts) {
         head("TEXT", e.layer, e.color, "AcDbText")
         g(10, e.x); g(20, e.y); g(30, 0.0); g(40, e.height); g(1, e.text); g(50, e.rotation)
+        if (e.alignH != 0) { g(72, e.alignH); g(11, e.x); g(21, e.y); g(31, 0.0) }
         g(100, "AcDbText")
+        if (e.alignV != 0) g(73, e.alignV)
     }
     g(0, "ENDSEC"); g(0, "EOF")
     return sb.toString()

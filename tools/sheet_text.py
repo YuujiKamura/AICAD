@@ -160,3 +160,52 @@ def white_box_rot(msp, cx: float, cy: float, w: float, h: float, pad: float, ang
     ht.paths.add_polyline_path(q, is_closed=True)
     msp.add_lwpolyline(q, close=True, dxfattribs={"layer": layer})
     return q
+
+
+def add_label_block(
+    msp,
+    block_name: str,
+    cx: float,
+    cy: float,
+    w: float,
+    h: float,
+    pad: float,
+    ang: float,
+    layer: str,
+    text: str,
+    text_color: int = 7,
+    text_true_color: int | None = None,
+    lead_pts: list[tuple[float, float]] | None = None,
+) -> None:
+    """背景塗り＋枠＋文字（＋引出線）を 1 つの DXF BLOCK にグループ化して配置する。"""
+    doc = msp.doc
+    if block_name in doc.blocks:
+        idx = 1
+        while f"{block_name}_{idx}" in doc.blocks:
+            idx += 1
+        block_name = f"{block_name}_{idx}"
+
+    blk = doc.blocks.new(name=block_name)
+    hw, hh = w / 2.0 + pad, h / 2.0 + pad
+    q = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+    if lead_pts:
+        rad = math.radians(-ang)
+        ca, sa = math.cos(rad), math.sin(rad)
+        local_lead = [((px - cx) * ca - (py - cy) * sa, (px - cx) * sa + (py - cy) * ca) for px, py in lead_pts]
+        ld_att = {"layer": layer, "color": text_color}
+        if text_true_color is not None:
+            ld_att["true_color"] = text_true_color
+        blk.add_lwpolyline(local_lead, dxfattribs=ld_att)
+
+    ht = blk.add_hatch(color=51, dxfattribs={"layer": layer})
+    ht.rgb = (255, 255, 220)
+    ht.paths.add_polyline_path(q, is_closed=True)
+    blk.add_lwpolyline(q, close=True, dxfattribs={"layer": layer})
+
+    tw_raw = text_width_drawn(text, h)
+    t_att = {"layer": layer, "color": text_color}
+    if text_true_color is not None:
+        t_att["true_color"] = text_true_color
+    blk.add_text(text, height=h, dxfattribs=t_att).set_placement((-tw_raw / 2.0, -h * 0.42))
+
+    msp.add_blockref(block_name, (cx, cy), dxfattribs={"layer": layer, "rotation": ang})

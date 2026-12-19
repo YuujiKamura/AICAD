@@ -178,7 +178,7 @@ def test_cmd_route_prep_local_grid_to_dxf_and_pdf(tmp_path: Path):
         google_zoom=None,
         rebuild=False,
         refetch=False,
-        site=[],
+        site=["箇所1:32.77,130.77"],
         hires=[],
         areas=str(areas_path),
         sheet=str(sheet_path),
@@ -195,10 +195,13 @@ def test_cmd_route_prep_local_grid_to_dxf_and_pdf(tmp_path: Path):
     assert saved.styles.get("Standard").get_xdata("ACAD") == [(1000, "MS Gothic"), (1071, 32817)]
     msp = saved.modelspace()
     assert len(list(msp.query("LWPOLYLINE[layer=='AREA']"))) == 1
-    # CADWe'll 互換: ラベル背景 HATCH は純白の黒反転を避けたクリーム色 (color=51)、lineweight 明示なし
-    for ht in msp.query("HATCH[layer=='SITE_LABEL']"):
+    # CADWe'll 互換: ラベルは BLOCK (INSERT) でグループ化され、背景 HATCH は color=51、TEXT は LEFT 配置
+    inserts = list(msp.query("INSERT[layer=='SITE_LABEL']"))
+    assert len(inserts) == 1
+    blk = saved.blocks.get(inserts[0].dxf.name)
+    for ht in blk.query("HATCH"):
         assert ht.dxf.color == 51
-    for e in msp.query("TEXT[layer=='SITE_LABEL']"):
+    for e in blk.query("TEXT"):
         assert e.dxf.halign == 0 and e.dxf.valign == 0
     for e in msp:
         lw = getattr(e.dxf, "lineweight", -3)
