@@ -3043,6 +3043,8 @@ def mark_spec(item: str) -> str:
     import re
     w = re.search(r"(\d+)\s*(?:cm|ｃｍ|ｃm)", item)
     kind = next((k for k in ("破線", "実線", "ゼブラ", "矢印") if k in item), "カラー" if "カラー" in item else "")
+    if kind == "カラー":                 # 線種（路面カラー標示）に色の種類は出ているので規格は幅だけ
+        return f"W={w.group(1)}cm" if w else ""
     return f"{kind} W={w.group(1)}cm" if w else kind
 
 
@@ -3232,7 +3234,7 @@ def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
             return yy
 
         # 欄の幅（mm）：字の実幅（全角 ≒1.31h・半角 ≒0.66h）から決めた
-        cols = [("No.", 8.6, False), ("線種", 27.5, False), ("規格", 29.9, False), ("数量(m)", 17.0, True), ("単価番号", 19.0, True)]
+        cols = [("No.", 8.6, False), ("線種", 31.7, False), ("規格", 25.7, False), ("数量(m)", 17.0, True), ("単価番号", 19.0, True)]
         body = [[c[0] for c in cols]]
         for i, r in enumerate(mark_by_type(rows)):
             body.append([str(i + 1), r["type"] + (f"{r['count']}本" if r["dash"] else ""), mark_spec(r["item"]),

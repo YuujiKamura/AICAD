@@ -2064,7 +2064,7 @@ def test_内訳は線種ごとにまとめる():
 
 @pytest.mark.parametrize("item,want", [("区画線 溶融式 実線15cm", "実線 W=15cm"), ("区画線 溶融式 破線15cm", "破線 W=15cm"),
                                        ("区画線 溶融式 実線30cm", "実線 W=30cm"), ("区画線 溶融式 実線45cm", "実線 W=45cm"),
-                                       ("路面カラー 高耐久性溶融式 30cm幅 50m未満", "カラー W=30cm")])
+                                       ("路面カラー 高耐久性溶融式 30cm幅 50m未満", "W=30cm")])
 def test_線種には単価表の番号でなく規格を添える(item, want):
     assert K.mark_spec(item) == want
 
