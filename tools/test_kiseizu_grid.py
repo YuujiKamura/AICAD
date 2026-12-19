@@ -1853,7 +1853,9 @@ def test_路線図DXFは線と写真と施工箇所を持ち方眼を持たな�
     assert tuple(im.dxf.insert)[:2] == (-100.0, -60.0)
     assert im.dxf.u_pixel[0] * 400 == pytest.approx(200.0) and im.dxf.v_pixel[1] * 240 == pytest.approx(120.0)
     assert (tmp_path / im.image_def.dxf.filename).exists()   # 相対名で DXF の横に置く
-    texts = [e.dxf.text for e in msp.query("TEXT")]
+    texts = [e.dxf.text for e in msp.query("TEXT")] + [
+        b.dxf.text for ins in msp.query("INSERT") for b in ins.virtual_entities() if b.dxftype() == "TEXT"
+    ]
     assert "丸1" in texts and "丸2" in texts
     assert any("©" in t and "Google" in t for t in texts)      # Google のクレジットを必ず残す
     assert any("丸1" in t and "合わせた" in t for t in texts) and any("丸2" in t and "座標のまま" in t for t in texts)
@@ -2143,12 +2145,16 @@ def test_外側線のラベルは箇所ごとの延長を添える(tmp_path):
         {"kind": "外側線", "code": "701", "item": "区画線 溶融式 実線15cm", "w": 0.15, "pts": [[5, 2], [7, 2]]},
         _mark("破線", "中")])
     K.draw_marks(msp, [ar])
-    labs = sorted(e.dxf.text for e in msp.query("TEXT") if e.dxf.layer == "MARK_LABEL")
+    mark_texts = [e for e in msp.query("TEXT") if e.dxf.layer == "MARK_LABEL"] + [
+        b for ins in msp.query("INSERT") if ins.dxf.layer == "MARK_LABEL"
+        for b in ins.virtual_entities() if b.dxftype() == "TEXT"
+    ]
+    labs = sorted(e.dxf.text for e in mark_texts)
     assert [x for x in labs if " L=" in x] == ["1 外側線 L=2.0", "1 外側線 L=4.0"]   # 番号 線種 区間の延長
-    rots = {e.dxf.text: e.dxf.rotation for e in msp.query("TEXT") if " L=" in e.dxf.text}
+    rots = {e.dxf.text: e.dxf.rotation for e in mark_texts if " L=" in e.dxf.text}
     assert all(abs(math.remainder(math.radians(v - ar["angle"]), math.pi)) < 1e-6 for v in rots.values())   # 道路の向きと同じ角度
     assert not any(" L=" in x for x in labs if not x.startswith("1"))     # 破線などは番号だけ
-    assert all(e.dxf.get("true_color") == 0 for e in msp.query("TEXT") if e.dxf.layer == "MARK_LABEL")   # 字は黒（緑は見えない）
+    assert all(e.dxf.get("true_color") == 0 for e in mark_texts)   # 字は黒（緑は見えない）
 
 
 @pytest.mark.parametrize("v, want", [(6.05, 6.1), (14.23, 14.2), (6.36, 6.4), (14.56, 14.6), (2.0, 2.0), (0.04, 0.0), (8.70, 8.7), (20.249999, 20.2)])
