@@ -462,6 +462,16 @@ def layouts_to_pdf(dxf: Path, out: Path, names: list | None = None) -> list[str]
     from ezdxf.addons.drawing import Frontend, RenderContext
     from ezdxf.addons.drawing.config import BackgroundPolicy, ColorPolicy, Configuration
     from ezdxf.addons.drawing.matplotlib import MatplotlibBackend
+    from ezdxf.addons.drawing.properties import layer_key
+
+    class _VpRespectingRenderContext(RenderContext):
+        def resolve_visible(self, entity, *, resolved_layer=None) -> bool:
+            if entity.dxftype() == "INSERT":
+                lp = self.layers.get(layer_key(entity.dxf.layer))
+                if lp and not lp.is_visible:
+                    return False
+            return super().resolve_visible(entity, resolved_layer=resolved_layer)
+
     doc = ezdxf.readfile(dxf)
     for st in doc.styles:
         st.dxf.font = "msgothic.ttc"
@@ -475,7 +485,7 @@ def layouts_to_pdf(dxf: Path, out: Path, names: list | None = None) -> list[str]
             pw, ph = (lay.dxf.paper_width or 420), (lay.dxf.paper_height or 297)
             fig = plt.figure(figsize=(pw / 25.4, ph / 25.4))
             ax = fig.add_axes([0, 0, 1, 1]); ax.set_axis_off()
-            Frontend(RenderContext(doc), MatplotlibBackend(ax), config=cfg).draw_layout(lay, finalize=False)
+            Frontend(_VpRespectingRenderContext(doc), MatplotlibBackend(ax), config=cfg).draw_layout(lay, finalize=False)
             ax.set_xlim(0, pw); ax.set_ylim(0, ph); ax.set_aspect("equal")
             pdf.savefig(fig, dpi=300)
             plt.close(fig)
