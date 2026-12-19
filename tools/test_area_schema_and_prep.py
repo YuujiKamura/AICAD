@@ -198,6 +198,8 @@ def test_cmd_route_prep_local_grid_to_dxf_and_pdf(tmp_path: Path):
     # CADWe'll 互換: ラベル背景 HATCH は純白の黒反転を避けたクリーム色 (color=51)、lineweight 明示なし
     for ht in msp.query("HATCH[layer=='SITE_LABEL']"):
         assert ht.dxf.color == 51
+    for e in msp.query("TEXT[layer=='SITE_LABEL']"):
+        assert e.dxf.halign == 0 and e.dxf.valign == 0
     for e in msp:
         lw = getattr(e.dxf, "lineweight", -3)
         assert lw <= 0

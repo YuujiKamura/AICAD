@@ -251,8 +251,7 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         lx = r["x"] + th * 2.6 if r["x"] <= mx else r["x"] - th * 2.6 - w
         ly = r["y"] + th * 2.0
         white_box(msp, lx, ly, w, lh, th * 0.35, "SITE_LABEL")
-        msp.add_text(r["name"], height=lh, dxfattribs={"layer": "SITE_LABEL", "color": 1}).set_placement(
-            (lx, ly), align=ezdxf.enums.TextEntityAlignment.BOTTOM_LEFT)
+        msp.add_text(r["name"], height=lh, dxfattribs={"layer": "SITE_LABEL", "color": 1}).set_placement((lx, ly))
     if any(ar.get("marks") for ar in areas or []):
         doc.layers.add("MARK", color=3)
         doc.layers.add("MARK_LABEL", color=3)

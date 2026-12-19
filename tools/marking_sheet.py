@@ -368,8 +368,13 @@ def draw_area_dims(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
             ht = msp.add_hatch(color=51, dxfattribs={"layer": "DIM_LABEL"})
             ht.rgb = (255, 255, 220)
             ht.paths.add_polyline_path(q, is_closed=True)
+            a_ = math.radians(ang)
+            ux, uy, vx, vy = math.cos(a_), math.sin(a_), -math.sin(a_), math.cos(a_)
+            tw_raw = text_width_drawn(txt, th)
+            x0 = cx - (tw_raw / 2) * ux - (th * 0.42) * vx
+            y0 = cy - (tw_raw / 2) * uy - (th * 0.42) * vy
             e = msp.add_text(txt, height=th, rotation=ang, dxfattribs={"layer": "DIM_LABEL", "color": 1})
-            e.set_placement((cx, cy), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+            e.set_placement((x0, y0))
 
 
 def straight_run(xy: list) -> tuple:
@@ -521,5 +526,10 @@ def draw_marks(msp, areas: list, paper_h: float = 4.0) -> None:
                 obst.append(lead.buffer(th * 0.1))
             white_box_rot(msp, cx, cy, tw, th, pad, ang, "MARK_LABEL")
             # 字は黒（緑は見えない。2026-12-19 ユーザー）。白黒反転の色7だと AICAD の暗い背景で白字になるので true_color で黒
-            msp.add_text(lab, height=th, rotation=ang, dxfattribs={"layer": "MARK_LABEL", "color": 7, "true_color": 0x000000}).set_placement(
-                (cx, cy), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
+            # CADWe'll 互換のため MIDDLE_CENTER(72=1,73=2) を使わず左下座標を計算して LEFT(72=0,73=0) で配置
+            a_ = math.radians(ang)
+            ux, uy, vx, vy = math.cos(a_), math.sin(a_), -math.sin(a_), math.cos(a_)
+            tw_raw = text_width_drawn(lab, th)
+            x0 = cx - (tw_raw / 2) * ux - (th * 0.42) * vx
+            y0 = cy - (tw_raw / 2) * uy - (th * 0.42) * vy
+            msp.add_text(lab, height=th, rotation=ang, dxfattribs={"layer": "MARK_LABEL", "color": 7, "true_color": 0x000000}).set_placement((x0, y0))
