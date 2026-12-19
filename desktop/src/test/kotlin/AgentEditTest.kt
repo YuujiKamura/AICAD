@@ -2,6 +2,7 @@
 import com.jpaver.trianglelist.agent.AgentEdit
 import com.jpaver.trianglelist.agent.AgentLayers
 import com.jpaver.trianglelist.agent.Parts
+import com.jpaver.trianglelist.agent.TextOverlap
 import com.jpaver.trianglelist.dxf.DxfText
 import com.jpaver.trianglelist.dxf.DxfLine
 import com.jpaver.trianglelist.dxf.DxfLwPolyline
@@ -186,19 +187,23 @@ class AgentEditTest {
         AgentLayers.claim("STATIONS", "a")
         val ents = Parts.build("label_box", mapOf("x" to "10", "y" to "20", "t" to "No.1 (W=3.25m)", "h" to "1.25", "rot" to "-48.5", "align" to "right"), "STATIONS")!!
         val hatch = ents.filterIsInstance<com.jpaver.trianglelist.dxf.DxfHatch>().single()
-        assertEquals(0xFFFFFF, hatch.trueColor)
+        // 2026-12-19 037be9e: CADWe'll で読めるよう札はクリーム色（ACI 51 / 0xFFFFDC）、字は左下基準（配置コードを書かない）
+        assertEquals(0xFFFFDC, hatch.trueColor)
+        assertEquals(51, hatch.color)
         assertEquals(4, hatch.vertices.size)
         val txt = ents.filterIsInstance<DxfText>().single()
         assertEquals(-48.5, txt.rotation, 1e-9)
-        assertEquals(2, txt.alignH)
-        assertEquals(2, txt.alignV)
+        assertEquals(0, txt.alignH)
+        assertEquals(0, txt.alignV)
+        // 字の基準点は札の中にある（右寄せ指定でも札の外へ出ない）
+        assertTrue(TextOverlap.overlaps(hatch.vertices, listOf(txt.x to txt.y, txt.x + 1e-9 to txt.y)))
 
         AgentLayers.add("STATIONS", ents)
         val merged = AgentLayers.merge(null)
         assertEquals(1, merged.hatches.size)
         val back = com.jpaver.trianglelist.dxf.DxfParser().parse(com.jpaver.trianglelist.agent.exportDxf(merged))
         assertEquals(1, back.hatches.size)
-        assertEquals(0xFFFFFF, back.hatches.single().trueColor)
+        assertEquals(0xFFFFDC, back.hatches.single().trueColor)
         assertEquals(4, back.hatches.single().vertices.size)
         assertEquals("No.1 (W=3.25m)", back.texts.single().text)
     }
