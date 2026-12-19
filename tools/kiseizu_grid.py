@@ -2492,6 +2492,58 @@ def _seg_dist(p, a, b) -> float:
     return math.dist(p, (a[0] + t * vx, a[1] + t * vy))
 
 
+def center_to_edges(pts: list, edges: list, step: float = 5.0, maxd: float = 8.0, ang_tol: float = 5.0, win: int = 3) -> list:
+    """道路中心線を、左右の道路の端（基盤地図）の真ん中へ寄せる。step m ごとに点を取り、道路の向きから
+    ang_tol 度以内の端の線を左右で一番近いものを探し、両側あればその中点へ。片側しか無い所（交差点の口など）はそのまま。"""
+    out = []
+    for a, b in zip(pts, pts[1:]):
+        L = math.dist(a, b)
+        if L == 0:
+            continue
+        ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+        nx, ny = -uy, ux
+        n = max(1, int(L // step))
+        for i in range(n + (1 if (a, b) == (pts[-2], pts[-1]) else 0)):
+            px, py = a[0] + ux * L * i / n, a[1] + uy * L * i / n
+            left = right = None
+            for e in edges:
+                for c, d in zip(e, e[1:]):
+                    sl = math.dist(c, d)
+                    if sl == 0:
+                        continue
+                    vx, vy = (d[0] - c[0]) / sl, (d[1] - c[1]) / sl
+                    if abs(vx * ux + vy * uy) < math.cos(math.radians(ang_tol)):
+                        continue
+                    t = (px - c[0]) * vx + (py - c[1]) * vy
+                    if not 0 <= t <= sl:
+                        continue
+                    qx, qy = c[0] + vx * t, c[1] + vy * t
+                    off = (qx - px) * nx + (qy - py) * ny
+                    if 0 < off <= maxd and (left is None or off < left):
+                        left = off
+                    if -maxd <= off < 0 and (right is None or off > right):
+                        right = off
+            m = (left + right) / 2 if left is not None and right is not None else None
+            out.append((px, py, nx, ny, m))
+    # ずらし量は前後 win 点の中央値でならす（交差点の角の線や片側だけの所に引っぱられない）
+    res = []
+    for i, (px, py, nx, ny, _) in enumerate(out):
+        near = sorted(o[4] for o in out[max(0, i - win):i + win + 1] if o[4] is not None)
+        m = near[len(near) // 2] if near else 0.0
+        res.append((px + nx * m, py + ny * m))
+    return res
+
+
+def drop_edge_notches(edges: list, centre_lines: list, near: float = 1.5) -> tuple[list, int]:
+    """道路の端の点のうち、路線の中心線から near m 以内に入り込んだもの（基盤地図の切りかけ）を外す。"""
+    out, n = [], 0
+    for e in edges:
+        keep = [p for p in e if all(min(_seg_dist(p, a, b) for a, b in zip(c, c[1:])) >= near for c in centre_lines)]
+        n += len(e) - len(keep)
+        out.append(keep)
+    return out, n
+
+
 def line_meets(lines: list, tol: float = 0.05, merge: float = 1.0) -> list[tuple[float, float]]:
     """別々の折れ線どうしが出会う点（交差・T字・端どうし）。1つの折れ線の中の折れ点は数えない。
     merge m 以内の点は1つにまとめる。"""
@@ -2601,6 +2653,7 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         msp.add_image(hdef, insert=(x0, y0), size_in_units=(x1 - x0, y1 - y0), dxfattribs={"layer": "AERIAL_HI"})
     # 線（方眼は写さない）
     centre: list = []
+    edges: list = []
     for e in src.modelspace().query("LWPOLYLINE"):
         if e.dxf.layer not in ROUTE_LAYERS:
             continue
@@ -2608,6 +2661,11 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         att = {"layer": e.dxf.layer}
         if e.dxf.layer == "道路中心線_OSM":
             att["color"] = 6          # AICAD はレイヤ色を拾わないので図形に直接付ける
+        elif e.dxf.layer == "川の線":
+            att["color"] = 4          # 水路は水色（青い路線と分ける）
+        if e.dxf.layer == "道路の端":
+            edges.append(pts)         # 切りかけを外してから、路線が決まった後に書く
+            continue
         msp.add_lwpolyline(pts, close=e.closed, dxfattribs=att)
         if e.dxf.layer == "道路中心線_OSM":
             centre.append(pts)
@@ -2638,12 +2696,29 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         res.append({"name": name, "x": round(x, 2), "y": round(y, 2), "lat": lat, "lon": lon,
                     "moved": None if moved is None else round(moved, 1),
                     "area": round(placed[name][2], 2) if name in placed else None})
-    # 路線 = 施工箇所を2か所以上通る中心線（交差する脇道は入れない）
+    # 路線 = 施工箇所を通り、施工箇所を結ぶ向きにそろった中心線（交差する脇道は入れない。交差点で切れた way も拾う）
+    def _hit(pts, r):
+        q = anchors.get(r["name"], (r["x"], r["y"]))
+        return min(_seg_dist(q, a, b) for a, b in zip(pts, pts[1:])) < (8.0 if r["name"] in anchors else 1.0)
+    if len(res) >= 2:
+        p0 = anchors.get(res[0]["name"], (res[0]["x"], res[0]["y"]))
+        p1 = anchors.get(res[-1]["name"], (res[-1]["x"], res[-1]["y"]))
+        main = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
+    route_raw = []
     for pts in centre:
-        hits = sum(1 for r in res if min(_seg_dist(anchors.get(r["name"], (r["x"], r["y"])), a, b)
-                                         for a, b in zip(pts, pts[1:])) < (8.0 if r["name"] in anchors else 1.0))
-        if hits >= 2 or (len(res) == 1 and hits == 1):
-            msp.add_lwpolyline(pts, dxfattribs={"layer": "ROUTE", "color": 5, "lineweight": 70})   # 青（範囲の赤枠と分ける）
+        if not any(_hit(pts, r) for r in res):
+            continue
+        if len(res) >= 2:
+            a, b = pts[0], pts[-1]
+            if abs(math.cos(math.atan2(b[1] - a[1], b[0] - a[0]) - main)) < math.cos(math.radians(10)):
+                continue
+        route_raw.append(pts)
+    edges, _dropped = drop_edge_notches(edges, route_raw)
+    for e in edges:
+        if len(e) >= 2:
+            msp.add_lwpolyline(e, dxfattribs={"layer": "道路の端"})
+    for pts in chain_lines(route_raw, tol=0.5):   # 交差点で切れた way を1本にしてから補正（つなぎ目に段差を作らない）
+        msp.add_lwpolyline(center_to_edges(pts, edges), dxfattribs={"layer": "ROUTE", "color": 5, "lineweight": 70})   # 青（範囲の赤枠と分ける）
     # 箇所名（白い背景つき）。全体の中心より東の箇所は円の左へ置き、図の端で切れないように
     mx = sum(r["x"] for r in res) / len(res) if res else 0.0
     lh = th * 1.6

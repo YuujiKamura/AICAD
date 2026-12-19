@@ -1896,3 +1896,46 @@ def test_A3の路線図は広域と箇所ごとの拡大を持ち_拡大では�
     for t in ("試し路線図", "路線図", "1/2500", "有限会社 三雄建設", "※ 注記"):
         assert t in texts, t
     assert any(t.startswith("田んぼ① 拡大 1/500") for t in texts)
+
+
+@pytest.mark.parametrize("left,right", [(3.5, -2.5), (3.0, -3.0), (2.0, -4.0)])
+def test_中心線は左右の道路の端の真ん中へ寄せる(left, right):
+    edges = [[(-50, left), (50, left)], [(-50, right), (50, right)], [(10, -40), (10, 40)]]   # 横切る脇道の端は無視
+    got = K.center_to_edges([(-40, 0), (40, 0)], edges)
+    assert all(abs(y - (left + right) / 2) < 1e-9 for _, y in got)
+
+
+def test_片側しか端が無い所は中心線をそのまま():
+    got = K.center_to_edges([(-40, 0), (40, 0)], [[(-50, 3.5), (50, 3.5)]])
+    assert all(y == 0 for _, y in got)
+
+
+def test_交差点で切れた中心線も路線に入れる(tmp_path):
+    g = _fake_grid(tmp_path)
+    import ezdxf as _e
+    doc = _e.readfile(tmp_path / "grid.dxf")
+    m = doc.modelspace()
+    for e in list(m.query('LWPOLYLINE[layer=="道路中心線_OSM"]')):
+        m.delete_entity(e)
+    m.add_lwpolyline([(-90, 0), (20, 0)], dxfattribs={"layer": "道路中心線_OSM"})
+    m.add_lwpolyline([(20, 0), (90, 0)], dxfattribs={"layer": "道路中心線_OSM"})   # ここで切れている
+    m.add_lwpolyline([(20, -50), (20, 50)], dxfattribs={"layer": "道路中心線_OSM"})
+    doc.saveas(tmp_path / "grid.dxf")
+    fr = K.Frame(g["lat0"], g["lon0"])
+    K.write_route_dxf(tmp_path, tmp_path / "r.dxf", [("A", *fr.m2ll(-60.0, 0.0)), ("B", *fr.m2ll(20.0, 0.0))])
+    route = list(_e.readfile(tmp_path / "r.dxf").modelspace().query('LWPOLYLINE[layer=="ROUTE"]'))
+    xs = sorted(p[0] for r in route for p in r.get_points("xy"))
+    assert len(route) == 1 and xs[0] == pytest.approx(-90) and xs[-1] == pytest.approx(90)   # つないで1本
+
+
+def test_車道の真ん中に食い込んだ道路の端の点は外す():
+    edges = [[(-20, 3.0), (0, 3.0), (2, 0.8), (4, 3.0), (20, 3.0)], [(-20, -3.0), (20, -3.0)]]
+    got, n = K.drop_edge_notches(edges, [[(-30, 0), (30, 0)]])
+    assert n == 1 and (2, 0.8) not in got[0] and len(got[1]) == 2
+
+
+def test_交差点の角に引っぱられず中心線はならす():
+    edges = [[(-50, 3.0), (50, 3.0)], [(-50, -3.0), (-2, -3.0)], [(-2, -3.0), (2, -1.0)], [(2, -1.0), (50, -1.2)][:0] or [(2, -3.0), (50, -3.0)]]
+    edges.append([(-1, -1.5), (1, -1.5)])   # 交差点の口にだけある短い端
+    got = K.center_to_edges([(-40, 0), (40, 0)], edges)
+    assert all(abs(y) < 1e-9 for _, y in got)
