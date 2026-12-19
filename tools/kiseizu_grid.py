@@ -2917,7 +2917,7 @@ def mark_quantities(area: dict) -> list[dict]:
             if dr:
                 geoms = dr
         if qty > 1e-9:
-            rows.append({"kind": m.get("kind", ""), "code": m.get("code", ""), "item": m.get("item", ""), "qty": round(qty, 2),
+            rows.append({"kind": m.get("kind", ""), "type": mark_type(m), "code": m.get("code", ""), "item": m.get("item", ""), "qty": round(qty, 2),
                          "count": count, "unit": "m", "note": m.get("note", ""), "geoms": geoms,
                          "color": m.get("color", 3), "dash": "dashes" in m})
     return rows
@@ -2980,6 +2980,26 @@ def clip_line(pts, poly, w: float = 0.15) -> list:
         if len(cs) >= 2:
             out.append(cs)
     return out
+
+
+def mark_type(m: dict) -> str:
+    """線種（内訳のまとめ方。2026-12-19 ユーザー「内訳は線種ごとにしろ」）。type が無ければ kind の「(」「 」より前。"""
+    if m.get("type"):
+        return m["type"]
+    k = m.get("kind", "")
+    for sep in ("(", "（", " "):
+        k = k.split(sep)[0]
+    return k
+
+
+def mark_by_type(rows: list[dict]) -> list[dict]:
+    """線種ごとの内訳（出てきた順）。破線は本数、ほかは長さ。"""
+    out: dict = {}
+    for r in rows:
+        t = out.setdefault(r["type"], {"type": r["type"], "code": r["code"], "qty": 0.0, "count": 0, "dash": r["dash"]})
+        t["qty"] = round(t["qty"] + r["qty"], 2)
+        t["count"] += r["count"]
+    return list(out.values())
 
 
 def mark_totals(rows: list[dict]) -> list[dict]:
@@ -3055,12 +3075,12 @@ def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
         if ar.get("caption"):
             T(ar["caption"], 312, 262, 2.6)
         y = 252.0
-        T("内訳（図の番号）", 312, y, 2.6); y -= 5
-        for i, r in enumerate(rows):
-            T(f"{i + 1}. {r['kind']}", 312, y, 2.3)
-            q_ = f"{r['count']}本×{r['qty'] / max(r['count'], 1):g}m" if r["dash"] else f"L={r['qty']:.1f}m"
-            T(f"{r['code']} {q_}", 400, y, 2.3, A.BOTTOM_RIGHT)
-            y -= 4.2
+        T("内訳（線種ごと・図の番号）", 312, y, 2.6); y -= 5.5
+        for i, r in enumerate(mark_by_type(rows)):
+            T(f"{i + 1}. {r['type']}", 312, y, 2.6)
+            q_ = f"{r['count']}本×1.0m = {r['qty']:.1f}m" if r["dash"] else f"L={r['qty']:.2f}m"
+            T(f"{r['code']}  {q_}", 400, y, 2.6, A.BOTTOM_RIGHT)
+            y -= 5.0
         y -= 2
         lay.add_line((312, y + 3), (400, y + 3), dxfattribs=F)
         T("計上（項目ごと）", 312, y - 1, 2.6); y -= 6
@@ -3084,7 +3104,10 @@ def draw_marks(msp, areas: list, paper_h: float = 2.8) -> None:
     import ezdxf
     for ar in areas or []:
         th = paper_h * mark_scale(ar) / 1000
-        for i, r in enumerate(mark_quantities(ar)):
+        rows = mark_quantities(ar)
+        num = {t["type"]: i + 1 for i, t in enumerate(mark_by_type(rows))}
+        for r in rows:
+            i = num[r["type"]] - 1
             for gm in r["geoms"]:
                 msp.add_lwpolyline(st_to_xy(ar, gm), dxfattribs={"layer": "MARK", "color": r["color"], "lineweight": 50})
             g0 = r["geoms"][0]

@@ -2040,3 +2040,14 @@ def test_なぞった点から隅切りの半径を当てる(r):
     c, ua, ub = (0.0, 0.0), (-1, 0), (0, 1)
     pts = K.fillet_line(c, ua, ub, r, la=0, lb=0)[1:-1]
     assert abs(K.fit_fillet_r(c, ua, ub, pts) - r) < 0.02
+
+
+def test_内訳は線種ごとにまとめる():
+    ar = {"anchor": [0, 0], "angle": 0.0, "pts": [[0, 3], [10, 3], [10, -3], [0, -3]],
+          "marks": [{"kind": "外側線(北)", "code": "701", "item": "実線15", "edge": [0, 1]},
+                    {"kind": "中央線(西)", "code": "701", "item": "実線15", "pts": [[0, 0], [4, 0]]},
+                    {"kind": "外側線(南)", "code": "701", "item": "実線15", "edge": [2, 3]},
+                    {"kind": "破線(北) 写真で2本", "code": "705", "item": "破線15", "t": 2.5, "dashes": [[1, 2], [3, 4]]},
+                    {"kind": "破線(南)", "code": "705", "item": "破線15", "t": -2.5, "dashes": [[1, 2]]}]}
+    got = [(t["type"], t["code"], t["qty"], t["count"]) for t in K.mark_by_type(K.mark_quantities(ar))]
+    assert got == [("外側線", "701", 20.0, 2), ("中央線", "701", 4.0, 1), ("破線", "705", 3.0, 3)]
