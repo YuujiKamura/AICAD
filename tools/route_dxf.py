@@ -199,7 +199,7 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
     placed, anchors = {}, {}
     for ar in areas or []:
         q = area_points(ar)
-        msp.add_lwpolyline(q, close=True, dxfattribs={"layer": "AREA", "color": 1, "lineweight": 18})
+        msp.add_lwpolyline(q, close=True, dxfattribs={"layer": "AREA", "color": 1})
         # 塗りは付けない（AICAD は柄のハッチを黒の塗りで描き、下の区画線が見えなくなる。2026-12-19）
         cx = sum(p[0] for p in q) / len(q)
         cy = sum(p[1] for p in q) / len(q)
@@ -214,7 +214,7 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
             moved = None
         else:
             (x, y), moved = snap_site(p0, nodes, snap)
-        msp.add_circle((x, y), th * 2.2, dxfattribs={"layer": "SITE", "color": 1, "lineweight": 18})
+        msp.add_circle((x, y), th * 2.2, dxfattribs={"layer": "SITE", "color": 1})
         res.append({"name": name, "x": round(x, 2), "y": round(y, 2), "lat": lat, "lon": lon,
                     "moved": None if moved is None else round(moved, 1),
                     "area": round(placed[name][2], 2) if name in placed else None})
@@ -240,7 +240,7 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         if len(e) >= 2:
             msp.add_lwpolyline(e, dxfattribs={"layer": "道路の端"})
     for pts in chain_lines(route_raw, tol=0.5):   # 交差点で切れた way を1本にしてから補正（つなぎ目に段差を作らない）
-        msp.add_lwpolyline(center_to_edges(pts, edges), dxfattribs={"layer": "ROUTE", "color": 5, "lineweight": 25})   # 青（範囲の赤枠と分ける）
+        msp.add_lwpolyline(center_to_edges(pts, edges), dxfattribs={"layer": "ROUTE", "color": 5})   # 青（範囲の赤枠と分ける）
     # 箇所名（白い背景つき）。全体の中心より東の箇所は円の左へ置き、図の端で切れないように
     mx = sum(r["x"] for r in res) / len(res) if res else 0.0
     lh = th * 1.6

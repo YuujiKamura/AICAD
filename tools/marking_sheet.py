@@ -365,8 +365,8 @@ def draw_area_dims(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
             continue
         th = paper_h * mark_scale(ar) / 1000
         for txt, cx, cy, ang, q in area_dim_boxes(ar, th):
-            ht = msp.add_hatch(color=255, dxfattribs={"layer": "DIM_LABEL"})
-            ht.rgb = (255, 255, 255)
+            ht = msp.add_hatch(color=51, dxfattribs={"layer": "DIM_LABEL"})
+            ht.rgb = (255, 255, 220)
             ht.paths.add_polyline_path(q, is_closed=True)
             e = msp.add_text(txt, height=th, rotation=ang, dxfattribs={"layer": "DIM_LABEL", "color": 1})
             e.set_placement((cx, cy), align=ezdxf.enums.TextEntityAlignment.MIDDLE_CENTER)
@@ -439,7 +439,7 @@ def draw_marks(msp, areas: list, paper_h: float = 4.0) -> None:
         for r in rows:
             for gm in r["geoms"]:
                 xy = st_to_xy(ar, gm)
-                msp.add_lwpolyline(xy, dxfattribs={"layer": "MARK", "color": r["color"], "lineweight": 18})
+                msp.add_lwpolyline(xy, dxfattribs={"layer": "MARK", "color": r["color"]})
                 if len(xy) >= 2:
                     obst.append(LineString(xy).buffer(0.08))
         done = set()
