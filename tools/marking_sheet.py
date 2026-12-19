@@ -386,7 +386,9 @@ def cut_total(area: dict) -> float:
     pts = area["pts"]
     total = 0.0
     for c in area.get("cuts") or []:
-        if "edge" in c:
+        if "length" in c:
+            total += float(c["length"])
+        elif "edge" in c:
             i0, i1 = c["edge"]
             p0, p1 = pts[i0 % len(pts)], pts[i1 % len(pts)]
             total += math.dist(p0, p1)
