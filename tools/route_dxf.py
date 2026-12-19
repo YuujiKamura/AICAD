@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from pathlib import Path
 
@@ -154,12 +155,14 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
             "AERIAL_BG": 8, "SITE": 1, "FRAME": 7, "NOTE": 7}
     for n, c in cols.items():
         doc.layers.add(n, color=c)
-    # 背景の写真（107 若葉6丁目と同じ：AERIAL_BG の IMAGE、写真は DXF と同じフォルダに置き相対名で参照）
+    # 背景の写真（AERIAL_BG の IMAGE。作業フォルダ側 _cache に置き相対パスで参照して出力フォルダを汚さない）
+    img_dir = d / "_cache"
+    img_dir.mkdir(parents=True, exist_ok=True)
     bp = g.get("background_placement", {"x": -hw, "y": -hh, "w": 2 * hw, "h": 2 * hh})
     bg = Image.open(d / g.get("background", "background.png"))
-    jpg = out.with_name(out.stem + "_航空写真薄背景.jpg")
+    jpg = img_dir / (out.stem + "_航空写真薄背景.jpg")
     dim_image(bg, dim).save(jpg, quality=88)
-    idef = doc.add_image_def(filename=jpg.name, size_in_pixel=bg.size)
+    idef = doc.add_image_def(filename=os.path.relpath(jpg, out.parent).replace("\\", "/"), size_in_pixel=bg.size)
     msp.add_image(idef, insert=(bp["x"], bp["y"]), size_in_units=(bp["w"], bp["h"]), dxfattribs={"layer": "AERIAL_BG"})
     # 交差点まわりの高解像度の写真（z21 など、別の方眼で取った背景）を上に重ねる
     for k, hd in enumerate(hires or []):
@@ -169,9 +172,9 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         x0, y0 = fr.ll2m(*hfr.m2ll(hp["x"], hp["y"]))
         x1, y1 = fr.ll2m(*hfr.m2ll(hp["x"] + hp["w"], hp["y"] + hp["h"]))
         him = Image.open(hd / hg.get("background", "background.png"))
-        hj = out.with_name(f"{out.stem}_高解像度{k + 1}.jpg")
+        hj = img_dir / f"{out.stem}_高解像度{k + 1}.jpg"
         dim_image(him, max(dim, 0.85)).save(hj, quality=90)
-        hdef = doc.add_image_def(filename=hj.name, size_in_pixel=him.size)
+        hdef = doc.add_image_def(filename=os.path.relpath(hj, out.parent).replace("\\", "/"), size_in_pixel=him.size)
         if "AERIAL_HI" not in doc.layers:
             doc.layers.add("AERIAL_HI", color=8)
         msp.add_image(hdef, insert=(x0, y0), size_in_units=(x1 - x0, y1 - y0), dxfattribs={"layer": "AERIAL_HI"})
