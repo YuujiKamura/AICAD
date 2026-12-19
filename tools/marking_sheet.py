@@ -322,7 +322,31 @@ def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
         y = table(252.0, cols, body) - 6
         cols2 = [("単価番号", 19.0, False), ("項目", 66.0, False), ("数量(m)", 17.0, True)]
         body2 = [[c[0] for c in cols2]] + [[t["code"], t["item"], f"{t['qty']:.2f}"] for t in mark_totals(rows)]
-        table(y, cols2, body2)
+        y2 = table(y, cols2, body2) - 6
+        if ar.get("cuts"):
+            def _cut_lens(a_: dict) -> list[float]:
+                p_ = a_["pts"]
+                ls_ = []
+                for c_ in a_.get("cuts") or []:
+                    if "length" in c_:
+                        ls_.append(float(c_["length"]))
+                    elif "edge" in c_:
+                        i0_, i1_ = c_["edge"]
+                        ls_.append(round(math.dist(p_[i0_ % len(p_)], p_[i1_ % len(p_)]), 2))
+                    elif "pts" in c_:
+                        cp_ = c_["pts"]
+                        ls_.append(round(sum(math.dist(u, v) for u, v in zip(cp_, cp_[1:])), 2))
+                return ls_
+
+            cols3 = [("舗装版切断", 26.0, False), ("内訳", 59.0, False), ("延長(m)", 17.0, True)]
+            body3 = [[c[0] for c in cols3]]
+            lens_here = _cut_lens(ar)
+            body3.append([ar["name"], "+".join(f"{v:g}" for v in lens_here), f"{cut_total(ar):.2f}"])
+            cut_areas = [a_ for a_ in areas if a_.get("cuts")]
+            if len(cut_areas) > 1:
+                tot_all = sum(cut_total(a_) for a_ in cut_areas)
+                body3.append(["全箇所計", "+".join(f"{cut_total(a_):g}" for a_ in cut_areas), f"{tot_all:.2f}"])
+            table(y2, cols3, body3)
         MARK_TABLE_WRAPPED[ar["name"]] = [w for w in wrapped if w not in {t["item"] for t in mark_totals(rows)}]
         b = dict(sh.get("block", {}))
         b.update({"図面種類": "区画線数量図", "図面名": f"{b.get('図面名', '')} {ar['name']}".strip(), "図番": str(k + 2)})
