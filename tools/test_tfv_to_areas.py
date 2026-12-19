@@ -44,3 +44,16 @@ def test_estimate_corner_fillet_recovers_radius():
     ]
     r_est = estimate_corner_fillet((0.0, 0.0), (1.0, 0.0), (0.0, 1.0), pts)
     assert abs(r_est - r_true) < 0.05
+
+
+def test_extract_areas_prefers_area_boundary_and_auto_scales_meters(tmp_path: Path):
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    msp.add_lwpolyline([(0, 0), (10, 0), (10, 5), (0, 5)], close=True, dxfattribs={"layer": "AREA_BOUNDARY"})
+    msp.add_lwpolyline([(0, 0), (100, 0), (100, 100), (0, 100)], close=True, dxfattribs={"layer": "OTHER"})
+    dxf_p = tmp_path / "nagamine.dxf"
+    doc.saveas(dxf_p)
+
+    areas = extract_areas_from_dxf(dxf_p)
+    assert len(areas) == 1
+    assert areas[0]["area_m2"] == pytest.approx(50.0, abs=0.05)

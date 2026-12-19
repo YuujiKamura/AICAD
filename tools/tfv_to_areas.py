@@ -40,24 +40,42 @@ def _to_st(pts: list[tuple[float, float]], origin: tuple[float, float], angle_de
 def extract_areas_from_dxf(
     dxf_path: str | Path,
     *,
-    unit_scale: float = 0.001,
+    unit_scale: float | None = None,
     merge_gap_m: float = 0.02,
     simplify_tol_m: float = 0.005,
     min_area_m2: float = 1.0,
     max_x_m: float | None = None,
+    include_layers: set[str] | None = None,
     exclude_layers: set[str] | None = None,
 ) -> list[dict]:
     """閉じた LWPOLYLINE 群（三角分割された展開図等）を結合し、施工範囲リストを返す。"""
     doc = ezdxf.readfile(Path(dxf_path))
     excl = exclude_layers or {"C-TTL-FRAM", "FRAME"}
-    polys: list[Polygon] = []
+    raw_polys: list[tuple[str, list[tuple[float, float]]]] = []
     for e in doc.modelspace().query("LWPOLYLINE"):
         if not e.closed or e.dxf.layer in excl:
             continue
-        pts = [(float(x) * unit_scale, float(y) * unit_scale) for x, y in e.get_points("xy")]
-        if len(pts) < 3:
-            continue
-        p = Polygon(pts)
+        pts = [(float(x), float(y)) for x, y in e.get_points("xy")]
+        if len(pts) >= 3:
+            raw_polys.append((e.dxf.layer, pts))
+    if not raw_polys:
+        return []
+
+    if include_layers is None and any(layer == "AREA_BOUNDARY" for layer, _ in raw_polys):
+        raw_polys = [(layer, pts) for layer, pts in raw_polys if layer == "AREA_BOUNDARY"]
+    elif include_layers is not None:
+        raw_polys = [(layer, pts) for layer, pts in raw_polys if layer in include_layers]
+    if not raw_polys:
+        return []
+
+    if unit_scale is None:
+        max_abs = max(max(abs(x), abs(y)) for _, pts in raw_polys for x, y in pts)
+        unit_scale = 0.001 if max_abs > 500.0 else 1.0
+
+    polys: list[Polygon] = []
+    for _, pts in raw_polys:
+        scaled = [(x * unit_scale, y * unit_scale) for x, y in pts]
+        p = Polygon(scaled)
         if not p.is_valid:
             p = p.buffer(0)
         if p.area <= 0:
@@ -111,7 +129,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="DXF（.tfv 変換済み等）から施工範囲 areas.json 雛形を抽出する")
     ap.add_argument("dxf", help="入力 DXF パス")
     ap.add_argument("--out", help="出力 JSON パス（省略時は標準出力）")
-    ap.add_argument("--unit-scale", type=float, default=0.001, help="DXF 座標→m の倍率（既定 0.001: mm→m）")
+    ap.add_argument("--unit-scale", type=float, default=None, help="DXF 座標→m の倍率（省略時は自動判定: >500 は 0.001, それ以外は 1.0）")
+    ap.add_argument("--layer", action="append", default=None, help="抽出対象レイヤー（複数可。省略時は AREA_BOUNDARY があればそれを優先）")
     ap.add_argument("--merge-gap", type=float, default=0.02, help="隣接ポリゴン結合許容 (m)")
     ap.add_argument("--min-area", type=float, default=1.0, help="最小面積 (m2)")
     ap.add_argument("--max-x", type=float, default=None, help="x 座標上限 (m)（凡例等除外用）")
@@ -123,6 +142,7 @@ def main() -> None:
         merge_gap_m=args.merge_gap,
         min_area_m2=args.min_area,
         max_x_m=args.max_x,
+        include_layers=set(args.layer) if args.layer else None,
     )
     txt = json.dumps(areas, ensure_ascii=False, indent=2)
     if args.out:
