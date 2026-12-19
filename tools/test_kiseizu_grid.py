@@ -2193,3 +2193,58 @@ def test_ラベルは折れ線のうち直線のいちばん長い所に沿う()
     arc = [(10 + 2 * math.sin(math.radians(k * 10)), 2 - 2 * math.cos(math.radians(k * 10))) for k in range(10)]
     xy = [(0.0, 0.0), (4.0, 0.0), (10.0, 0.0)] + arc[1:]
     assert K.straight_run(xy) == ((0.0, 0.0), (10.0, 0.0))
+
+
+# 区画線の無い施工範囲でも、箇所ごとの下地レイアウト（拡大・延長と幅・面積・表題）を出す（2026-12-19 基盤整備）
+_MARKS_CASES = [("なし", None), ("空", []), ("あり", "mark")]
+
+
+@pytest.mark.parametrize("label,marks", _MARKS_CASES, ids=[c[0] for c in _MARKS_CASES])
+@pytest.mark.parametrize("other", [False, True], ids=["単独", "区画線ありと混在"])
+def test_区画線が無い範囲も箇所ごとの下地レイアウトを出す(tmp_path, label, marks, other):
+    g = _fake_grid(tmp_path)
+    fr = K.Frame(g["lat0"], g["lon0"])
+    ar = dict(_RECT, name="範囲A", anchor=[-60.0, -1.5])
+    if marks == "mark":
+        ar["marks"] = [_mark("実線", "中")]
+    elif marks is not None:
+        ar["marks"] = marks
+    areas = [ar]
+    sites = [("範囲A", *fr.m2ll(-55.0, 0.0))]
+    if other:
+        areas.append(dict(_RECT, name="範囲B", anchor=[20.0, -1.5], marks=[_mark("実線", "中")]))
+        sites.append(("範囲B", *fr.m2ll(25.0, 0.0)))
+    sheet = {"title": "試し", "block": {"工事名": "工事"}}
+    K.write_route_dxf(tmp_path, tmp_path / "r.dxf", sites, sheet=sheet, areas=areas)
+    doc = ezdxf.readfile(tmp_path / "r.dxf")
+    names = [l.name for l in doc.layouts if l.name not in ("Model", "Layout1")]
+    assert names == [a["name"] for a in areas]
+    lay = doc.layouts.get("範囲A")
+    assert (lay.dxf.paper_width, lay.dxf.paper_height) == (420, 297)
+    vps = [v for v in lay.query("VIEWPORT") if v.dxf.id != 1 and v.dxf.view_height < 1000]
+    assert len(vps) == 1
+    texts = [e.dxf.text for e in lay.query("TEXT")]
+    has_marks = marks == "mark"
+    assert any(("区画線数量" if has_marks else "施工範囲") in t for t in texts)
+    if not has_marks:
+        assert not any("区画線" in t for t in texts)
+        for t in ("面積(m2)", "30.00", "延長", "10.00", "幅", "3.00", "施工範囲図"):
+            assert any(t in x for x in texts), t
+    # 延長・幅のラベルは区画線の有無にかかわらず模型空間に描く
+    dims = []
+    for e in doc.modelspace().query("INSERT TEXT"):
+        if e.dxftype() == "INSERT":
+            dims += [v.dxf.text for v in e.virtual_entities() if v.dxftype() == "TEXT" and v.dxf.layer == "DIM_LABEL"]
+        elif e.dxf.layer == "DIM_LABEL":
+            dims.append(e.dxf.text)
+    assert "L=10.00" in dims and "W=3.00" in dims
+
+
+def test_画像の場所はDXFからの相対で別ドライブなら絶対(tmp_path, monkeypatch):
+    import route_dxf as R
+    assert R.image_ref(tmp_path / "_cache" / "a.jpg", tmp_path) == "_cache/a.jpg"
+    def boom(*a, **k):
+        raise ValueError("path is on mount 'I:', start on mount 'C:'")
+    monkeypatch.setattr(R.os.path, "relpath", boom)
+    ref = R.image_ref(tmp_path / "_cache" / "a.jpg", tmp_path)
+    assert ref.endswith("/_cache/a.jpg") and "\\" not in ref and R.Path(ref).is_absolute()

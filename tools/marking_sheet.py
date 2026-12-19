@@ -241,9 +241,8 @@ def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
     F = {"layer": "FRAME"}
     H = MARK_TEXT_H
     for k, ar in enumerate(areas):
-        if not ar.get("marks"):
-            continue
-        rows = mark_quantities(ar)
+        has_marks = bool(ar.get("marks"))       # 区画線が無い範囲も、拡大・延長と幅・面積・表題の下地レイアウトを出す
+        rows = mark_quantities(ar) if has_marks else []
         lay = doc.layouts.new(ar["name"])
         lay.page_setup(size=(420, 297), margins=(0, 0, 0, 0), units="mm")
 
@@ -279,7 +278,7 @@ def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
         for i, t in enumerate(sh.get("mark_notes", [])):
             T(t, 24, 50 - i * 6.0, H)
         # 右：タイトル・計上表
-        T(f"{ar['name']} 区画線数量", 312, 268, 6.0)
+        T(f"{ar['name']} {'区画線数量' if has_marks else '施工範囲'}", 312, 268, 6.0)
         if ar.get("caption"):
             for j, ln_ in enumerate(wrap_text(ar["caption"], H, 86)[:2]):
                 T(ln_, 312, 259 - j * H * 1.4, H)
@@ -313,6 +312,16 @@ def add_mark_layouts(doc, g: dict, areas: list, sh: dict) -> None:
                 lay.add_line((xx, top), (xx, yy), dxfattribs=F)
             return yy
 
+        if not has_marks:
+            dims = {t.split("=")[0]: t.split("=")[1] for t, _, _ in area_dims(ar)}
+            cols0 = [("項目", 40.0, False), ("数量", 62.0, True)]
+            body0 = [[c[0] for c in cols0], ["面積(m2)", f"{polygon_area(area_points(ar)):.2f}"],
+                     ["延長 L(m)", dims.get("L", "")], ["幅 W(m)", dims.get("W", "")]]
+            table(252.0, cols0, body0)
+            b = dict(sh.get("block", {}))
+            b.update({"図面種類": "施工範囲図", "図面名": f"{b.get('図面名', '')} {ar['name']}".strip(), "図番": str(k + 2)})
+            title_block(lay, b, f"1/{scale}", h=H)
+            continue
         # 欄の幅（mm）：字の実幅（全角 ≒1.31h・半角 ≒0.66h）から決めた
         cols = [("No.", 8.6, False), ("線種", 31.7, False), ("規格", 25.7, False), ("数量(m)", 17.0, True), ("単価番号", 19.0, True)]
         body = [[c[0] for c in cols]]
@@ -391,9 +400,7 @@ def draw_area_dims(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
         except Exception:
             pass
     idx = 0
-    for ar in areas or []:
-        if not ar.get("marks"):
-            continue
+    for ar in areas or []:                    # 区画線の有無にかかわらず（下地として汎用、2026-12-19）
         th = paper_h * mark_scale(ar) / 1000
         for txt, cx, cy, ang, _q in area_dim_boxes(ar, th):
             idx += 1

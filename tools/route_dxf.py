@@ -135,6 +135,14 @@ def dim_image(img: Image.Image, dim: float) -> Image.Image:
     return Image.fromarray((255 - (255 - a) * dim).clip(0, 255).astype(np.uint8))
 
 
+def image_ref(img, dxf_dir) -> str:
+    """IMAGEDEF に書く画像の場所。DXF からの相対パス（フォルダごと動かせる）、別ドライブなら絶対パス。"""
+    try:
+        return os.path.relpath(img, dxf_dir).replace("\\", "/")
+    except ValueError:                    # Windows で別ドライブ（例 C: と I:）
+        return str(Path(img).resolve()).replace("\\", "/")
+
+
 def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: float = 0.55,
                     title: str | None = None, text_h: float | None = None, sheet: dict | None = None,
                     areas: list | None = None, hires: list | None = None) -> list[dict]:
@@ -162,7 +170,7 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
     bg = Image.open(d / g.get("background", "background.png"))
     jpg = img_dir / (out.stem + "_航空写真薄背景.jpg")
     dim_image(bg, dim).save(jpg, quality=88)
-    idef = doc.add_image_def(filename=os.path.relpath(jpg, out.parent).replace("\\", "/"), size_in_pixel=bg.size)
+    idef = doc.add_image_def(filename=image_ref(jpg, out.parent), size_in_pixel=bg.size)
     msp.add_image(idef, insert=(bp["x"], bp["y"]), size_in_units=(bp["w"], bp["h"]), dxfattribs={"layer": "AERIAL_BG"})
     # 交差点まわりの高解像度の写真（z21 など、別の方眼で取った背景）を上に重ねる
     for k, hd in enumerate(hires or []):
@@ -174,7 +182,7 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         him = Image.open(hd / hg.get("background", "background.png"))
         hj = img_dir / f"{out.stem}_高解像度{k + 1}.jpg"
         dim_image(him, max(dim, 0.85)).save(hj, quality=90)
-        hdef = doc.add_image_def(filename=os.path.relpath(hj, out.parent).replace("\\", "/"), size_in_pixel=him.size)
+        hdef = doc.add_image_def(filename=image_ref(hj, out.parent), size_in_pixel=him.size)
         if "AERIAL_HI" not in doc.layers:
             doc.layers.add("AERIAL_HI", color=8)
         msp.add_image(hdef, insert=(x0, y0), size_in_units=(x1 - x0, y1 - y0), dxfattribs={"layer": "AERIAL_HI"})
@@ -262,6 +270,7 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         doc.layers.add("MARK", color=3)
         doc.layers.add("MARK_LABEL", color=3)
         draw_marks(msp, areas)
+    if areas:                                  # 延長・幅は区画線の有無にかかわらず描く（下地として汎用）
         doc.layers.add("DIM_LABEL", color=1)
         draw_area_dims(msp, areas)
     if any(ar.get("cuts") for ar in areas or []):
