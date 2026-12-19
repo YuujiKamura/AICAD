@@ -261,6 +261,10 @@ def write_route_dxf(d: Path, out: Path, sites: list, snap: float = 40.0, dim: fl
         draw_marks(msp, areas)
         doc.layers.add("DIM_LABEL", color=1)
         draw_area_dims(msp, areas)
+    if any(ar.get("cuts") for ar in areas or []):
+        doc.layers.add("CUT", color=6)
+        doc.layers.add("CUT_LABEL", color=6)
+        draw_cuts(msp, areas)
     if sheet is not None:
         add_route_layout(doc, g, res, sheet)
         add_mark_layouts(doc, g, areas or [], sheet)
@@ -324,7 +328,7 @@ def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
     cx, cy = sh.get("center", ((min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2))
     wv = lay.add_viewport(center=((vx0 + vx1) / 2, (vy0 + vy1) / 2), size=(vx1 - vx0, vy1 - vy0),
                           view_center_point=(cx, cy), view_height=(vy1 - vy0) * k, dxfattribs={"layer": "VIEWPORTS"})
-    wv.frozen_layers = ["AERIAL_HI", "DIM_LABEL", "MARK_LABEL"]   # 広域は写真の濃さをそろえる（高解像度は拡大だけ）
+    wv.frozen_layers = ["AERIAL_HI", "DIM_LABEL", "MARK_LABEL", "CUT_LABEL"]   # 広域は写真の濃さをそろえる（高解像度は拡大だけ）
     ln(306, 15, 306, 282)
     # 縮尺バー（紙の上で実寸）・方位
     L = 100.0 if k >= 2 else 50.0 if k >= 1 else 20.0
@@ -357,7 +361,7 @@ def add_route_layout(doc, g: dict, res: list, sh: dict) -> None:
         y0 = top - (i + 1) * slot + 1.0
         vp = lay.add_viewport(center=(356, (y0 + y1) / 2), size=(88, y1 - y0), view_center_point=(r["x"], r["y"]),
                               view_height=(y1 - y0) * dk, dxfattribs={"layer": "VIEWPORTS"})
-        vp.frozen_layers = ["ROUTE", "SITE_LABEL", "SITE", "DIM_LABEL", "MARK_LABEL"]   # 区画線のラベルは箇所ごとの数量図にだけ   # 拡大では路線の線・箇所名・丸で区画線や範囲の赤枠を隠さない
+        vp.frozen_layers = ["ROUTE", "SITE_LABEL", "SITE", "DIM_LABEL", "MARK_LABEL", "CUT_LABEL"]   # 区画線・切断のラベルは箇所ごとの拡大図にだけ   # 拡大では路線の線・箇所名・丸で区画線や範囲の赤枠を隠さない
         lay.add_lwpolyline([(312, y0), (400, y0), (400, y1), (312, y1)], close=True, dxfattribs=F)
         T(f"{r['name']} 拡大 1/{sh.get('detail_scale', 500):g}" + (f"　{cap[r['name']]}" if r["name"] in cap else ""), 312, y1 + 1.2, 2.4)
     title_block(lay, sh.get("block", {}), f"1/{sh.get('scale', 2500):g}")

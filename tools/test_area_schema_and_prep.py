@@ -151,6 +151,7 @@ def test_cmd_route_prep_local_grid_to_dxf_and_pdf(tmp_path: Path):
                     "anchor": [0.0, 0.0],
                     "angle": 0.0,
                     "pts": [[0.0, -2.0], [10.0, -2.0], [10.0, 2.0], [0.0, 2.0]],
+                    "cuts": [{"edge": [1, 2]}, {"edge": [3, 0]}],
                 }
             ]
         ),
@@ -195,6 +196,8 @@ def test_cmd_route_prep_local_grid_to_dxf_and_pdf(tmp_path: Path):
     assert saved.styles.get("Standard").get_xdata("ACAD") == [(1000, "MS Gothic"), (1071, 32817)]
     msp = saved.modelspace()
     assert len(list(msp.query("LWPOLYLINE[layer=='AREA']"))) == 1
+    assert len(list(msp.query("LWPOLYLINE[layer=='CUT']"))) == 2
+    assert len(list(msp.query("INSERT[layer=='CUT_LABEL']"))) == 2
     # CADWe'll 互換: ラベルは BLOCK (INSERT) でグループ化され、背景 HATCH は color=51、TEXT は LEFT 配置
     inserts = list(msp.query("INSERT[layer=='SITE_LABEL']"))
     assert len(inserts) == 1

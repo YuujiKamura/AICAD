@@ -360,6 +360,12 @@ def area_dim_boxes(ar: dict, th: float) -> list:
 def draw_area_dims(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
     """範囲ごとに展開図の延長・幅を、道路の向きに合わせた白い背景つきの文字で描く（2026-12-19 ユーザー「展開図に描かれている幅と延長位はラベルとして描こう」）。"""
     import ezdxf
+    doc = msp.doc
+    if "DASHED" not in doc.linetypes:
+        try:
+            doc.linetypes.add("DASHED", pattern=[0.6, 0.4, -0.2], description="Dashed __ __ __")
+        except Exception:
+            pass
     idx = 0
     for ar in areas or []:
         if not ar.get("marks"):
@@ -372,6 +378,59 @@ def draw_area_dims(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
             add_label_block(
                 msp, f"DIM_LABEL_{idx}", cx, cy, w, th, pad, ang,
                 "DIM_LABEL", txt, text_color=1,
+            )
+
+
+def cut_total(area: dict) -> float:
+    """施工範囲の舗装版切断延長合計 (m) を返す。"""
+    pts = area["pts"]
+    total = 0.0
+    for c in area.get("cuts") or []:
+        if "edge" in c:
+            i0, i1 = c["edge"]
+            p0, p1 = pts[i0 % len(pts)], pts[i1 % len(pts)]
+            total += math.dist(p0, p1)
+        elif "pts" in c:
+            cpts = c["pts"]
+            total += sum(math.dist(a, b) for a, b in zip(cpts, cpts[1:]))
+    return round(total, 2)
+
+
+def draw_cuts(msp, areas: list, paper_h: float = MARK_TEXT_H) -> None:
+    """舗装版切断位置（CUT: マゼンタ破線）と切断延長ラベル（CUT_LABEL）を描く。"""
+    doc = msp.doc
+    ltype = "DASHED" if "DASHED" in doc.linetypes else "Continuous"
+    idx = 0
+    for ar in areas or []:
+        cuts = ar.get("cuts") or []
+        if not cuts:
+            continue
+        pts = ar["pts"]
+        th = paper_h * mark_scale(ar) / 1000
+        ang_area = ar.get("angle", 0.0)
+        for c in cuts:
+            if "edge" in c:
+                i0, i1 = c["edge"]
+                st_pts = [tuple(pts[i0 % len(pts)]), tuple(pts[i1 % len(pts)])]
+            else:
+                st_pts = [tuple(p) for p in c["pts"]]
+            xy = st_to_xy(ar, st_pts)
+            msp.add_lwpolyline(xy, dxfattribs={"layer": "CUT", "color": 6, "linetype": ltype})
+            p0, p1 = xy[0], xy[-1]
+            length = math.dist(p0, p1)
+            mx, my = (p0[0] + p1[0]) / 2.0, (p0[1] + p1[1]) / 2.0
+            ang = math.degrees(math.atan2(p1[1] - p0[1], p1[0] - p0[0]))
+            if ang > 90 or ang <= -90:
+                ang += 180
+            rad = math.radians(ang)
+            nx, ny = -math.sin(rad), math.cos(rad)
+            off = th * 1.6
+            idx += 1
+            lab = c.get("label") or f"切断 L={length:.2f}"
+            w = text_width_drawn(lab, th)
+            add_label_block(
+                msp, f"CUT_LABEL_{idx}", mx + nx * off, my + ny * off,
+                w, th, th * 0.40, ang, "CUT_LABEL", lab, text_color=6,
             )
 
 

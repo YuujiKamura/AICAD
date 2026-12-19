@@ -116,6 +116,29 @@ def validate_areas(areas: Any, require_marks: bool = False) -> list[str]:
                                     errors.append(f"{mtag}.dashes[{di}]: 数値2要素 [s0, s1] が必要です")
                                     break
 
+        cuts = ar.get("cuts")
+        if cuts is not None:
+            if not isinstance(cuts, list):
+                errors.append(f"{tag}: 'cuts' は配列である必要があります")
+            else:
+                for ci, c in enumerate(cuts):
+                    ctag = f"{tag}.cuts[{ci}]"
+                    if not isinstance(c, dict):
+                        errors.append(f"{ctag}: 各 cut はオブジェクトである必要があります")
+                        continue
+                    if "edge" in c:
+                        edge = c["edge"]
+                        if (
+                            not isinstance(edge, list)
+                            or len(edge) != 2
+                            or not all(isinstance(v, int) and not isinstance(v, bool) for v in edge)
+                        ):
+                            errors.append(f"{ctag}: 'edge' は整数2要素 [i0, i1] である必要があります")
+                        elif pts_valid and any(v < 0 or v >= len(pts) for v in edge):
+                            errors.append(f"{ctag}: 'edge' {edge} が 'pts'（長さ {len(pts)}）の範囲外です")
+                    elif "pts" not in c:
+                        errors.append(f"{ctag}: 'edge' または 'pts' が必要です")
+
     return errors
 
 
