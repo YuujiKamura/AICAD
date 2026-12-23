@@ -20,7 +20,12 @@ from __future__ import annotations
 import json
 import math
 import sys
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
+
+
+def _r2(v: float) -> float:
+    return float(Decimal(str(round(v, 6))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 from sheet_text import rect_corners, text_width_drawn, title_block, wrap_text
 
@@ -147,7 +152,7 @@ def block_row(i: int, names: list[str], points: dict) -> dict:
         L = None
         dims = f"{len(q)}角形"
     no = CIRCLED[i] if i < len(CIRCLED) else str(i + 1)
-    return {"no": no, "names": "-".join(names), "L": L, "dims": dims, "area": round(A, 2)}
+    return {"no": no, "names": "-".join(names), "L": L, "dims": dims, "area": _r2(A)}
 
 
 def target_of(spec: dict) -> list:
@@ -161,8 +166,8 @@ def calc_table(spec: dict) -> dict:
     """求積計算表の行と合計。区画の合計と範囲の座標求積が 0.05 m2 より違えば warn に書く（区画の取り忘れ・重なり）。"""
     pts = spec["points"]
     rows = [block_row(i, b, pts) for i, b in enumerate(spec.get("blocks", []))]
-    whole = round(shoelace(resolve(target_of(spec), pts)), 2)
-    blocks_sum = round(sum(r["area"] for r in rows), 2)
+    whole = _r2(shoelace(resolve(target_of(spec), pts)))
+    blocks_sum = _r2(sum(r["area"] for r in rows))
     warn = None
     if rows and abs(blocks_sum - whole) > 0.05:
         warn = f"区画の合計 {blocks_sum:.2f} m2 と範囲の座標求積 {whole:.2f} m2 が違う"
@@ -308,7 +313,7 @@ def write_tenkai_dxf(spec: dict, out: Path) -> dict:
             if sec:
                 wants.append((f"W={sec[2]:.2f}", plus[0] + nx * gap, plus[1] + ny * gap, nx, ny, th, "DIM_WIDTH", ang,
                               "L" if out_plus == A_.MIDDLE_LEFT else "R"))
-            stations_out.append({"label": label, "s": round(s, 2), "w": round(sec[2], 2) if sec else None})
+            stations_out.append({"label": label, "s": _r2(s), "w": _r2(sec[2]) if sec else None})
 
     collisions = place_labels(msp, wants, [poly, target], cls, A_)
 

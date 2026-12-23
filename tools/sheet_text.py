@@ -171,6 +171,34 @@ def white_box_rot(msp, cx: float, cy: float, w: float, h: float, pad: float, ang
     return q
 
 
+def _ensure_truetype_style(doc, style_name: str = "Standard", font_name: str = "msgothic.ttc") -> None:
+    if style_name in doc.styles:
+        st = doc.styles.get(style_name)
+        if not st.dxf.font or st.dxf.font.lower() in ("txt", "txt.shx"):
+            st.dxf.font = font_name
+
+
+def measure_glyph_bbox(doc, text: str, h: float, style: str = "Standard") -> tuple[float, float, float, float]:
+    """Measure actual glyph extents (xmin, ymin, xmax, ymax) via ezdxf.bbox (with text_width_drawn fallback)."""
+    import ezdxf.bbox as ezdxf_bbox
+    from ezdxf.enums import TextEntityAlignment
+    _ensure_truetype_style(doc, style)
+    tmp_name = "_TMP_GLYPH_MEASURE"
+    if tmp_name in doc.blocks:
+        doc.blocks.delete_block(tmp_name, safe=False)
+    tmp_blk = doc.blocks.new(name=tmp_name)
+    try:
+        t = tmp_blk.add_text(text, dxfattribs={"height": h, "rotation": 0.0, "style": style})
+        t.set_placement((0.0, 0.0), align=TextEntityAlignment.LEFT)
+        ex = ezdxf_bbox.extents([t], fast=False)
+        if ex.has_data and ex.size.x > 0:
+            return (ex.extmin.x, ex.extmin.y, ex.extmax.x, ex.extmax.y)
+    finally:
+        doc.blocks.delete_block(tmp_name, safe=False)
+    w = text_width_drawn(text, h)
+    return (0.0, -0.16 * h, w, 1.02 * h)
+
+
 def add_label_block(
     msp,
     block_name: str,
@@ -194,13 +222,14 @@ def add_label_block(
             idx += 1
         block_name = f"{block_name}_{idx}"
 
-    blk = doc.blocks.new(name=block_name)
-    tw_raw = text_width_drawn(text, h)
+    gx0, gy0, gx1, gy1 = measure_glyph_bbox(doc, text, h, style="Standard")
+    tw_raw = max(gx1 - gx0, text_width_drawn(text, h))
     box_w = max(w, tw_raw)
-    pad_x = max(pad, h * 0.40)
+    pad_x = max(pad, h * 0.45)
     pad_y = max(pad * 0.85, h * 0.35)
-    hw, hh = box_w / 2.0 + pad_x, h / 2.0 + pad_y
+    hw, hh = box_w / 2.0 + pad_x, max(h, gy1 - gy0) / 2.0 + pad_y
     q = [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)]
+    blk = doc.blocks.new(name=block_name)
     if lead_pts:
         rad = math.radians(-ang)
         ca, sa = math.cos(rad), math.sin(rad)
